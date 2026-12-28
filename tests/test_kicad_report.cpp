@@ -261,7 +261,10 @@ TEST_CASE("kicad report: ignored checks name what the project ignores and what H
     CHECK(title("creepage") == "Creepage violation (not checked by HyperDRC)");
     CHECK(title("clearance").empty());
     CHECK(title("via_diameter").empty());  // KiCad never lists it
+    CHECK(title("unresolved_variable").empty());
     CHECK(report_on(b, rules, {}).ignored_checks.size() == r.ignored_checks.size() - 1);
+    rules.severities["unresolved_variable"] = "ignore";
+    CHECK(report_on(b, rules, {}).ignored_checks.size() == r.ignored_checks.size());
 }
 
 TEST_CASE("kicad report: each list gets its own types, and an unknown type keeps its name", "[kicad_report]") {

@@ -205,7 +205,8 @@ private:
                         const bool keep_placeholder =
                             !arena_ || !parent_is_fp || node.size() < 2 ||
                             (!kw.empty() &&
-                             ((kw[0] == 'p' && (kw == "pad" || kw == "property")) ||
+                             ((kw[0] == 'p' && (kw == "pad" || kw == "property" || kw == "point")) ||
+                              (kw[0] == 'i' && kw == "image") ||  // UUIDs for text references
                               (kw[0] == 'a' && kw == "at") ||
                               (kw[0] == 'l' && kw == "layer") ||
                               (kw[0] == 'u' && kw == "uuid") ||

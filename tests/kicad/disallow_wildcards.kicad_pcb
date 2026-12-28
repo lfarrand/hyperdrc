@@ -46,4 +46,8 @@
 	(gr_line (start 28 10) (end 32 10) (stroke (width 0.2) (type default)) (layer "F.SilkS") (uuid "20286b75-cf90-5d19-a3b6-339587e6f313"))
 	(zone (net 0) (net_name "") (layers "*") (uuid "315bf61d-015a-57da-89d7-113aae86c9f8") (name "star") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 35 5) (xy 55 5) (xy 55 25) (xy 35 25))))
 	(gr_line (start 40 10) (end 50 20) (stroke (width 0.2) (type default)) (layer "F.SilkS") (uuid "d8728557-a046-5f0e-8f22-ee8ca846a017"))
+	(footprint "hyperdrc:RB" (layer "B.Cu") (uuid "8502587b-d289-59cb-9ac4-5de78b4df001") (at 30 10 0)
+		(property "Reference" "RB" (at 0 -3 0) (layer "B.SilkS") (uuid "534f5414-2a12-51de-99e2-630403b6702e") (effects (font (size 1 1))))
+		(fp_rect (start -3 -2) (end 3 2) (stroke (width 0.05) (type default)) (fill no) (layer "B.CrtYd") (uuid "701bd2d0-a85d-5ef3-a11c-ee3bc862daff"))
+	)
 )

@@ -51,7 +51,8 @@ const char* kBoard = R"((kicad_pcb (version 20241229) (layers (0 "F.Cu" signal "
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     std::string_view text(reinterpret_cast<const char*>(data), size);
-    static const hd::Board board = hd::read_board(kBoard);
+    static const hd::Board board = hd::read_board(kBoard, nullptr, 1,
+        hd::reads::kAll | hd::reads::kPhysical | hd::reads::kDrawings);
     auto rules = std::make_shared<hd::RuleFile>(hd::parse_rule_file(text, {{"F.Cu", "top"}, {"In1.Cu"}, {"B.Cu"}}, board.disabled_layers));
     hd::Rules r;
     r.custom = rules;

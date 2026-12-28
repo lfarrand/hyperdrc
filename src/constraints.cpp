@@ -156,10 +156,10 @@ bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem&
     // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
     // naming no enabled layer at all.
     if (!r.layers.any) {
-        if (layer >= kTechnicalBase) {
-            if (!r.layers.non_copper || !kicad_matches(r.layers.source, technical_name(layer))) return false;
-        } else if (layer >= world_.copper_layers() && (c == Constraint::TextHeight || c == Constraint::TextThickness)) {
-            if (!r.layers.non_copper || (!r.layers.copper && !world_.enabled_layer_matches(r.layers.source))) return false;
+        if (layer >= kTechnicalBase ||
+            (layer >= world_.copper_layers() && (c == Constraint::TextHeight || c == Constraint::TextThickness))) {
+            if (!r.layers.non_copper) return false;
+            if (layer < kTechnicalBase && !r.layers.copper && !world_.enabled_layer_matches(r.layers.source)) return false;
             const auto names = world_.layer_names(layer);
             if (std::none_of(names.begin(), names.end(), [&](auto name) { return kicad_matches(r.layers.source, name); })) return false;
         } else if (!on_layer(r, layer)) return false;

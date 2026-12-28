@@ -892,7 +892,7 @@ rule is every kind of via (KiCad 10.0.9).
 A `disallow text` or `disallow graphic` rule can also select technical layers.
 The reader keeps the extra drawings when the rule file can use them.
 The checker tests the item layer and its mask opening. For area conditions,
-`text_strokes.hpp` supplies the strokes or saved glyphs. If a condition needs
+`text_strokes.hpp` supplies strokes for plain ASCII text. If a condition needs
 unavailable geometry, the report marks the check incomplete.
 
 **Text variables.** `text_vars.cpp` uses the board properties, project variables,

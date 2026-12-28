@@ -379,7 +379,12 @@ public:
         return false;
     }
     std::vector<std::string_view> layer_names(int l) const override {
-        if (l >= kTechnicalBase) return {technical_name(l)};
+        if (l >= kTechnicalBase) {
+            const auto name = technical_name(l);
+            for (const auto& [canonical, alias] : b_.tech_layers)
+                if (canonical == name && !alias.empty()) return {name, alias};
+            return {name};
+        }
         std::vector<std::string_view> out;
         if (l >= kTechLayer && static_cast<std::size_t>(l - kTechLayer) < b_.tech_layers.size()) {
             const auto& [canonical, shown] = b_.tech_layers[static_cast<std::size_t>(l - kTechLayer)];
@@ -4996,18 +5001,18 @@ struct Checker {
 
     // Drawings can be on layers outside the copper mask. Use their actual
     // shapes, including the strokes of a character, for area conditions.
-    std::optional<bool> drawing_area(std::size_t call, const RuleItem& item, const PadCopper* shape) {
-        const AreaFn fn = areas.calls[call].first;
+    std::optional<bool> drawing_area(AreaFn fn, std::span<const int> targets, const RuleItem& item, const PadCopper* shape) {
         auto hits = [&](const Polygon& poly, double eps) {
             for (const auto& part : shape->parts)
                 if (penetrates(core_of(*shape, part), poly, eps)) return true;
             return false;
         };
-        for (int target : call_targets[call]) {
+        for (int target : targets) {
             const auto i = static_cast<std::size_t>(target);
             if (fn >= AreaFn::IntersectsCourtyard) {
+                const int front = board.footprints[i].back ? 1 : 0;
                 for (int side = 0; side < 2; ++side) {
-                    if ((fn == AreaFn::IntersectsFrontCourtyard && side == 1) || (fn == AreaFn::IntersectsBackCourtyard && side == 0)) continue;
+                    if ((fn == AreaFn::IntersectsFrontCourtyard && side != front) || (fn == AreaFn::IntersectsBackCourtyard && side == front)) continue;
                     const Courtyard& c = courtyard(i, side);
                     if (c.empty()) continue;
                     if (!shape) return std::nullopt;
@@ -5016,7 +5021,9 @@ struct Checker {
                 continue;
             }
             const auto& z = board.zones[i];
-            if (!(z.layers & item.layers) && std::none_of(z.tech_layers.begin(), z.tech_layers.end(),
+            if (item.layer >= kTechnicalBase) {
+                if (!(z.technical & layer_bit(item.layer - kTechnicalBase))) continue;
+            } else if (!(z.layers & item.layers) && std::none_of(z.tech_layers.begin(), z.tech_layers.end(),
                     [&](int l) { return kTechLayer + l == item.layer || kTechLayer + l == item.mask_layer; })) continue;
             const Polygon& area = outline(i);
             if (area.empty()) continue;
@@ -5205,7 +5212,8 @@ struct Checker {
             std::vector<std::optional<bool>> answers(areas.calls.size());
             auto drawing = [&](ItemKind k, int idx, RuleItem item, const PadCopper* shape) {
                 bool unknown = false;
-                for (std::size_t c = 0; c < answers.size(); ++c) answers[c] = drawing_area(c, item, shape);
+                for (std::size_t c = 0; c < answers.size(); ++c)
+                    answers[c] = drawing_area(areas.calls[c].first, call_targets[c], item, shape);
                 item.drawing_areas = &answers;
                 item.unknown_area = &unknown;
                 const auto mask = k == ItemKind::Text ? disallow::kTexts : disallow::kGraphics;
@@ -5432,7 +5440,9 @@ struct Checker {
                 if (rule.layers.any || ((rule.layers.copper >> l) & 1u)) limits[l] = std::max(limits[l], worst);
             if (rule.layers.any || rule.layers.non_copper)
                 for (int l = kTechnicalBase; !technical_name(l).empty(); ++l) {
-                    if (!rule.layers.any && !kicad_matches(rule.layers.source, technical_name(l))) continue;
+                    if (!rule.layers.any && std::ranges::none_of(world.layer_names(l), [&](auto name) {
+                            return kicad_matches(rule.layers.source, name);
+                        })) continue;
                     limits[l] = std::max(limits[l], worst);
                     if ((board.unread_technical >> (l - kTechnicalBase)) & 1u) result.physical_unchecked = true;
                 }
@@ -5449,6 +5459,26 @@ struct Checker {
             it.footprint = g.footprint;
             it.group = group_of(g.group, g.footprint);
             it.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts[1].x - g.geom.pts[0].x : 0;
+            // These shapes are absent from the copper area index. Give each
+            // distinct set of area answers its own constraint cache key.
+            if (!areas.empty()) {
+                std::vector<std::uint64_t> masks(areas.calls.size());
+                for (std::size_t c = 0; c < masks.size(); ++c)
+                    if (drawing_area(areas.calls[c].first, call_targets[c], it, &g.copper).value())
+                        masks[c] = all_layers() | kAnyLayer;
+                // A/B selectors address the zone or footprint of this pair.
+                for (AreaFn fn : areas.item_calls) {
+                    const bool court = fn >= AreaFn::IntersectsCourtyard;
+                    const auto count = court ? board.footprints.size() : board.zones.size();
+                    for (std::size_t i = 0; i < count; ++i) {
+                        if (!court && board.zones[i].rule_area) continue;
+                        const int target = static_cast<int>(i);
+                        if (drawing_area(fn, {&target, 1}, it, &g.copper).value())
+                            masks.insert(masks.end(), {AreaTable::item_key(fn, target), all_layers() | kAnyLayer});
+                    }
+                }
+                it.area_class = areas.intern(std::move(masks));
+            }
             keys.push_back(intern(it));
         }
 

@@ -36,4 +36,7 @@
 		(property "Reference" "P6" (at 0 -3 0) (layer "F.SilkS") (uuid "f62bbe02-2260-5307-ad27-2f85e6661a46") (effects (font (size 1 1))))
 		(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type default)) (fill no) (layer "F.CrtYd") (uuid "4aedc9f0-fcf9-5080-a833-d2875ecaf38d"))
 	)
+	(zone (net 0) (layer "F.Fab") (uuid "30d65ad9-3b8f-5999-b499-986be365b0b9") (polygon (pts (xy 3 3) (xy 6 3) (xy 6 6) (xy 3 6))))
+	(gr_line (start 4 4) (end 5 4) (stroke (width 0.1) (type default)) (layer "F.Fab") (uuid "8c74200d-ec86-5465-9d89-eb8d17647103"))
+	(gr_line (start 4 6.1) (end 5 6.1) (stroke (width 0.1) (type default)) (layer "F.Fab") (uuid "dc324452-282b-5b32-949e-8aea9dad9a55"))
 )

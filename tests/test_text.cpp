@@ -528,7 +528,11 @@ TEST_CASE("Cross-references use the target footprint layer and keep non-footprin
         (segment (start 2 2) (end 4 2) (width 0.2) (layer F.Cu) (net 1) (uuid "33333333-3333-4333-8333-333333333333"))
         (via (at 4 2) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net 1) (uuid "44444444-4444-4444-8444-444444444444"))
         (group "G" (uuid "99999999-9999-4999-8999-999999999999") (members "33333333-3333-4333-8333-333333333333"))
+        (point (at 1 1) (layer F.Fab) (uuid "66666666-6666-4666-8666-666666666661"))
+        (target plus (at 1 2) (layer F.Fab) (uuid "66666666-6666-4666-8666-666666666662"))
+        (image (at 1 3) (layer F.Fab) (uuid "66666666-6666-4666-8666-666666666663"))
         (footprint "Lib:FP" (layer B.Cu) (at 20 20) (uuid "11111111-1111-4111-8111-111111111111")
+            (point (at 1 1) (layer F.Fab) (uuid 66666666-6666-4666-8666-666666666664))
             (property "Reference" "U1" (layer F.Fab) (uuid "11111111-1111-4111-8111-111111111112"))
             (property "Footprint" "Lib:FP" (layer F.Fab) (hide yes) (uuid "11111111-1111-4111-8111-111111111113"))
             (property "Hidden" "plain" (layer F.Fab) (hide yes) (uuid "11111111-1111-4111-8111-111111111114"))
@@ -547,14 +551,18 @@ TEST_CASE("Cross-references use the target footprint layer and keep non-footprin
         (gr_text "${99999999-9999-4999-8999-999999999999:FOO}" (layer F.Fab))
         (gr_text "${11111111-1111-4111-8111-111111111113:FOO}" (layer F.Fab))
         (gr_text "${11111111-1111-4111-8111-111111111114:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666661:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666662:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666663:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666664:FOO}" (layer F.Fab))
         (gr_text "${aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:FOO}" (layer F.Fab))))x");
     Rules r;
     r.text_variables = {{"Bottom", "BACK_OK"}};
     r.severities = {{"text_height", "ignore"}, {"text_thickness", "ignore"}, {"nonmirrored_text_on_back_layer", "ignore"}};
     const auto result = run_drc(b, r);
-    // Unresolved: fp_text "${${LAYER}}" (F.Fab not in vars) + 9 non-footprint item UUIDs = 10.
+    // Unresolved: fp_text "${${LAYER}}" (F.Fab not in vars) + 13 non-footprint item UUIDs.
     // Resolved: the 3 "${${U1:LAYER}}" / "${${<fp-uuid>:LAYER}}" texts (Bottom -> BACK_OK) + unknown UUID aaaa...
-    CHECK(count_by_type(result).at(vt::kUnresolved) == 10);
+    CHECK(count_by_type(result).at(vt::kUnresolved) == 14);
 }
 
 TEST_CASE("Disallow tests drawing shapes on the layer of a rule area", "[disallow][text]") {
@@ -591,6 +599,18 @@ TEST_CASE("Disallow tests drawing shapes on the layer of a rule area", "[disallo
             CHECK(v.pos.x < 10000000);
         }
     }
+}
+
+TEST_CASE("Drawing conditions use a flipped footprint's own front courtyard", "[disallow][text]") {
+    const auto b = text_board(R"(
+        (footprint "test:RB" (layer B.Cu) (at 30 10)
+            (property "Reference" "RB" (layer B.SilkS))
+            (fp_rect (start -3 -2) (end 3 2) (stroke (width 0.05)) (layer B.CrtYd)))
+        (gr_line (start 28 10) (end 32 10) (stroke (width 0.2)) (layer F.SilkS)))");
+    const auto rules = text_rules(R"x((rule flipped (layer F.SilkS)
+        (condition "A.intersectsFrontCourtyard('RB') && !A.intersectsBackCourtyard('RB')")
+        (constraint disallow graphic)))x");
+    CHECK(count_by_type(run_drc(b, rules)).at(vt::kNotAllowed) == 1);
 }
 
 TEST_CASE("A table is one item. Dimensions and cells do not receive disallow findings", "[disallow][text]") {

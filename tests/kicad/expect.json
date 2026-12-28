@@ -2162,15 +2162,17 @@
       }
     },
     "disallow_wildcards": {
-      "why": "Rule areas expand the six non-copper front-and-back wildcards (*.SilkS, *.Fab, *.Mask, *.CrtYd, *.Adhes, *.Paste) to both sides, and do not expand '*'.",
+      "why": "Rule areas expand the six non-copper front-and-back wildcards (*.SilkS, *.Fab, *.Mask, *.CrtYd, *.Adhes, *.Paste) to both sides, and do not expand '*'. A line crosses the front courtyard of the flipped footprint RB on B.CrtYd.",
       "kicad": {
-        "items_not_allowed/warning": 12
+        "items_not_allowed/warning": 12,
+        "items_not_allowed/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     },
     "physical": {
-      "why": "Physical rules test same-net and unconnected items. A via pair gives one body finding and two drill findings. A graphic on F.Mask sees the holes. The openings use the via diameter and the track mask margin. The edge stroke and the internal polygon gap count too. The F.Fab rule checks the stroke width of both items, including a filled round rectangle.",
+      "why": "Physical rules test same-net and unconnected items. A via pair gives one body finding and two drill findings. A graphic on F.Mask sees the holes. The openings use the via diameter and the track mask margin. The edge stroke and the internal polygon gap count too. The F.Fab rule checks the stroke width of both items, including a filled round rectangle. A layer pattern and condition use the display name of User.1. Only the pair in the named area violates the rule.",
       "kicad": {
-        "clearance/error": 4,
+        "clearance/error": 5,
         "clearance/warning": 7,
         "hole_clearance/error": 7,
         "track_dangling/warning": 13,
@@ -2195,9 +2197,9 @@
       }
     },
     "physical_zones": {
-      "why": "KiCad checks a via against the fill on its own net. It reports three segments on the next island and one narrow hole. A footprint and its own courtyard graphic are separate items.",
+      "why": "KiCad checks a via against the fill on its own net. It reports three segments on the next island and one narrow hole. A footprint and its own courtyard graphic are separate items. Of two lines within the clearance of an F.Fab zone only the one inside it satisfies A.intersectsArea('B').",
       "kicad": {
-        "clearance/error": 10,
+        "clearance/error": 11,
         "hole_clearance/error": 1,
         "via_dangling/warning": 1,
         "isolated_copper/warning": 2
@@ -2251,9 +2253,9 @@
       }
     },
     "text_variables": {
-      "why": "KiCad reports each marker, including repeated messages. It checks hidden fields, boxes and dimension prefixes. A marker suppresses the missing variable on its item. An escaped marker stays opaque across passes and leaves an unresolved variable. Malformed pad functions, non-footprint item UUIDs, and nested project, title and target footprint layer fields match KiCad.",
+      "why": "KiCad reports each marker, including repeated messages. It checks hidden fields, boxes and dimension prefixes. A marker suppresses the missing variable on its item. An escaped marker stays opaque across passes and leaves an unresolved variable. Malformed pad functions, non-footprint item UUIDs, and nested project, title and target footprint layer fields match KiCad. UUIDs of points and targets resolve to items without fields.",
       "kicad": {
-        "unresolved_variable/warning": 10,
+        "unresolved_variable/warning": 13,
         "generic_error/error": 4,
         "generic_warning/warning": 4
       }

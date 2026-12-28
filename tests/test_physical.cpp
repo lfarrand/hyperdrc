@@ -6,6 +6,8 @@
 #include "fixtures.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/project.hpp"
+#include "hd/report.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -186,6 +188,17 @@ TEST_CASE("A physical rule uses the fill on copper and the outline on technical 
          (gr_line (start 3 4.2) (end 4 4.2) (stroke (width 0.1)) (layer "F.Fab")))");
     auto r = physical(p, "(rule all " + both + ")");
     REQUIRE(r.violations.size() == 7);
+}
+
+TEST_CASE("A technical graphic can select the zone of the physical pair", "[physical]") {
+    Pcb p;
+    p.raw(R"((zone (net 0) (layer F.Fab) (polygon (pts (xy 3 3) (xy 6 3) (xy 6 6) (xy 3 6))))
+             (gr_line (start 4 6.1) (end 5 6.1) (stroke (width 0.1)) (layer F.Fab))
+             (gr_line (start 4 4) (end 5 4) (stroke (width 0.1)) (layer F.Fab)))");
+    const auto r = physical(p, R"x((rule pair (layer F.Fab) (condition "A.intersectsArea('B')")
+                                           (constraint physical_clearance (min 0.2mm))))x");
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations.front().gap <= 0);
 }
 
 TEST_CASE("Rules that select unread items remain unapplied", "[physical]") {
@@ -389,4 +402,23 @@ TEST_CASE("A physical condition reads the line widths of both technical graphics
         (constraint physical_clearance (min 0.25mm))))");
     REQUIRE(result.violations.size() == 1);
     CHECK(technical_name(result.violations.front().layer) == "F.Fab");
+}
+
+TEST_CASE("Physical rules match technical layer aliases in selectors and conditions", "[physical]") {
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (39 User.1 user "Inspection"))
+        (zone (name inspect) (layer User.1) (keepout (tracks allowed))
+            (polygon (pts (xy 0 0) (xy 3 0) (xy 3 2) (xy 0 2))))
+        (gr_line (start 1 3) (end 2 3) (stroke (width 0.1)) (layer User.1))
+        (gr_line (start 1 3.2) (end 2 3.2) (stroke (width 0.1)) (layer User.1))
+        (gr_line (start 1 1) (end 2 1) (stroke (width 0.1)) (layer User.1))
+        (gr_line (start 1 1.2) (end 2 1.2) (stroke (width 0.1)) (layer User.1))))",
+        nullptr, 1, reads::kAll | reads::kPhysical);
+    Rules rules;
+    rules.custom = std::make_shared<RuleFile>(parse_board_rules(R"x((version 1)
+        (rule alias (layer "Insp*") (condition "A.Layer == 'Inspection' && L.Layer == 'User.1' && A.intersectsArea('inspect')")
+                    (constraint physical_clearance (min 0.2mm))))x", b));
+    REQUIRE(rules.custom->errors.empty());
+    const auto result = run_drc(b, rules);
+    CHECK(count_by_type(result).at(vt::kClearance) == 1);
 }

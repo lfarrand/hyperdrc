@@ -4582,6 +4582,14 @@ def text_variables():
           '(pts (xy 110 42) (xy 135 42)) (height 4) (format (prefix "${DIM}") (units 2) (precision 2)) '
           '(style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5)) '
           f'(gr_text "25" (at 122.5 46) (layer "F.Fab") (uuid "{b.uuid()}")))')
+    # BOARD::ResolveItem finds points and targets even though neither has text fields.
+    for i, kind in enumerate(("point", "target plus")):
+        uid = b.uuid()
+        b.raw(f'\t({kind} (at 8 {8 + i * 5}) (size 1) (layer "F.Fab") (uuid "{uid}"))')
+        b.raw(f'\t(gr_text "${{{uid}:FOO}}" (at 64 {75 + i * 5}) (layer "F.Fab") (uuid "{b.uuid()}"))')
+    point = b.uuid()
+    b.footprint("U3", 120, 80, 0, [], extra=f'(point (at 0 0) (size 1) (layer "F.Fab") (uuid "{point}"))')
+    b.raw(f'\t(gr_text "${{{point}:FOO}}" (at 64 85) (layer "F.Fab") (uuid "{b.uuid()}"))')
     return b
 
 
@@ -4660,6 +4668,7 @@ def disallow_wildcards():
         extra_layers=('(9 "F.Adhes" user)', '(11 "B.Adhes" user)', '(13 "F.Paste" user)', '(15 "B.Paste" user)'),
         dru="""(version 1)
 (rule wild (condition "A.intersectsArea('wild') || A.intersectsArea('star')") (severity warning) (constraint disallow graphic))
+(rule flipped (layer "F.SilkS") (condition "A.intersectsFrontCourtyard('RB') && !A.intersectsBackCourtyard('RB')") (constraint disallow graphic))
 """,
     )
     b.outline(0, 0, 70, 35)
@@ -4674,6 +4683,7 @@ def disallow_wildcards():
     rule_area(b, "star", ["*"], [(35, 5), (55, 5), (55, 25), (35, 25)], keepout=False)
     b.raw(f'\t(gr_line (start 40 10) (end 50 20) (stroke (width 0.2) (type default)) '
           f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.footprint("RB", 30, 10, 0, [], back=True, extra=courtyard(b, -3, -2, 3, 2, "B"))
     return b
 
 
@@ -6738,7 +6748,8 @@ def legacy_overbars():
 
 def physical():
     """Physical clearance has no net exception. A drill can give a second finding."""
-    b = Board("physical", inner=2, dru="""(version 1)
+    b = Board("physical", inner=2, extra_layers=['(39 "User.1" user "Inspection")'], dru="""(version 1)
+(rule alias (layer "Insp*") (condition "A.Layer == 'Inspection' && L.Layer == 'User.1' && A.intersectsArea('inspect')") (constraint physical_clearance (min 0.2mm)))
 (rule bodies (layer "F.Cu") (severity warning) (constraint physical_clearance (min 0.25mm)))
 (rule holes (layer "F.Cu") (constraint physical_hole_clearance (min 0.4mm)))
 (rule back (layer "B.Cu") (constraint physical_clearance (min 0.3mm)))
@@ -6774,6 +6785,10 @@ def physical():
           '(layer "F.Mask") (uuid "%s"))' % b.uuid())
     b.raw('\t(gr_rect (start 15 8) (end 18 9.8) (radius 0.3) (stroke (width 0.1) (type default)) '
           '(fill yes) (layer "F.Fab") (uuid "%s"))' % b.uuid())
+    rule_area(b, "inspect", ["User.1"], box(14, 23, 19, 25), keepout=False)
+    for y in (24, 24.2, 26, 26.2):
+        b.raw(f'\t(gr_line (start 15 {y}) (end 18 {y}) (stroke (width 0.1) (type default)) '
+              f'(layer "User.1") (uuid "{b.uuid()}"))')
     return b
 
 
@@ -6822,6 +6837,7 @@ def physical_large_arc():
 def physical_zones():
     """The first fill has a slit to a narrow hole. A second island has a small gap."""
     b = Board("physical_zones", dru="""(version 1)
+(rule pair (layer "F.Fab") (condition "A.intersectsArea('B')") (constraint physical_clearance (min 0.2mm)))
 (rule pour (layer "F.Cu") (constraint physical_clearance (min 0.25mm))
     (constraint physical_hole_clearance (min 0.4mm)))
 (rule courtyard (layer "F.CrtYd") (condition "A.Type == 'Footprint'")
@@ -6840,6 +6856,11 @@ def physical_zones():
         b.footprint("P%d" % int(x), x, 15, 0, [],
                     extra='(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type default)) '
                           '(fill no) (layer "F.CrtYd") (uuid "%s"))' % b.uuid())
+    b.raw(f'\t(zone (net 0) (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(polygon (pts (xy 3 3) (xy 6 3) (xy 6 6) (xy 3 6))))')
+    for y in (4, 6.1):
+        b.raw(f'\t(gr_line (start 4 {y}) (end 5 {y}) (stroke (width 0.1) (type default)) '
+              f'(layer "F.Fab") (uuid "{b.uuid()}"))')
     return b
 
 

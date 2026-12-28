@@ -482,7 +482,7 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   Text rules can use `A.Width`, `A.Height`, `A.Thickness`, `A.Auto_Thickness`,
   `A.Bold`, `A.Italic`, `A.Mirrored` and `A.Knockout`. Area conditions on text
   need the character shapes. A `disallow` rule can use the strokes of supported
-  characters or verified saved glyphs. The check is incomplete if the condition
+  ASCII characters in plain text. The check is incomplete if the condition
   needs geometry that HyperDRC cannot read. The report lists rules that HyperDRC
   cannot apply, including time limits on `length` or `skew`. If there are no active
   findings, an incomplete check gives exit code 3.

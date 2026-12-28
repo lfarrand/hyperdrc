@@ -810,6 +810,7 @@ public:
             if (!board_item_kind(h)) unknown_kind(c, "");
             else if (c.skipped) {
                 if (h == "segment" && (b_.read & reads::kTracks)) read_segment(c);
+                else if (h == "image" || h == "point") add_raw_uuid(text_.substr(c.raw_begin, c.raw_end - c.raw_begin));
                 continue;  // skipped: a kind that was not asked for (or fast-parsed segment)
             } else if (h == "segment") read_segment(c);
             else if (h == "arc") read_arc(c);
@@ -861,8 +862,7 @@ public:
                 if (c.size() != 3) throw ParseError("board property needs a name and a value", c.line);
                 // KiCad inserts each pair into a map. The first value wins.
                 b_.cached_properties.try_emplace(c.atom_at(1), c.atom_at(2));
-            } else if (c.skipped && (h == "image" || h == "target"))
-                add_raw_uuid(text_.substr(c.raw_begin, c.raw_end - c.raw_begin));
+            }
         }
         resolve_groups();
         std::size_t unfilled = 0;
@@ -2469,6 +2469,7 @@ private:
     // below the symbol. KiCad puts a table (and its generated subclasses drill_chart and
     // stackup_table) without a layer on F.Cu, and the others not.
     void read_unchecked(const SNode& n, std::string_view owner) {
+        if (n.head() == "target" || n.head() == "barcode" || n.head() == "table") add_other_uuid(uuid_of(n));
         unread_physical(n);
         if (!on_copper(n) && !(n.head() == "table" && !n.find("layer"))) return;
         unread(std::string(owner) + n.head() + "s", n.line);
@@ -4408,6 +4409,7 @@ private:
                 continue;
             }
             if (c.skipped) {
+                if (h == "image" || h == "point") add_raw_uuid(text_.substr(c.raw_begin, c.raw_end - c.raw_begin));
                 if (h == "property") {
                     read_field(c, fp, own_fields);
                     continue;
@@ -4954,7 +4956,7 @@ Reads cross_reference_reads(std::string_view text, Reads what) {
     if ((what & reads::kText) && !(what & reads::kDrawings)) {
         for (auto pos = text.find("${"); pos != text.npos; pos = text.find("${", pos + 2)) {
             if (text.size() - pos > 38 && text[pos + 38] == ':' && item_id(text.substr(pos + 2, 36)))
-                return what | reads::kDrawings;
+                return what | reads::kDrawings | reads::kOutline;
         }
     }
     return what;

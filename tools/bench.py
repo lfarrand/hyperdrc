@@ -1336,7 +1336,7 @@ def variable_keys(kind, kicad, ours, scope):
                 ids = ()
             if kind != "unresolved_variable":
                 ids += (v.get("description" if reference else "message", ""),)
-            out.setdefault(ids, Counter())[v["severity"]] += 1
+            out.setdefault(ids, Counter())[severity_label(v)] += 1
         return out
 
     return occurrence_keys(kind, groups(kicad, True), groups(ours, False))
@@ -2287,7 +2287,7 @@ def field_keys(report, scope, findings, severity, kicad):
                     field = name
             rule = v["rule"]
             findings.discard(("items_not_allowed", (uid,)))
-        groups.setdefault((rule, field), []).append(v["severity"])
+        groups.setdefault((rule, field), []).append(severity_label(v))
     for (rule, field), levels in groups.items():
         for i, level in enumerate(sorted(levels)):
             key = ("items_not_allowed", ("field", rule, field, str(i)))

@@ -517,6 +517,9 @@ class CompareTests(unittest.TestCase):
                               dict(marker, items=[{"uuid": "outside"}])]}
         ours = {"violations": [marker, marker, field, cell]}
         self.assertEqual(bench.compare_reports(ref, ours, scope)["both"], 4)
+        cell["excluded"] = True
+        self.assertEqual(bench.compare_reports(ref, ours, scope)["severity_diff"], 1)
+        del cell["excluded"]
         self.assertEqual(bench.ledger(ref, scope)["total"], 1)
         ours["violations"].pop(0)
         self.assertEqual(bench.compare_reports(ref, ours, scope)["missed"], 1)
@@ -1974,6 +1977,9 @@ class RunTests(unittest.TestCase):
         a = {"violations": [hit(), hit(), hit("random", "Value field of X1 (V)"), hit("ref"), hit("line")]}
         b = {"violations": [hit("f/Description"), hit("h"), hit("f/Value"), hit("ref"), hit("line")]}
         self.assertEqual(bench.compare_reports(a, b, scope)["both"], 5)
+        b["violations"][1]["excluded"] = True
+        self.assertEqual(bench.compare_reports(a, b, scope)["severity_diff"], 1)
+        del b["violations"][1]["excluded"]
         self.assertEqual(bench.ledger(a, scope)["total"], 0)
         self.assertEqual(bench.ledger({"violations": [hit("unread")]}, scope)["total"], 1)
         keepout = dict(hit("unread"), description="Items not allowed")
@@ -2579,7 +2585,7 @@ class RunTests(unittest.TestCase):
                           for v in report["violations"] if v["type"] in bench.PHYSICAL_TYPES.values())
 
         cli = bench.find_kicad_cli()
-        for name, count in (("physical", 18), ("physical_zones", 11), ("physical_ignore", 2),
+        for name, count in (("physical", 19), ("physical_zones", 12), ("physical_ignore", 2),
                             ("physical_inner", 21), ("physical_large_arc", 15), ("physical_search", 4)):
             with self.subTest(name=name):
                 pcb = os.path.join(ROOT, "tests", "kicad", name + ".kicad_pcb")

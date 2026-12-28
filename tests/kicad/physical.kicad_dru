@@ -1,4 +1,5 @@
 (version 1)
+(rule alias (layer "Insp*") (condition "A.Layer == 'Inspection' && L.Layer == 'User.1' && A.intersectsArea('inspect')") (constraint physical_clearance (min 0.2mm)))
 (rule bodies (layer "F.Cu") (severity warning) (constraint physical_clearance (min 0.25mm)))
 (rule holes (layer "F.Cu") (constraint physical_hole_clearance (min 0.4mm)))
 (rule back (layer "B.Cu") (constraint physical_clearance (min 0.3mm)))

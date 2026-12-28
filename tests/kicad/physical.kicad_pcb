@@ -21,6 +21,7 @@
 		(29 "B.CrtYd" user "B.Courtyard")
 		(35 "F.Fab" user)
 		(33 "B.Fab" user)
+		(39 "User.1" user "Inspection")
 	)
 	(setup
 		(pad_to_mask_clearance 0)
@@ -59,4 +60,9 @@
 	(segment (start 10 20) (end 12 20) (width 0.2) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.05) (net 1) (uuid "d5b525fc-d5a2-5f21-b331-8a4f07572040"))
 	(gr_line (start 10 20.38) (end 12 20.38) (stroke (width 0.1) (type default)) (layer "F.Mask") (uuid "76ba0699-2b87-54bd-97bb-58cc432faab0"))
 	(gr_rect (start 15 8) (end 18 9.8) (radius 0.3) (stroke (width 0.1) (type default)) (fill yes) (layer "F.Fab") (uuid "8d1201c6-0f54-5da6-b89c-b6e24a62afa9"))
+	(zone (net 0) (net_name "") (layers "User.1") (uuid "e4fc095b-173e-5542-b8f4-f32ddc81c3db") (name "inspect") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25) (filled_areas_thickness no) (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (placement (enabled no) (sheetname "")) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 14 23) (xy 19 23) (xy 19 25) (xy 14 25))))
+	(gr_line (start 15 24) (end 18 24) (stroke (width 0.1) (type default)) (layer "User.1") (uuid "5467cc30-53b1-54ee-a185-67725db9f679"))
+	(gr_line (start 15 24.2) (end 18 24.2) (stroke (width 0.1) (type default)) (layer "User.1") (uuid "6917d279-28ef-53b9-85c7-d9aeaf92c89f"))
+	(gr_line (start 15 26) (end 18 26) (stroke (width 0.1) (type default)) (layer "User.1") (uuid "1850c84f-0010-59dc-b8d0-120ee6691627"))
+	(gr_line (start 15 26.2) (end 18 26.2) (stroke (width 0.1) (type default)) (layer "User.1") (uuid "7236c2bc-26ce-5383-91b3-a77b4610fa5d"))
 )
