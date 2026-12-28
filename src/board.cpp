@@ -237,10 +237,6 @@ public:
             else if (h == "zone") read_zone(c, -1, Placement{});
             else if (h == "group" || h == "generated") read_group(c, -1);
         }
-        if (b_.mask_min_width > 0 && has_silk_) {
-            ++b_.items_not_checked;
-            notes_.add("positive minimum mask web width: combined solder mask not checked", root.line);
-        }
         resolve_groups();
         std::size_t unfilled = 0;
         for (const auto& z : b_.zones)
@@ -256,8 +252,8 @@ private:
     StageTimes* times_ = nullptr;  // fills are timed on their own
     Notes notes_;
     std::map<std::string, std::string> net_table_;
-    bool has_silk_ = false;
     int next_edge_item_ = 0;
+    std::vector<std::pair<std::size_t, std::size_t>> edge_surface_links_;
     long version_ = 0;
 
     // A group as the file gives it. Its members can come after it.
@@ -362,6 +358,7 @@ private:
                 }
             }
         }
+        for (const auto& [si, ei] : edge_surface_links_) b_.surface[si].group = b_.edges[ei].group;
     }
 
     void read_layers(const SNode& root) {
@@ -451,6 +448,33 @@ private:
             }
         }
         return sides;
+    }
+
+    static std::uint16_t surface_layer_mask(const SNode* layers) {
+        std::uint16_t mask = 0;
+        if (!layers) return mask;
+        for (std::size_t i = 1; i < layers->size(); ++i) {
+            if (layers->items[i].is_list) continue;
+            const std::string_view a = layers->items[i].atom;
+            if (const std::uint16_t bit = surface_layer_bit(a)) {
+                mask |= bit;
+            } else if (a == "*.SilkS" || a == "F&B.SilkS") {
+                mask |= surface_bit::kSilkF | surface_bit::kSilkB;
+            } else if (a == "*.Mask" || a == "F&B.Mask") {
+                mask |= surface_bit::kMaskF | surface_bit::kMaskB;
+            } else if (a == "*.Adhes" || a == "F&B.Adhes") {
+                mask |= surface_bit::kAdhesF | surface_bit::kAdhesB;
+            } else if (a == "*.Paste" || a == "F&B.Paste") {
+                mask |= surface_bit::kPasteF | surface_bit::kPasteB;
+            } else if (a == "*.CrtYd" || a == "F&B.CrtYd") {
+                mask |= surface_bit::kCrtYdF | surface_bit::kCrtYdB;
+            } else if (a == "*.Fab" || a == "F&B.Fab") {
+                mask |= surface_bit::kFabF | surface_bit::kFabB;
+            } else if (a == "*") {
+                mask |= surface_bit::kFront | surface_bit::kBack | surface_bit::kEdgeCuts | surface_bit::kMargin;
+            }
+        }
+        return mask;
     }
 
     std::optional<double> mask_margin(const SNode& n, bool inherit_zero = false) const {
@@ -624,7 +648,10 @@ private:
     void read_graphic(const SNode& n) {
         const auto layer = graphic_layer(n);
         if (layer == "Edge.Cuts") {
+            const std::size_t before = b_.edges.size();
             add_outline(n, Placement{});
+            add_graphic(n, other_layer("Edge.Cuts"), -1, Placement{});
+            if (b_.edges.size() > before) edge_surface_links_.emplace_back(b_.surface.size() - 1, before);
         } else if (const int l = b_.copper_index(layer); l >= 0) {
             add_graphic(n, l, -1, Placement{});
         } else if (surface_layer(layer)) {
@@ -690,7 +717,7 @@ private:
     }
 
     static bool surface_layer(std::string_view layer) {
-        return layer == "F.SilkS" || layer == "B.SilkS" || layer == "F.Mask" || layer == "B.Mask" || layer == "Margin";
+        return surface_layer_bit(layer) != 0 && layer != "Edge.Cuts";
     }
 
     // PCB_IO_KICAD_SEXPR_PARSER::parsePCB_SHAPE.
@@ -739,9 +766,6 @@ private:
         place_graphic(s, place.at, place.angle);
         g.copper = build_graphic_copper(s);
         g.layer = layer;
-        if (static_cast<std::size_t>(layer) >= b_.copper_layers.size() &&
-            b_.other_layers[static_cast<std::size_t>(layer) - b_.copper_layers.size()].first.ends_with(".SilkS"))
-            has_silk_ = true;
         g.footprint = footprint;
         if (footprint < 0) g.net = net_of(n);
         g.uuid = uuid_of(n);
@@ -854,8 +878,10 @@ private:
         Text t;
         t.hidden = n.head() != "gr_text" && hidden(n);
         // DRC_TEST_PROVIDER_DISALLOW visits hidden copper text items.
+        // DRC_TEST_PROVIDER_SOLDER_MASK visits hidden mask text items.
         // Copper pair, size and mirroring tests skip hidden items.
-        if (t.hidden && (parent || !own_layer_is_copper(n, n.head().ends_with("_box")))) return;
+        if (t.hidden && (parent || (!own_layer_is_copper(n, n.head().ends_with("_box")) &&
+                                    !sides(n.find("layer"), ".Mask")))) return;
         t.footprint = fp;
         t.line = n.line;
         t.uuid = uuid_of(n);
@@ -925,10 +951,32 @@ private:
         t.thickness = std::min(t.thickness, std::round(std::min(t.height, width) / 4));
         if (!parent && !t.hidden && n.find("layers") && own_layer_is_copper(n, false)) {
             unread("text with a layer list", n.line);
-        } else if (!parent && surface_layer(name) && name != "Margin" && !t.hidden) {
-            if (name.ends_with(".SilkS")) has_silk_ = true;
-            const auto reason = read_strokes(n, t, place, name.ends_with(".SilkS"));
+        } else if (!parent && (name == "F.SilkS" || name == "B.SilkS") && !t.hidden) {
+            const auto reason = read_strokes(n, t, place, true);
             if (!reason.empty()) {
+                ++b_.items_not_checked;
+                notes_.add(std::string(reason) + " on " + name + ": silkscreen clearance not fully checked", n.line);
+            }
+        } else if (!parent && (name == "F.Mask" || name == "B.Mask")) {
+            if (t.kind == Text::Box) {
+                const auto* start = n.find("start");
+                const auto* end = n.find("end");
+                if (start && end && std::fmod(place.angle, 90) == 0) {
+                    Vec a = place(point(*start)), b = place(point(*end));
+                    if (a.x > b.x) std::swap(a.x, b.x);
+                    if (a.y > b.y) std::swap(a.y, b.y);
+                    t.mask_box = {a, {b.x, a.y}, b, {a.x, b.y}};
+                    t.mask_box_border = -1;
+                    if (flag(n.find("border"))) {
+                        double bw = t.thickness;
+                        if (const auto* stroke = n.find("stroke"))
+                            if (const auto* w = stroke->find("width")) bw = coord(*w, 1);
+                        t.mask_box_border = std::max(0.0, bw);
+                    }
+                }
+            }
+            const auto reason = read_strokes(n, t, place, false);
+            if (!reason.empty() && (!t.hidden || t.kind == Text::Box || b_.mask_min_width > 0)) {
                 ++b_.items_not_checked;
                 notes_.add(std::string(reason) + " on " + name + ": silkscreen clearance not fully checked", n.line);
             }
@@ -937,12 +985,9 @@ private:
                 const auto reason = read_strokes(n, t, place);
                 if (!reason.empty()) unread(reason, n.line);
                 else if (!t.strokes.empty()) ++b_.copper_texts;
-            } else if (name == "F.Mask" || name == "B.Mask") {
-                const auto reason = read_strokes(n, t, place);
-                if (!reason.empty()) {
-                    ++b_.items_not_checked;
-                    notes_.add(std::string(reason) + " on solder mask not checked", n.line);
-                }
+            } else if (surface_layer_bit(name) & (surface_bit::kExtraTargets | surface_bit::kMargin | surface_bit::kEdgeCuts)) {
+                const auto reason = read_strokes(n, t, place, false);
+                if (!reason.empty()) t.unsupported_silk_target = true;
             }
         }
         b_.texts.push_back(std::move(t));
@@ -1368,7 +1413,7 @@ private:
                 pad.layers = layer_mask(&c);
                 pad.mask = mask_layers(&c);
                 pad.silk = sides(&c, ".SilkS");
-                if (pad.silk) has_silk_ = true;
+                pad.tech_layers = surface_layer_mask(&c) & surface_bit::kExtraTargets;
             } else if (h == "net") {
                 pad.net = net_of(n);
             } else if (h == "clearance") {
@@ -1531,8 +1576,14 @@ private:
         if (z.net == 0)
             if (const SNode* nn = n.find("net_name"); nn && nn->size() > 1 && !nn->items[1].is_list && !nn->items[1].atom.empty())
                 z.net = b_.net_id(nn->items[1].atom);
-        if (const SNode* l = n.find("layer")) z.layers = layer_mask(l);
-        if (const SNode* l = n.find("layers")) z.layers |= layer_mask(l);
+        if (const SNode* l = n.find("layer")) {
+            z.layers = layer_mask(l);
+            z.surface_layers |= surface_layer_mask(l);
+        }
+        if (const SNode* l = n.find("layers")) {
+            z.layers |= layer_mask(l);
+            z.surface_layers |= surface_layer_mask(l);
+        }
         if (const SNode* nm = n.find("name"); nm && nm->size() > 1 && !nm->items[1].is_list) z.name = nm->items[1].atom;
         if (const SNode* pr = n.find("priority"); pr && pr->size() > 1) z.priority = static_cast<int>(std::clamp(pr->number_at(1), -1e9, 1e9));
         if (const SNode* cp = n.find("connect_pads"))
@@ -1554,6 +1605,8 @@ private:
             ++b_.items_not_checked;
             notes_.add("zone on silk or mask: silkscreen clearance not fully checked", n.line);
         }
+        if (!z.rule_area)
+            b_.unsupported_target_zones |= z.surface_layers & (surface_bit::kExtraTargets | surface_bit::kMargin | surface_bit::kEdgeCuts);
         if (const SNode* a = n.find("attr"); a && a->find("teardrop")) z.teardrop = true;
         if (const SNode* f = n.find("fill"))
             for (std::size_t i = 1; i < f->size(); ++i)
@@ -1726,14 +1779,18 @@ private:
                 } else if (!usable) {
                     continue;
                 } else if (layer == "Edge.Cuts") {
+                    const std::size_t before = b_.edges.size();
                     edge_footprint_ = index;
                     add_outline(c, place);
                     edge_footprint_ = -1;
+                    add_graphic(c, other_layer("Edge.Cuts"), index, place);
+                    if (b_.edges.size() > before) edge_surface_links_.emplace_back(b_.surface.size() - 1, before);
                 } else if (surface_layer(layer)) {
                     add_graphic(c, other_layer(layer), index, place);
-                } else if (layer == "F.CrtYd" || layer == "B.CrtYd") {
-                    FpGraphic g = fp_graphic(c, place);
-                    if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
+                    if (layer == "F.CrtYd" || layer == "B.CrtYd") {
+                        FpGraphic g = fp_graphic(c, place);
+                        if (!g.kind.empty()) fp.courtyard[layer == "B.CrtYd" ? 1 : 0].push_back(std::move(g));
+                    }
                 }
             }
         }
@@ -1788,7 +1845,6 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw) {
             const auto end = rest.find_first_not_of("0123456789", user.size());
             if (end != std::string_view::npos && end > user.size() && rest.substr(end).starts_with("\")")) return false;
         }
-        if (rest.starts_with("(layer \"F.Fab\")") || rest.starts_with("(layer \"B.Fab\")")) return false;
     }
     return true;
 }

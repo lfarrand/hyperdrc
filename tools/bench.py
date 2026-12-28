@@ -301,7 +301,8 @@ def finish_item(item, out):
             if field[0] == "layer":
                 layer = field[1] if len(field) > 1 and isinstance(field[1], str) else ""
                 mask_only = layer in ("F.Mask", "B.Mask")
-                surface = layer in ("F.SilkS", "B.SilkS", "Margin")
+                surface = layer in ("F.SilkS", "B.SilkS", "Margin", "F.Adhes", "B.Adhes",
+                                    "F.Paste", "B.Paste", "F.CrtYd", "B.CrtYd", "F.Fab", "B.Fab")
                 checked = mask_only or surface or layer == "Edge.Cuts" or layer.endswith(".Cu")
             elif field[0] == "layers" and any(isinstance(n, str) and n.endswith(".Cu") for n in field[1:]):
                 checked = True

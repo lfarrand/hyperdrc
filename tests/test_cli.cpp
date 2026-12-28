@@ -486,14 +486,22 @@ TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphic
 }
 
 
-TEST_CASE("cli marks a silk rule for extra target layers incomplete", "[cli][silk]") {
+TEST_CASE("cli applies silk rules for extra target layers and fails closed on unsupported targets", "[cli][silk]") {
     const auto in = hd::test::write_tmp("silk_rule.kicad_pcb", R"((kicad_pcb
         (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (35 F.Fab user))
-        (gr_line (start 0 0) (end 1 1) (width 0.1) (layer F.SilkS))))");
+        (gr_line (start 0 0) (end 1 1) (width 0.1) (layer F.SilkS))
+        (footprint X (layer F.Cu) (at 5 0)
+            (fp_line (start 0 0) (end 1 0) (width 0.1) (layer F.Fab)))))");
     hd::test::write_tmp("silk_rule.kicad_dru", "(version 1)(rule fab (layer F.Fab) (constraint silk_clearance (min 0.2mm)))");
-    const Run report = run({"--input", in.string(), "--no-project", "-v"});
-    CHECK(report.rc == kExitIncomplete);
-    CHECK_THAT(report.err, ContainsSubstring("silk overlap with additional target layers not fully checked"));
-    hd::test::write_tmp("silk_rule.kicad_dru", "(version 1)(rule front (layer F.SilkS) (constraint silk_clearance (min 0.2mm)))");
     CHECK(run({"--input", in.string(), "--no-project"}).rc == kExitClean);
+    const auto bad = hd::test::write_tmp("silk_rule_bad.kicad_pcb", R"((kicad_pcb
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (35 F.Fab user))
+        (gr_line (start 0 0) (end 1 1) (width 0.1) (layer F.SilkS))
+        (gr_text "A" (at 5 0) (layer F.Fab) (effects (font (face "outline"))))))");
+    hd::test::write_tmp("silk_rule_bad.kicad_dru", "(version 1)(rule fab (layer F.Fab) (constraint silk_clearance (min 0.2mm)))");
+    const Run report = run({"--input", bad.string(), "--no-project", "-v"});
+    CHECK(report.rc == kExitIncomplete);
+    CHECK_THAT(report.err, ContainsSubstring("silk overlap with unsupported items on F.Fab not fully checked"));
+    hd::test::write_tmp("silk_rule_bad.kicad_dru", "(version 1)(rule front (layer F.SilkS) (constraint silk_clearance (min 0.2mm)))");
+    CHECK(run({"--input", bad.string(), "--no-project"}).rc == kExitClean);
 }

@@ -118,7 +118,8 @@ class Case:
         self.name = "fuzz%d" % seed
         self.nets = [""]
         self.items = []
-        self.dru = []                 # custom rules, one string each
+        self.dru = []
+        self.mask_min_width = 0                 # custom rules, one string each
         self.n = 0
         self.rules = {}
         self.classes = []
@@ -154,10 +155,13 @@ class Case:
                    '\n\t\t(31 "F.CrtYd" user "F.Courtyard")\n\t\t(29 "B.CrtYd" user "B.Courtyard")'
                    '\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)')
         nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(self.nets))
+        setup = "\t\t(pad_to_mask_clearance 0)"
+        if self.mask_min_width > 0:
+            setup += "\n\t\t(solder_mask_min_width %s)" % mm(self.mask_min_width)
         return ('(kicad_pcb\n\t(version 20241229)\n\t(generator "hyperdrc-parity-fuzz")\n\t(generator_version "9.0")\n'
                 '\t(general\n\t\t(thickness 1.6)\n\t\t(legacy_teardrops no)\n\t)\n\t(paper "A4")\n'
-                '\t(layers\n%s\n\t)\n\t(setup\n\t\t(pad_to_mask_clearance 0)\n\t)\n%s\n%s\n)\n') % (
-                    layers, nets, "\n".join(items))
+                '\t(layers\n%s\n\t)\n\t(setup\n%s\n\t)\n%s\n%s\n)\n') % (
+                    layers, setup, nets, "\n".join(items))
 
     def project(self):
         default = {"name": "Default", "clearance": 0.2, "track_width": 0.2, "via_diameter": 0.6, "via_drill": 0.3,
@@ -1207,7 +1211,8 @@ class Gen:
         self.silk()
 
     def silk(self):
-        """Check the silk gap at a stroke, a mask opening and the top edge."""
+        """Check the silk gap at a stroke, a mask opening (at 0 and positive web width),
+        extra target layers, area conditions and the top edge."""
         c = self.c
         r = random.Random(c.seed * 2654435761 + 19)
         face = r.choice(["F", "B"])
@@ -1220,13 +1225,48 @@ class Gen:
         c.add(f'\t(gr_text "I" (at {mm(x)} {mm(y)}) (layer "{layer}") (uuid "{c.uuid()}") '
               '(effects (font (size 1 1) (thickness 0.1))))')
         c.add(f'\t(footprint "test:Silk" (layer "F.Cu") (uuid "{c.uuid()}") (at {mm(x)} {mm(y)}) '
-              f'(fp_line (start {offset} -1) (end {offset} 1) {stroke} (layer "{layer}") (uuid "{c.uuid()}")))')
+              f'(fp_line (start {offset} -1) (end {offset} 1) {stroke} (layer "{layer}") (uuid "{c.uuid()}")) '
+              f'(fp_line (start -1.5 -1) (end -1.5 1) {stroke} (layer "{face}.Fab") (uuid "{c.uuid()}")) '
+              f'(fp_rect (start -2.2 -1.2) (end -0.8 1.2) (stroke (width 0.05) (type solid)) (fill no) '
+              f'(layer "{face}.CrtYd") (uuid "{c.uuid()}")))')
         c.add(f'\t(gr_rect (start {mm(x-500000)} {mm(y-500000)}) (end {mm(x+500000)} {mm(y+500000)}) '
               f'{stroke} (fill yes) (layer "{face}.Mask") (uuid "{c.uuid()}"))')
         near = mm(50000 + r.choice([-10000, 0, gap - 10000, gap + 10000]))
         c.add(f'\t(gr_line (start 18 {near}) (end 21 {near}) {stroke} (layer "{layer}") (uuid "{c.uuid()}"))')
-        if r.choice([False, True]):
+        c.add(f'\t(gr_line (start {mm(x-1350000)} {mm(y-1000000)}) (end {mm(x-1350000)} {mm(y+1000000)}) '
+              f'{stroke} (layer "{layer}") (uuid "{c.uuid()}"))')
+        web = r.choice([0, 0, 250000, 350000])
+        if web > 0 and self.cells:
+            c.mask_min_width = web
+            hx, hy = self.cell()
+            net = self.netnames[0]
+            # Two same-net SMD pads separated by web - 100 um: the mask web heals into one opening.
+            pitch = 1000000 + web - 100000
+            pbody = self.pad_body("rect", (1000000, 1000000), face, net)
+            self.footprint("SHEAL", (hx, hy), 0, face == "B", [
+                ("1", "smd", "rect", (0, 0), 0, pbody),
+                ("2", "smd", "rect", (pitch, 0), 0, pbody),
+            ])
+            mx = hx + pitch // 2
+            c.add(f'\t(gr_line (start {mm(mx)} {mm(hy-1500000)}) (end {mm(mx)} {mm(hy+1500000)}) '
+                  f'(stroke (width 0.05) (type solid)) (layer "{layer}") (uuid "{c.uuid()}"))')
+        mode = r.choice(["none", "silk", "mask", "fab", "crtyd", "area"])
+        if mode == "silk":
             c.dru.append(f'(rule silk (layer "{layer}") (severity error) (constraint silk_clearance (min 0.1mm)))')
+        elif mode == "mask":
+            c.dru.append(f'(rule silk_mask (layer "{face}.Mask") (severity error) (constraint silk_clearance (min 0.15mm)))')
+        elif mode == "fab":
+            c.dru.append(f'(rule silk_fab (layer "{face}.Fab") (constraint silk_clearance (min 0.25mm)))')
+        elif mode == "crtyd":
+            c.dru.append(f'(rule silk_crtyd (layer "{face}.CrtYd") (constraint silk_clearance (min 0.25mm)))')
+        elif mode == "area":
+            # Place a silk rule area around the silk cell and gate a custom mask clearance rule on it.
+            c.add(f'\t(zone (net 0) (net_name "") (layer "{layer}") (name "SILK_Z") (uuid "{c.uuid()}") (hatch edge 0.5) '
+                  '(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) '
+                  f'(polygon (pts (xy {mm(x-1200000)} {mm(y-1200000)}) (xy {mm(x+1200000)} {mm(y-1200000)}) '
+                  f'(xy {mm(x+1200000)} {mm(y+1200000)}) (xy {mm(x-1200000)} {mm(y+1200000)}))))')
+            c.dru.append(f'(rule silk_area (layer "{face}.Mask") (condition "A.intersectsArea(\'SILK_Z\')") '
+                         '(severity error) (constraint silk_clearance (min 0.2mm)))')
 
     def mask(self):
         # Keep all earlier motifs and their UUIDs. Use an empty cell on either face.

@@ -571,12 +571,39 @@
       }
     },
     "silk": {
-      "why": "Silk uses the board minimum and the last matching custom rule. KiCad skips graphics with the same parent. It checks text, text boxes, holes, slots and margins. Pads use the outer shape. Tracks add the mask margin. Via tenting applies to each face separately.",
+      "why": "Silk uses the board minimum and the last matching custom rule. KiCad skips graphics with the same parent. It checks text, text boxes, holes, slots, margins, extra target layers (F.Fab, F.CrtYd, F.Paste, F.Adhes), and area and courtyard conditions. Pads use the outer shape. Tracks add the mask margin. Via tenting applies to each face separately.",
       "kicad": {
         "silk_overlap/error": 2,
         "silk_edge_clearance/warning": 5,
-        "silk_overlap/warning": 7,
-        "silk_over_copper/warning": 6
+        "silk_overlap/warning": 12,
+        "silk_over_copper/error": 1,
+        "silk_over_copper/warning": 7
+      }
+    },
+    "silk_healed": {
+      "why": "With a positive minimum solder mask web width, KiCad heals narrow mask webs into one polygon before testing silkscreen (one-item silk_over_copper findings). It combines pads (with negative margins clamped to half the smaller pad dimension), untented vias, mask tracks, mask graphics (filled sharp rectangles and polygons keep their unshrunk interior under negative margins while filled circles and rounded rectangles shrink, and a filled circle shrunk past zero radius mirrors KiCad's TransformCircleToPolygon negative-radius octagon), hidden mask text, properties and text boxes. A matching custom F.Mask silk_clearance rule with an area condition emits both the one-item healed finding and two-item individual findings. An ignored B.Mask rule suppresses the check on the back face.",
+      "kicad": {
+        "silk_over_copper/error": 2,
+        "silk_over_copper/warning": 16,
+        "nonmirrored_text_on_back_layer/warning": 1
+      }
+    },
+    "silk_healed_1nm": {
+      "why": "A 1 nm minimum solder mask web width (half_web == 0) still runs the healed solder mask check without deflating the united openings.",
+      "kicad": {
+        "silk_over_copper/warning": 1
+      }
+    },
+    "silk_ignore_fallback": {
+      "why": "Project-ignored silk_over_copper skips F.Mask without marking the pad pair reported, so a custom silk_clearance rule still evaluates F.Cu and reports silk_overlap.",
+      "kicad": {
+        "silk_overlap/error": 1
+      }
+    },
+    "silk_mask_hidden": {
+      "why": "At zero minimum solder mask web width, KiCad's isInvisibleText skips hidden property and fp_text items on F.Mask but checks hidden fp_text_box, gr_text_box and gr_text items.",
+      "kicad": {
+        "silk_over_copper/warning": 3
       }
     },
     "silk_edges": {

@@ -87,10 +87,51 @@ struct EdgeSeg {
     int line = 0;
 };
 
+// Non-copper layers that silk_clearance and area conditions can target.
+namespace surface_bit {
+inline constexpr std::uint16_t kSilkF = 1u << 0;
+inline constexpr std::uint16_t kSilkB = 1u << 1;
+inline constexpr std::uint16_t kMaskF = 1u << 2;
+inline constexpr std::uint16_t kMaskB = 1u << 3;
+inline constexpr std::uint16_t kAdhesF = 1u << 4;
+inline constexpr std::uint16_t kAdhesB = 1u << 5;
+inline constexpr std::uint16_t kPasteF = 1u << 6;
+inline constexpr std::uint16_t kPasteB = 1u << 7;
+inline constexpr std::uint16_t kCrtYdF = 1u << 8;
+inline constexpr std::uint16_t kCrtYdB = 1u << 9;
+inline constexpr std::uint16_t kFabF = 1u << 10;
+inline constexpr std::uint16_t kFabB = 1u << 11;
+inline constexpr std::uint16_t kEdgeCuts = 1u << 12;
+inline constexpr std::uint16_t kMargin = 1u << 13;
+inline constexpr std::uint16_t kFront = kSilkF | kMaskF | kAdhesF | kPasteF | kCrtYdF | kFabF;
+inline constexpr std::uint16_t kBack = kSilkB | kMaskB | kAdhesB | kPasteB | kCrtYdB | kFabB;
+inline constexpr std::uint16_t kExtraTargets =
+    kAdhesF | kAdhesB | kPasteF | kPasteB | kCrtYdF | kCrtYdB | kFabF | kFabB;
+}  // namespace surface_bit
+
+inline std::uint16_t surface_layer_bit(std::string_view layer) {
+    if (layer == "F.SilkS") return surface_bit::kSilkF;
+    if (layer == "B.SilkS") return surface_bit::kSilkB;
+    if (layer == "F.Mask") return surface_bit::kMaskF;
+    if (layer == "B.Mask") return surface_bit::kMaskB;
+    if (layer == "F.Adhes") return surface_bit::kAdhesF;
+    if (layer == "B.Adhes") return surface_bit::kAdhesB;
+    if (layer == "F.Paste") return surface_bit::kPasteF;
+    if (layer == "B.Paste") return surface_bit::kPasteB;
+    if (layer == "F.CrtYd") return surface_bit::kCrtYdF;
+    if (layer == "B.CrtYd") return surface_bit::kCrtYdB;
+    if (layer == "F.Fab") return surface_bit::kFabF;
+    if (layer == "B.Fab") return surface_bit::kFabB;
+    if (layer == "Edge.Cuts") return surface_bit::kEdgeCuts;
+    if (layer == "Margin") return surface_bit::kMargin;
+    return 0;
+}
+
 // A pad, in board coordinates. Its copper is the same on every copper layer it is on unless
 // the file gives a padstack with per-layer shapes.
 struct Pad {
     unsigned silk = 0;            // outer silkscreen layers, bit 0 front, bit 1 back
+    std::uint16_t tech_layers = 0;  // surface_bit bits for Adhes, Paste, CrtYd, Fab
     int footprint = -1;           // index into Board::footprints
     std::string number;
     PadAttr attr = PadAttr::SMD;
@@ -199,6 +240,7 @@ struct ZoneFill {
 struct Zone {
     int net = 0;
     std::uint64_t layers = 0;     // copper layers
+    std::uint16_t surface_layers = 0;  // surface_bit bits for non-copper layers
     std::string name;
     std::string uuid;
     int priority = 0;
@@ -229,7 +271,9 @@ struct TextStroke {
     double radius;
 };
 struct Text {
-    std::vector<TextStroke> strokes;  // on copper, silkscreen and mask layers
+    std::vector<TextStroke> strokes;  // on copper, silkscreen, mask and silk target layers
+    std::vector<Vec> mask_box;        // filled box corners for text boxes on mask layers
+    double mask_box_border = 0;       // border stroke width for text boxes on mask layers
     enum Kind { Plain, Box, Dimension, Leader, Cell } kind = Plain;
     int layer = -1;  // copper layers first, then Board::other_layers
     int footprint = -1, group = -1, line = 0;
@@ -238,6 +282,7 @@ struct Text {
     double height = 0, width = 0, thickness = 0, pen = 0;
     bool mirrored = false, outline = false, bold = false, knockout = false, italic = false;
     bool hidden = false;  // hidden copper fields can still violate a disallow rule
+    bool unsupported_silk_target = false;  // geometry unavailable on a non-silk target layer
 };
 
 struct Board {
@@ -264,7 +309,8 @@ struct Board {
     std::vector<CopperGraphic> graphics;    // on copper layers
     // Graphic item indices continue here after graphics. Keep these shapes
     // out of copper connectivity, clearance and creepage.
-    std::vector<CopperGraphic> surface;    // silkscreen and Margin
+    std::vector<CopperGraphic> surface;    // silkscreen, Margin, Edge.Cuts and tech layers
+    std::uint16_t unsupported_target_zones = 0;  // non-rule-area zones on extra silk targets
     const CopperGraphic& graphic(std::size_t i) const {
         return i < graphics.size() ? graphics[i] : surface[i - graphics.size()];
     }

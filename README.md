@@ -31,10 +31,12 @@ thickness of outline fonts with the installed glyphs. HyperDRC marks this check
 incomplete when a positive minimum applies to an outline font.
 
 HyperDRC checks the clearance between silkscreen items, the distance to the
-board edge, individual solder mask openings on each side of the board and
-solder mask bridges. Use KiCad to check combined mask openings, zones on silk
-or mask, outline fonts, the interiors of knockout labels and custom solder mask
-constraints. The report identifies incomplete checks.
+board edge, solder mask openings (individual openings when the minimum mask web
+width is zero, and healed mask polygons when it is positive), custom
+`silk_clearance` rules across all target layers and area conditions, and
+solder mask bridges. Use KiCad to check zones on silk or mask, outline fonts,
+the interiors of knockout labels and custom solder mask constraints. The report
+identifies incomplete checks.
 
 CI uses KiCad 10.0.9. In a local comparison on 2026-12-25, HyperDRC matched
 findings on 13 KiCad demo boards and 80 test boards. There were no missed or extra

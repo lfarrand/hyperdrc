@@ -49,7 +49,7 @@
     "generic_error": {"status": "planned", "item": 56, "in_project": false},
     "copper_sliver": {"status": "planned", "item": 80},
     "solder_mask_bridge": {"status": "checked"},
-    "silk_over_copper": {"status": "checked", "note": "Individual mask openings only. A positive minimum mask web width makes the check incomplete."},
+    "silk_over_copper": {"status": "checked"},
     "silk_edge_clearance": {"status": "checked"},
     "silk_overlap": {"status": "checked"},
     "text_height": {"status": "checked"},

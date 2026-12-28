@@ -126,6 +126,10 @@ public:
     // Area and courtyard tests; nullopt when the checker can't answer (the rule is then not
     // applied, which compile-time checks normally catch first).
     virtual std::optional<bool> area(AreaFn fn, std::string_view arg, const RuleItem& item, int layer) const = 0;
+    virtual std::optional<bool> area_for(AreaFn fn, std::string_view arg, const RuleItem& item, int layer,
+                                         Constraint) const {
+        return area(fn, arg, item, layer);
+    }
 };
 
 // One compiled condition expression.

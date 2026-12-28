@@ -38,7 +38,7 @@ Usage:
 Checks tracks, arcs, vias, pads, copper graphics, stroke text and zone fills against
 the board outline and each other as in KiCad. Checks solder mask bridges, keepouts,
 text height, stroke thickness and mirroring, silkscreen spacing, board edges and
-individual solder mask openings. A positive minimum mask web width, custom solder mask
+solder mask openings (individual and healed). Custom solder mask
 constraints, unsupported layouts, knockout interiors, outline font geometry and
 unfilled zones can prevent a complete check. Creepage checks omit
 graphics and text on copper layers and mark the check incomplete.
@@ -270,23 +270,34 @@ bool load_custom_rules(const fs::path& path, const Board& b, Rules& rules, std::
                         (file->errors.size() > 1 ? ", and " + std::to_string(file->errors.size() - 1) + " more" : std::string()) + ")");
         incomplete = true;  // what KiCad would make of it is unknown: fail closed
     } else {
+        std::uint16_t bad_silk_targets = b.unsupported_target_zones;
+        for (const Text& t : b.texts) {
+            if (t.hidden || t.layer < static_cast<int>(b.copper_layers.size())) continue;
+            const auto idx = static_cast<std::size_t>(t.layer) - b.copper_layers.size();
+            if (idx >= b.other_layers.size()) continue;
+            const std::uint16_t bit = surface_layer_bit(b.other_layers[idx].first);
+            if (!(bit & (surface_bit::kExtraTargets | surface_bit::kMargin | surface_bit::kEdgeCuts))) continue;
+            if (t.unsupported_silk_target || t.kind == Text::Dimension || t.kind == Text::Leader || t.kind == Text::Cell)
+                bad_silk_targets |= bit;
+        }
         std::size_t applied = 0, not_applied = 0, other = 0;
         for (const auto& r : file->rules) {
             if (r.applied()) {
                 ++applied;
-                // Item 82 covers other targets. Still apply the rule to
-                // silk, mask, the board boundary and outer copper.
-                for (const auto& k : r.constraints) {
-                    if (k.type != Constraint::SilkClearance) continue;
-                    for (const auto& [layer, alias] : b.other_layers) {
-                        if (layer.ends_with(".SilkS") || layer.ends_with(".Mask")) continue;
-                        if (layer != "Margin" && layer != "Edge.Cuts" && !layer.ends_with(".Fab") && !layer.ends_with(".CrtYd") &&
-                            !layer.ends_with(".Paste") && !layer.ends_with(".Adhes")) continue;
-                        if (!r.layers.any && !kicad_matches(r.layers.source, layer) &&
-                            (alias.empty() || !kicad_matches(r.layers.source, alias))) continue;
-                        notes.push_back("custom rule '" + r.name + "': silk overlap with additional target layers not fully checked");
-                        incomplete = true;
-                        break;
+                // Fail closed if a silk_clearance rule targets a non-copper layer
+                // that holds unsupported text or a non-rule-area zone.
+                if (bad_silk_targets) {
+                    for (const auto& k : r.constraints) {
+                        if (k.type != Constraint::SilkClearance) continue;
+                        for (const auto& [layer, alias] : b.other_layers) {
+                            if (!(surface_layer_bit(layer) & bad_silk_targets)) continue;
+                            if (!r.layers.any && !kicad_matches(r.layers.source, layer) &&
+                                (alias.empty() || !kicad_matches(r.layers.source, alias))) continue;
+                            notes.push_back("custom rule '" + r.name + "': silk overlap with unsupported items on " + layer +
+                                            " not fully checked");
+                            incomplete = true;
+                            break;
+                        }
                     }
                 }
             } else if (r.checked()) ++not_applied;

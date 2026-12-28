@@ -150,7 +150,8 @@ positive minimum on these fonts. It still checks their height and mirroring.
 
 ## Silkscreen
 
-The reader stores silk and Margin graphics in `Board::surface` and mask-only
+The reader stores silk, Margin, Edge.Cuts and extra target-layer graphics
+(adhesive, paste, courtyard and fabrication) in `Board::surface` and mask-only
 graphics in `Board::mask_graphics`. The report
 uses graphic indices after the copper graphics for `Board::surface`. The copper grid and connectivity
 use only copper items. The checker builds a separate grid for each face. The
@@ -158,11 +159,21 @@ parts of a label, pad or graphic have one parent item. KiCad skips pairs of
 graphics with the same parent footprint. Two board graphics also have the same
 parent. This exception does not apply to text.
 
-The target layer selects the `silk_clearance` rule. The board minimum applies
-to silk. Individual mask openings have a minimum of at least zero. Pad openings
-use the outer padstack shape and the drill. Track openings include their mask
-margin. A via inherits tenting separately for each face. The check uses the
-board outline to reject targets wholly off the board.
+The target layer selects the `silk_clearance` rule in KiCad's `layerPairs`
+order (silk, mask, adhesive, paste, courtyard, fabrication, outer copper,
+Edge.Cuts and Margin), stopping on the first collision per parent pair. The
+board minimum applies to silk. When the minimum mask web width is zero,
+individual mask openings have a minimum of at least zero. When the minimum mask
+web width is positive, HyperDRC combines and heals the mask openings on each
+face with Clipper2 (`polyset::simplify` and chamfered deflation by half the web
+width) and reports one-item `silk_over_copper` findings against that polygon,
+in addition to any matching custom `silk_clearance` rule on individual mask
+openings. Area and courtyard conditions evaluate against each item's full
+non-copper and copper layer set, including KiCad's front/back cross-layer
+expansion for `F.SilkS`/`B.SilkS` rule areas. Pad openings use the outer
+padstack shape and the drill. Track openings include their mask margin. A via
+inherits tenting separately for each face. The pair check uses the board
+outline to reject targets wholly off the board.
 
 The edge check uses the largest copper edge constraint to find candidate edges.
 It then applies the silk rule with an undefined layer and subtracts the DRC
@@ -172,8 +183,7 @@ separate strokes on each side of the edge, it finds the nearest outer edge.
 An axis-aligned knockout label has a frame around the stroke polygons. HyperDRC
 checks that frame and can prove a collision inside it when the point lies outside
 all strokes. It reports the interior check as incomplete. It does not subtract
-the union of the stroke polygons. Positive mask web widths also need a polygon
-operation to combine openings. See [PLAN.md](PLAN.md), items 20, 79 and 82.
+the union of the stroke polygons. See [PLAN.md](PLAN.md), items 19, 20, 79 and 82.
 
 ## Solder mask bridges
 

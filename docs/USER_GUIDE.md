@@ -174,9 +174,12 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   Set `min_silk_clearance` in the project. The default is 0 mm. Two graphics
   in the same footprint or two board graphics are exempt. Labels still count.
 - `silk_edge_clearance` checks the board outline, cutouts, Margin and non-plated
-  slots. `silk_over_copper` checks individual solder mask openings. A tented via
-  has no opening on the covered face. Custom `silk_clearance` rules can select
-  silkscreen, mask or outer copper as the target layer.
+  slots. `silk_over_copper` checks individual solder mask openings when the
+  minimum mask web width is zero, and heals narrow webs into a combined mask
+  polygon when it is positive. A tented via has no opening on the covered face.
+  Custom `silk_clearance` rules apply across all KiCad target layers (silkscreen,
+  mask, adhesive, paste, courtyard, fabrication, outer copper, Edge.Cuts and
+  Margin) and evaluate area and courtyard conditions.
 - `text_height` and `text_thickness` check visible text. The default silkscreen
   limits are 0.8 mm and 0.08 mm. Set `min_text_height` and `min_text_thickness`
   in the project or use custom minimum and maximum rules. A minimum of zero is valid.
@@ -381,9 +384,9 @@ for this case. KiCad 10.0.9 writes only the first two IDs in its JSON report.
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
   there is no violation.
 - Custom solder mask constraints and courtyard overlap.
-- Combined mask openings when the minimum mask web width is positive. The report
-  also marks zones on silk or mask, unsupported text geometry, knockout interiors
-  and custom silk rules with additional target layers or area tests as incomplete.
+- Zones on silk or mask, unsupported text geometry and knockout interiors.
+  A custom `silk_clearance` rule that targets a non-copper layer with
+  unsupported text or a non-rule-area zone marks the check incomplete.
 - A few custom rule functions: `fromTo()`, `getField()`, component classes, and the
   `'A'`/`'B'` forms of the area functions. A rule using one is reported as not applied.
 

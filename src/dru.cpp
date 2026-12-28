@@ -1002,7 +1002,7 @@ Value call(const Ctx& c, const Expr& e) {
         case Fn::MemberOfSheetOrChildren: return number(it && in_sheet(c, it->footprint, e.str, true));
         case Fn::Area: {
             if (!it) return number(0);
-            std::optional<bool> r = c.w.area(e.area, e.str, *it, c.layer);
+            std::optional<bool> r = c.w.area_for(e.area, e.str, *it, c.layer, c.constraint);
             return number(r.value_or(false));
         }
     }
@@ -1302,10 +1302,6 @@ private:
         }
         // Geometry and disallow checks for text apply only to copper layers.
         for (const auto& k : r.constraints) {
-            if (k.type == Constraint::SilkClearance && r.condition && r.condition->geometry) {
-                r.not_applied.push_back("area conditions for silk clearance are not checked");
-                break;
-            }
             if ((k.type == Constraint::TextHeight || k.type == Constraint::TextThickness) && r.condition && r.condition->geometry &&
                 (r.layers.any || r.layers.non_copper)) {
                 r.not_applied.push_back("area conditions need text geometry on copper layers");

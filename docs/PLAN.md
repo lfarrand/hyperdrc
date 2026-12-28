@@ -443,7 +443,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 79 | Polygon union with Clipper2 | agent, CI | `include/hd/polyset.hpp`, `src/polyset.cpp`, `third_party/clipper2`, `NOTICE` | none | in progress |
 | 80 | `copper_sliver` | agent, CI | `src/polyset.cpp`, `src/drc.cpp` | 79 | not started |
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
-| 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
+| 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | in progress |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79 | not started |
 | 84 | Backdrills and post-machined layers | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | not started |
 | 85 | `track_not_centered_on_via` | agent, CI | `src/drc.cpp` | none | not started |
@@ -548,7 +548,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-120 items: 7 done, 12 in progress, 36 ready, 65 waiting. In progress: 10, 11, 12, 15, 19, 20, 24, 52, 53, 65, 79, 86. Ready now: 4, 5, 7, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 84, 85, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
+120 items: 7 done, 13 in progress, 36 ready, 64 waiting. In progress: 10, 11, 12, 15, 19, 20, 24, 52, 53, 65, 79, 82, 86. Ready now: 4, 5, 7, 13, 18, 29, 37, 38, 40, 54, 55, 57, 58, 60, 62, 63, 66, 67, 68, 84, 85, 98, 100, 101, 104, 105, 106, 107, 108, 112, 113, 114, 115, 117, 118, 119.
 
 ```mermaid
 flowchart LR
@@ -666,7 +666,7 @@ flowchart LR
     i79["79 Polygon union with Clipper2"]:::busy
     i80["80 copper_sliver"]:::waiting
     i81["81 Solder mask constraints in rules"]:::waiting
-    i82["82 silk_clearance in rules"]:::waiting
+    i82["82 silk_clearance in rules"]:::busy
     i83["83 Curves as polygons, as KiCad makes them"]:::waiting
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
@@ -3005,7 +3005,7 @@ parsed and not checked. KiCad 10.0.9 applies a mask expansion rule to vias.
 **Done when:** The fixture matches KiCad, and no rule with these constraints is reported as not
 applied.
 
-#### 82. `silk_clearance` in rules
+#### 82. `silk_clearance` in rules (in progress)
 
 **Why:** Item 19 applies `silk_clearance` to silk, mask and outer copper. With a mask web minimum
 above 0, KiCad tests silk against the mask shape after it is healed.

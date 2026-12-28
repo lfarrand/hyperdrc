@@ -85,8 +85,9 @@ Items 1 to 20 (planned 2026-11-18):
   silkscreen (item 19, in progress) and solder mask bridges (item 20, in progress).
   Item 19 checks silkscreen spacing, the board edge and individual mask openings.
   Item 20 checks solder mask bridges with board and project settings, local margins
-  and via tenting. Items 81 and 82 cover custom mask constraints and combined mask
-  openings for silkscreen.
+  and via tenting. Item 82 (in progress) extends `silk_clearance` rules to all
+  target layers, area and courtyard conditions, and healed solder mask polygons
+  when the minimum mask web width is positive. Item 81 covers custom mask constraints.
 
 See [the plan](PLAN.md) for the status of items 21 to 120.
 
@@ -189,7 +190,7 @@ KiCad 10.0.9 has 67 finding types: 24 checked, 41 planned, 2 out of scope.
 | `generic_error` | item 56 |
 | `copper_sliver` | item 80 |
 | `solder_mask_bridge` | checked |
-| `silk_over_copper` | checked (Individual mask openings only. A positive minimum mask web width makes the check incomplete.) |
+| `silk_over_copper` | checked |
 | `silk_edge_clearance` | checked |
 | `silk_overlap` | checked |
 | `text_height` | checked |
