@@ -1432,7 +1432,7 @@ private:
                 } else {  // before KiCad 6: centre, start and angle
                     g.kind = K::LegacyArc;
                     const double a = req(n, "angle").number_at(1);
-                    if (!std::isfinite(a) || std::abs(a) > 720) throw ParseError("arc angle out of range", n.line);
+                    if (!std::isfinite(a)) throw ParseError("arc angle out of range", n.line);
                     g.sweep = a;
                 }
             }
@@ -1624,6 +1624,18 @@ private:
         return std::move(out.points);
     }
 
+    // Before KiCad 6: centre, start and angle (EDA_SHAPE::SetArcAngleAndEnd).
+    static DrawnArc legacy_arc(const SNode& n, const Placement& place) {
+        const Vec c = point(req(n, "start")), from = point(req(n, "end")) - c;
+        const double a = req(n, "angle").number_at(1);
+        if (!std::isfinite(a)) throw ParseError("arc angle out of range", n.line);
+        // SetArcAngleAndEnd uses the angle only to find the end.
+        // rotate_board reduces the turn with std::fmod. A negative angle exchanges the ends.
+        DrawnArc arc{place(c), place(from + c), place(rotate_board(from, -a) + c)};
+        if (a < 0) std::swap(arc.start, arc.end);
+        return arc;
+    }
+
     // Keep the original shape for rule properties, even when the edge check splits it.
     GraphicGeom graphic_shape(const SNode& n, int footprint, const Placement& place, bool edge) {
         GraphicGeom s;
@@ -1633,15 +1645,8 @@ private:
             s.pts = {point(req(n, "start")), point(req(n, "end"))};
         } else if (h == "arc") {
             s.shape = GraphicShape::Arc;
-            if (const SNode* angle = n.find("angle"); angle && !n.find("mid")) {
-                // Before KiCad 6: the centre, the start and the angle.
-                const Vec c = point(req(n, "start")), from = point(req(n, "end")) - c;
-                const double a = angle->number_at(1);
-                if (!std::isfinite(a) || std::abs(a) > 720) throw ParseError("arc angle out of range", n.line);
-                // SetArcAngleAndEnd uses the angle only to find the end.
-                // rotate_board reduces the turn. A negative angle exchanges the ends.
-                DrawnArc arc{place(c), place(from + c), place(rotate_board(from, -a) + c)};
-                if (a < 0) std::swap(arc.start, arc.end);
+            if (n.find("angle") && !n.find("mid")) {
+                const DrawnArc arc = legacy_arc(n, place);
                 const auto points = shape_arc_points(arc);
                 s.pts = {arc.start, points.mid, arc.end};
                 s.arc_centre = arc.centre;
@@ -1980,14 +1985,21 @@ private:
         if (h == "line") {
             add_edge(n, item, place(point(req(n, "start"))), place(point(req(n, "end"))));
         } else if (h == "arc") {
-            if (!n.find("mid")) {
-                b_.incomplete_geometry = true;
-                notes_.add("outline arc in the pre-KiCad-6 format (no mid point) skipped: checks against the board outline are not complete", n.line);
-                ++b_.skipped_items;
-                return;
+            if (const SNode* mid = n.find("mid")) {
+                add_drawn_arc(n, item, point(req(n, "start")), point(*mid), point(req(n, "end")), place);
+            } else {
+                const DrawnArc d = legacy_arc(n, place);
+                const ArcPoints q = shape_arc_points(d);
+                Arc a;
+                bool curved = make_kicad_arc(q.start, q.mid, q.end, a);
+                if (q.start.x == q.end.x && q.start.y == q.end.y && q.mid.x == q.start.x && q.mid.y == q.start.y) {
+                    a = full_circle(d.centre, 0);
+                    a.s = a.e = a.mid = q.start;
+                    curved = true;
+                }
+                add_edge(n, item, q.start, q.end, curved ? &a : nullptr);
+                if (curved) set_drawn(b_.edges.back(), d.centre, d.start, d.end);
             }
-            const Vec s = point(req(n, "start")), m = point(req(n, "mid")), e = point(req(n, "end"));
-            add_drawn_arc(n, item, s, m, e, place);
         } else if (h == "circle") {
             Vec c = place(point(req(n, "center")));
             const Vec end = place(point(req(n, "end")));

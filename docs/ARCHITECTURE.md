@@ -771,12 +771,23 @@ bounds checked. Each text item on `Edge.Cuts` gives `text_on_edge_cuts`. KiCad c
 self-intersection without naming an item. The comparison checks the position with two null
 UUIDs in the exclusion. For two nearby edges of one footprint, HyperDRC uses drawing order.
 This matches the order within one leaf of KiCad's R-tree. Edges in different leaves can
-have a different order. Pre-KiCad-6 arcs (`(angle ...)` without `(mid ...)`) on `Edge.Cuts`
-are read into `Board::outline` for `check_outline`, while `Loader::add_outline` (`src/board.cpp`)
-skips them for edge-clearance and custom-rule checks and fails closed (`complete: false`, exit 3
-when no findings are reported; 12 missed KiCad findings on the temporary `legacy_edge_arc_probe`
-board, distinct from the `F.Cu` `rule_arc_legacy` fixture). Supporting pre-KiCad-6 `Edge.Cuts`
-arcs in edge checks is a separate legacy follow-up.
+have a different order.
+
+Before KiCad 6, `gr_arc` and `fp_arc` could specify a centre, a start point and
+an angle. The reader uses `std::fmod` to reduce a finite angle before rotation.
+It swaps the ends for a negative angle, as in KiCad's `SetArcAngleAndEnd`.
+It keeps the placed arc for edge clearance and custom rules. Equal ends give
+a full circle, which can have zero radius. The edge search tests rings at the
+largest edge clearance before it applies the rule for the pair.
+
+When the middle point rounds onto the chord, `SHAPE_ARC::ConvertToPolyline`
+uses only the two ends. The outline check can then trace the chord without
+calculating a circle centre. The size check and rule assertions still see an
+arc. For a self-intersection marker, KiCad uses the box of the three rounded
+points if the calculated radius is at least half the maximum signed 32-bit
+integer. The range limits for distance calculations still apply. See
+`legacy_edge_arc_probe`, `legacy_edge_chords`, `legacy_edge_arcs` and
+`outline_old` in `tests/kicad`.
 
 **Pad definitions, net ties and footprints** (`padstack.cpp`, `drc.cpp`). Each pad is checked
 layer by layer against KiCad's `PAD::CheckPad` rules (`padstack`, `padstack_invalid`,
@@ -1458,7 +1469,7 @@ versions with their upgraded copies. These are the differences from the format o
 These parts of older files (KiCad 5, and the versions before the KiCad 6 release) are not read. Each
 gives a note, and the board is not fully checked (exit 3):
 
-- an arc given by its centre and an angle, on the outline, in a courtyard or in a custom pad;
+- an arc given by its centre and an angle in a courtyard or a custom pad;
 - a fill that KiCad makes larger by half the zone's minimum width (a file before 20250210 without
   `(filled_areas_thickness no)`), and a fill made of segments;
 - a copper layer that has only the name the user gave it;

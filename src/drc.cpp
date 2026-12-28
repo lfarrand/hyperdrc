@@ -2419,6 +2419,34 @@ struct Checker {
         return true;
     }
 
+    // Same DRC_RTREE::QueryColliding rejection for DRC_TEST_PROVIDER_EDGE_CLEARANCE,
+    // which queries m_edgesTree at m_largestEdgeClearance (edge_look_margin).
+    bool edge_rtree_rejects(const Shape& a, const Shape& b) const {
+        if (!kicad_ring_rtree_misses(a, b, edge_look_margin)) return false;
+        auto pair_hits = [&](const CoreShape& x) {
+            if (kicad_ring_rtree_misses(x, b, edge_look_margin)) return false;
+            if (const auto rg = kicad_ring_gap(x, b, edge_look_margin)) return rg->gap < edge_look_margin;
+            return closest_cores(x, b, x.r + b.r + edge_look_margin + 1).dist - x.r - b.r < edge_look_margin;
+        };
+        if (a.src == ItemKind::Graphic) {
+            bool hit = false;
+            item_copper_cores(a, 0, [&](const CoreShape& x) {
+                if (!hit && pair_hits(x)) hit = true;
+            });
+            return !hit;
+        }
+        if (a.src != ItemKind::Pad) return true;
+        for (std::uint64_t m = a.layers; m; m &= m - 1) {
+            const int l = std::countr_zero(m);
+            bool hit = false;
+            item_copper_cores(a, l, [&](const CoreShape& x) {
+                if (!hit && pair_hits(x)) hit = true;
+            });
+            if (hit) return false;
+        }
+        return true;
+    }
+
     // Narrow phase for one pair; appends at most one violation. Follows KiCad's DRC
     // (drc_test_provider_copper_clearance.cpp): distance rules are relaxed by the DRC epsilon;
     // tracks and vias never conflict with items of their own net (no net included), pads only
@@ -2690,6 +2718,7 @@ struct Checker {
             // a rule's (layer ...) clause doesn't limit it (DRC_ENGINE::EvalRules).
             req = requirement(Constraint::EdgeClearance, *a, b, 0, cache, [&] { return rules.edge_clearance; });
             if (req.skip || out_of_reach()) return;
+            if (edge_rtree_rejects(*a, *b)) return;
             measure(limit(req.value));
             if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
             // Tracks may run off the board inside the holes of castellated pads.

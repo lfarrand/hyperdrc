@@ -4206,11 +4206,34 @@ def rule_arc_legacy():
 (rule minus (layer outer) (condition "A.Type == 'Graphic' && A.Start_Y == 3mm && A.End_X == 17mm") (constraint disallow graphic))
 (rule arc (layer outer) (condition "A.Type == 'Graphic' && A.Shape == 'Arc' && A.Position_X > 20mm && A.Radius == 2mm") (constraint disallow graphic))
 """).outline(0, 0, 80, 10)
+    return signed_arcs(b, "F.Cu")
+
+
+def legacy_edge_arc_probe():
+    """The same arcs on Edge.Cuts. A chord can still be an arc in an assertion."""
+    b = Board("legacy_edge_arc_probe", dru="""(version 1)
+(rule plus (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Start_X == 7mm && A.End_Y == 7mm") (constraint assertion "1 == 2"))
+(rule minus (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Start_Y == 3mm && A.End_X == 17mm") (constraint assertion "1 == 2"))
+(rule arc (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X > 20mm && A.Radius == 2mm") (constraint assertion "1 == 2"))
+""").outline(0, 0, 80, 10)
+    return signed_arcs(b, "Edge.Cuts")
+
+
+def legacy_edge_chords():
+    """With no open contour, KiCad also tests the two short arcs for self-intersection."""
+    b = Board("legacy_edge_chords").outline(0, 0, 80, 10)
+    b.version = 20210925
+    for x, angle in ((25, "0.01"), (35, "-0.01")):
+        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} 5) (angle {angle}) (layer "Edge.Cuts") (width 0.2) (uuid "{b.uuid()}"))')
+    return b
+
+
+def signed_arcs(b, layer):
     b.version = 20210925  # LEGACY_ARC_FORMATTING
     # At 0.01 degrees the rounded points lie on a line. At 0.000001 they coincide.
     for i, angle in enumerate(("90", "-90", "0.01", "-0.01", "360", "-360", "0.000001", "-0.000001")):
         x = 5 + 10 * i
-        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} 5) (angle {angle}) (layer "F.Cu") (width 0.2) (uuid "{b.uuid()}"))')
+        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} 5) (angle {angle}) (layer "{layer}") (width 0.2) (uuid "{b.uuid()}"))')
     return b
 
 
@@ -5527,6 +5550,29 @@ def edge_areas():
     return b
 
 
+def outline_old():
+    """Item 54: arcs in the format before KiCad 6 (centre, start and angle), in the board's outline,
+    in a cutout of two arcs that go opposite ways, and in a turned footprint, each with copper
+    about 0.3 mm from it. All are closed."""
+    b = Board("outline_old", rules={"min_copper_edge_clearance": 0.5})
+    b.version = 20171130
+
+    def old_arc(centre, start, angle, kind="gr"):
+        return '(%s_arc (start %g %g) (end %g %g) (angle %g) (layer "Edge.Cuts") (width 0.05) (uuid "%s"))' % (
+            (kind,) + centre + start + (angle, b.uuid()))
+    loop(b, [(40, 0), (0, 0), (0, 30), (40, 30)], close=False)
+    b.raw("\t" + old_arc((40, 15), (40, 0), 180))
+    b.via(54.2, 15, 0.8, 0.4, "A")
+    b.raw("\t" + old_arc((15, 15), (18, 15), 180))
+    b.raw("\t" + old_arc((15, 15), (18, 15), -180))
+    b.via(15, 11.3, 0.8, 0.4, "A")
+    b.track(12, 18.4, 18, 18.4, 0.25, "F.Cu", "A")
+    b.footprint("J1", 28, 15, 30, [], extra=" ".join([
+        old_arc((0, 0), (3, 0), 90, "fp"), edge(b, "line", "(start 0 0) (end 3 0)", "fp"), edge(b, "line", "(start 0 0) (end 0 3)", "fp")]))
+    b.via(31.574, 15.958, 0.8, 0.4, "A")
+    return b
+
+
 def outline_none():
     """Item 54: a board without an outline is one finding about the board; text on the layer is
     not an outline."""
@@ -6306,7 +6352,7 @@ BOARDS = ARC_BOARDS + [
     net_of_group, track_shape, track_collinear, track_directed, track_precision, track_half_turn, rule_members, group_number, group_property,
     group_literal, rule_operators, rule_functions, class_pairs, class_priorities, circle_in_rect, edge_npth_and_multi, no_project_defaults,
     noncopper_keepout, corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, graphic_tie_positions,
-    graphic_routes, schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, edge_areas, dangling, unconnected,
+    graphic_routes, schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, outline_old, edge_areas, dangling, unconnected,
     isolated, thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
     tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
@@ -7716,7 +7762,101 @@ def disabled_layer():
     return b
 
 
-BOARDS += [assertions, disabled_layer]
+def legacy_edge_arcs():
+    """Pre-KiCad-6 (angle ...) arcs on Edge.Cuts: both signs, small angles, >360 and >720
+    normalization (+-450, +-721, +-1080), near-360, full-circle (0, +-360, +-720, tiny rounding),
+    zero-radius, rotated fp_arc, copper-to-edge, custom edge_clearance, silk-to-edge, and assertions."""
+    b = Board(
+        "legacy_edge_arcs",
+        rules={"min_copper_edge_clearance": 0.5},
+        dru="""(version 1)
+(rule "assert_pos" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 110mm && A.Start_Y == 10mm && A.End_Y == 50mm && A.Radius == 20mm && A.Line_Width == 0.05mm") (constraint assertion "A.Position_Y == 31mm"))
+(rule "assert_neg" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 20mm && A.Start_Y == 50mm && A.End_Y == 10mm && A.Radius == 20mm") (constraint assertion "A.Position_Y == 31mm"))
+(rule "assert_full" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 25mm && A.Position_Y == 20mm && A.Start_X == 27mm && A.End_X == 27mm") (constraint assertion "A.Radius == 3mm"))
+(rule "assert_fp" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 95mm && A.Position_Y == 40mm && A.Start_X == 93mm && A.Start_Y == 40mm && A.End_X == 95mm && A.End_Y == 38mm && A.Line_Width == 0.1mm") (constraint assertion "A.Radius == 3mm"))
+(rule "custom_edge" (condition "A.Type == 'Graphic' && A.Shape == 'Arc' && A.Position_X == 110mm && A.Line_Width == 0mm") (constraint edge_clearance (min 1.0mm)))
+""",
+    )
+    items = [
+        # Closed pill outer outline: -180 left semicircle, +180 right semicircle, top and bottom lines
+        '\t(gr_arc (start 20 30) (end 20 10) (angle -180) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(gr_line (start 20 10) (end 110 10) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(gr_arc (start 110 30) (end 110 10) (angle 180) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(gr_line (start 110 50) (end 20 50) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        # Copper near left (-180) and right (+180, custom 1.0 mm rule) arcs + silk crossing right arc
+        '\t(segment (start 0.3 28) (end 0.3 32) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(segment (start 129.3 28) (end 129.3 32) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_line (start 129.8 29) (end 130.2 29) (layer "F.SilkS") (width 0.15) (tstamp "%s"))' % b.uuid(),
+        # Full-circle cutouts: +360, -360, 0, +720, -720, +1080, -1080, and tiny angle rounding to full circle
+        '\t(gr_arc (start 25 20) (end 27 20) (angle 360) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 27.3 19) (end 27.3 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 35 20) (end 37 20) (angle -360) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(via (at 37.2 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 45 20) (end 47 20) (angle 0) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 42.7 19) (end 42.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 55 20) (end 57 20) (angle 720) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 52.7 19) (end 52.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 65 20) (end 67 20) (angle -720) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 62.7 19) (end 62.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 75 20) (end 77 20) (angle 0.000001) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 72.7 19) (end 72.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 30 30) (end 32 30) (angle 1080) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 27.7 29) (end 27.7 31) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 42 30) (end 44 30) (angle -1080) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 39.7 29) (end 39.7 31) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # >720 non-multiple angles (+721 = +1, -721 = -1)
+        '\t(gr_arc (start 54 30) (end 58 30) (angle 721) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 58.3 29.5) (end 58.3 30.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 66 30) (end 70 30) (angle -721) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 70.3 29.5) (end 70.3 30.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # Near-360 arcs: +359.5, -359.5, and small r < edge_clearance 359 ring (interior ignored vs exterior hit)
+        '\t(gr_arc (start 25 40) (end 28 40) (angle 359.5) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 21.7 39) (end 21.7 41) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 38 40) (end 41 40) (angle -359.5) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 34.7 39) (end 34.7 41) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 48 40) (end 48.2 40) (angle 359) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 47.95 40) (end 48.05 40) (width 0.1) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(segment (start 48.6 39.8) (end 48.6 40.2) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # >360 normalized angles (+450 = +90, -450 = -90) and small angles (+1.0, -0.5)
+        '\t(gr_arc (start 58 40) (end 61 40) (angle 450) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 60 42.5) (end 60 43.3) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 68 40) (end 71 40) (angle -450) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 70 36.7) (end 70 37.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 75 40) (end 79 40) (angle 1.0) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 79.3 39.5) (end 79.3 40.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 83 40) (end 87 40) (angle -0.5) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 87.3 39.5) (end 87.3 40.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # Zero-radius legacy arc (invalid_outline + zero-radius ring Collide skip)
+        '\t(gr_arc (start 90 20) (end 90 20) (angle 90) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 90.25 19.8) (end 90.25 20.2) (width 0.1) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # Rotated footprint fp_arc on Edge.Cuts (90 deg and 37 deg, negative and positive angles)
+        ('\t(footprint "hyperdrc:U1" (layer "F.Cu") (tstamp "%s") (at 95 40 90)\n'
+         '\t\t(fp_arc (start 0 0) (end 2 0) (angle -90) (layer "Edge.Cuts") (width 0.1) (tstamp "%s"))\n'
+         '\t)') % (b.uuid(), b.uuid()),
+        '\t(segment (start 93.3 38.3) (end 93.7 38.7) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        ('\t(footprint "hyperdrc:U2" (layer "F.Cu") (tstamp "%s") (at 102 20 37)\n'
+         '\t\t(fp_arc (start 0 0) (end 3 0) (angle 90) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))\n'
+         '\t\t(pad "1" smd rect (at 2.4 1.6 37) (size 0.8 0.8) (layers "F.Cu") (net %d "N1") (tstamp "%s"))\n'
+         '\t)') % (b.uuid(), b.uuid(), b.net("N1"), b.uuid()),
+    ]
+    nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(b.nets))
+    b.text = (
+        '(kicad_pcb\n\t(version 20210925)\n\t(generator "hyperdrc-tests")\n'
+        '\t(general (thickness 1.6))\n\t(paper "A4")\n'
+        '\t(layers\n'
+        '\t\t(0 "F.Cu" signal)\n\t\t(31 "B.Cu" signal)\n'
+        '\t\t(37 "F.SilkS" user)\n\t\t(36 "B.SilkS" user)\n'
+        '\t\t(39 "F.Mask" user)\n\t\t(38 "B.Mask" user)\n'
+        '\t\t(44 "Edge.Cuts" user)\n'
+        '\t\t(47 "F.CrtYd" user)\n\t\t(46 "B.CrtYd" user)\n'
+        '\t)\n'
+        '\t(setup (pad_to_mask_clearance 0))\n'
+        '%s\n%s\n)\n'
+    ) % (nets, "\n".join(items))
+    return b
+
+
+BOARDS += [assertions, disabled_layer, legacy_edge_arcs, legacy_edge_arc_probe, legacy_edge_chords]
 
 
 def creep_zones_board(folder=HERE):

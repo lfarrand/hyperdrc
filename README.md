@@ -63,11 +63,11 @@ At a clearance limit, HyperDRC uses KiCad's integer tests for turned pads and zo
 For round drills it checks co-location first. It then rounds the centre distance to
 whole nm and subtracts each truncated radius. In KiCad's creepage model it rounds
 the distance between circle centres and keeps the fractional gap between track ends.
-HyperDRC checks three-point circles and the chords that KiCad uses for large arcs,
-outline polygons and Bezier curves. HyperDRC marks the check incomplete for an outline arc in the format
-before KiCad 6. For a single circular board outline, HyperDRC checks the radius
-and coordinate bounds. Outlines that need intersection tests beyond 0.5 m
-are marked incomplete. HyperDRC checks rounded rectangles on Edge.Cuts.
+HyperDRC checks three-point circles, pre-KiCad-6 `Edge.Cuts` arcs, and the chords that
+KiCad uses for large arcs, outline polygons and Bezier curves. For a single circular
+board outline, HyperDRC checks the radius and coordinate bounds. Outlines that
+need intersection tests beyond 0.5 m are marked incomplete. HyperDRC checks
+rounded rectangles on Edge.Cuts.
 A fill or a footprint angle other than a multiple of 90 degrees makes this check incomplete.
 The annular width check marks a report incomplete if it cannot combine the outlines
 of pads with the same number.

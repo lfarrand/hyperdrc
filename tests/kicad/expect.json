@@ -1013,6 +1013,30 @@
         "track_dangling/warning": 29
       }
     },
+    "legacy_edge_arc_probe": {
+      "why": "All eight arcs match assertions. The two 349 nm arcs have a middle point on the chord. KiCad reports their size and two gaps at the open quarter circles.",
+      "kicad": {
+        "assertion_failure/error": 8,
+        "invalid_outline/error": 4
+      }
+    },
+    "legacy_edge_arcs": {
+      "why": "Check arcs on Edge.Cuts with both signs, small angles, multiple turns, a zero radius and rotated footprints. A custom clearance rule changes which tracks KiCad tests against the 0.2 mm ring. Four assertions check the arc properties.",
+      "kicad": {
+        "assertion_failure/error": 4,
+        "copper_edge_clearance/error": 20,
+        "invalid_outline/error": 11,
+        "track_dangling/warning": 21,
+        "unconnected_items/error": 22,
+        "via_dangling/warning": 1
+      }
+    },
+    "legacy_edge_chords": {
+      "why": "Each 349 nm arc gives a size error. Its chord closes on itself. KiCad puts each self-intersection marker at the centre of the box of the three rounded points.",
+      "kicad": {
+        "invalid_outline/error": 4
+      }
+    },
     "legacy_module": {
       "why": "In the old arc format, start gives the centre and end gives the first point. The arc is 0.1 mm from the track. The old hole_near_hole setting makes the 0.2 mm gap between the drills a warning.",
       "kicad": {
@@ -1978,6 +2002,15 @@
         "via_dangling/warning": 3,
         "track_dangling/warning": 2,
         "unconnected_items/error": 6
+      }
+    },
+    "outline_old": {
+      "why": "The outer edge, a cutout of two opposite semicircles and a cutout in a footprint turned by 30 degrees all close. Three vias and one track are too near the arcs.",
+      "kicad": {
+        "copper_edge_clearance/error": 4,
+        "track_dangling/warning": 1,
+        "unconnected_items/error": 3,
+        "via_dangling/warning": 3
       }
     },
     "outline_none": {

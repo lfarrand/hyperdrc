@@ -801,6 +801,26 @@ gives median times in milliseconds.
 | vme-wren | 404.340 | 412.259 | +1.96% | 502.842 | 553.766 | +10.13% |
 | jetson-agx-thor-baseboard | 286.414 | 280.154 | −2.19% | 325.298 | 306.268 | −5.85% |
 
+### Legacy arcs on Edge.Cuts
+
+On 2026-12-27, KiCad 10.0.9 on macOS reported four outline errors and
+eight assertion failures on the original Batch 4 probe. The Batch 5 base
+(`d1b274fe`) missed all 12. The updated reader and outline check matched
+all 12. The four fixtures `legacy_edge_arc_probe`, `legacy_edge_arcs`,
+`legacy_edge_chords` and `outline_old` matched 106 findings in total,
+with no misses, extra findings or severity differences.
+
+We compared one-thread Release builds on a busy macOS arm64 host. We used
+ten existing fixtures (`outline_cross`, `outline_faults`, `outline_curve`,
+`edge_areas`, `filled_edge_cuts`, `rule_edge_properties`, `bezier_edge`,
+`rule_arc_legacy`, `legacy_arc_copper` and `round_edge_via`). In six pairs
+of runs with alternating order, the median sum of the internal elapsed
+times from `tools/bench.py` increased from 2.564 to 4.293 ms (+67.4%).
+The new build ranged from 2.085 to 309.744 ms. To measure CPU time, we
+called `run_cli` in one process with the report in memory. Each run
+included one warm-up and ten measured passes. In 12 pairs with alternating
+order, median CPU time per pass changed from 3.146 to 3.139 ms (−0.2%).
+
 ### Legacy arc copper
 
 On 2026-12-27, the `legacy_arc_copper` fixture matched 14 clearance errors

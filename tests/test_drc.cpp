@@ -829,3 +829,56 @@ TEST_CASE("a pad near two edges of one footprint takes the first edge in drawing
     CHECK(reported(a + b) == "first");
     CHECK(reported(b + a) == "second");
 }
+
+TEST_CASE("pre-KiCad-6 Edge.Cuts rings follow KiCad's edge R-tree rejection", "[drc][edge]") {
+    // A 0.2 mm near-360 ring with board edge clearance 0.5 mm and a custom rule at 1.0 mm
+    // (m_largestEdgeClearance = 1.0 mm). A track whose endpoints are within 1.1 - 0.2 = 0.9 mm
+    // of the centre is dropped by m_edgesTree.QueryColliding, while a two-part custom pad with
+    // one part inside the blind zone and another part colliding outside still reports.
+    auto make = [](const std::string& extra_copper) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 80, 60);
+        p.raw("(gr_arc (start 20 20) (end 20.2 20) (angle 359) (layer \"Edge.Cuts\") (width 0.05) (uuid \"ring\"))");
+        p.raw("(gr_arc (start 40 20) (end 40 20) (angle 90) (layer \"Edge.Cuts\") (width 0.05) (uuid \"zero\"))");
+        p.raw(extra_copper);
+        return read_board(p.str());
+    };
+    Rules rules = quiet_rules();
+    rules.edge_clearance = 500000;
+    rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n"
+        "(rule \"wide\" (condition \"A.Type == 'Graphic' && A.Position_X == 70mm\") (constraint edge_clearance (min 1.0mm)))\n",
+        {{"F.Cu"}, {"B.Cu"}}));
+    REQUIRE(rules.custom->errors.empty());
+
+    // Track in the 0.2 mm ring's blind zone at m_largestEdgeClearance = 1.0 mm + track near zero-radius ring: both skipped.
+    {
+        const Board b = make(
+            "(segment (start 20.6 19.8) (end 20.6 20.2) (width 0.2) (layer \"F.Cu\") (net 1) (uuid \"t1\"))"
+            "(segment (start 40.25 19.8) (end 40.25 20.2) (width 0.1) (layer \"F.Cu\") (net 1) (uuid \"t2\"))");
+        CHECK(count(run_drc(b, rules), vt::kEdgeClearance) == 0);
+    }
+    // Without the 1.0 mm rule, edge_look_margin = 0.5 mm (in = 0.6 - 0.2 = 0.4 mm < 0.632 mm), so t1 reports.
+    {
+        Rules plain = quiet_rules();
+        plain.edge_clearance = 500000;
+        const Board b = make("(segment (start 20.6 19.8) (end 20.6 20.2) (width 0.2) (layer \"F.Cu\") (net 1) (uuid \"t1\"))");
+        CHECK(count(run_drc(b, plain), vt::kEdgeClearance) == 1);
+    }
+    // Custom pad with one segment inside the ring's blind zone and a second segment hitting the ring at edge_look_margin.
+    {
+        const Board b = make(
+            "(footprint \"U1\" (layer \"F.Cu\") (at 20 20 0)"
+            " (pad \"1\" smd custom (at 0 0) (size 0.1 0.1) (layers \"F.Cu\") (net 1 \"GND\")"
+            "  (primitives"
+            "   (gr_line (start 0.6 -0.2) (end 0.6 0.2) (width 0.2))"
+            "   (gr_line (start 0.5 -1.1) (end 0.5 1.1) (width 0.2)))))");
+        CHECK(count(run_drc(b, rules), vt::kEdgeClearance) == 1);
+    }
+    // Multi-part copper graphic (unfilled gr_rect) with one side inside the blind zone and another outside hitting the ring.
+    {
+        const Board b = make(
+            "(gr_rect (start 20.6 19.8) (end 21.3 20.2) (stroke (width 0.2) (type solid)) (fill none) (layer \"F.Cu\") (uuid \"g1\"))");
+        CHECK(count(run_drc(b, rules), vt::kEdgeClearance) == 1);
+    }
+}

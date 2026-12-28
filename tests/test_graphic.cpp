@@ -443,7 +443,16 @@ TEST_CASE("graphic: arcs before KiCad 6, and what can't be read", "[graphic][boa
     CHECK(b.graphics[0].geom.pts[2].x == Approx(0).margin(1));
     CHECK(b.graphics[0].geom.pts[2].y == Approx(kMm).margin(1));
     CHECK(gap(b.graphics[0].copper, {0.8 * kMm, 0.8 * kMm}) == Approx((0.8 * std::numbers::sqrt2 - 1) * kMm - 100000).margin(3));
-    for (const char* bad : {"(start 0 0) (end 1 0) (angle 900)", "(start 0 0) (end 1 0)", "(mid 0 0) (end 1 0)"})
+    // Large finite angles normalize modulo 360 in O(1), matching KiCad's SetArcAngleAndEnd.
+    const Board b900 = read_board(Pcb(false).raw(gr("arc", "(start 0 0) (end 1 0) (angle 900)", 0.2)).str());
+    REQUIRE(b900.graphics.size() == 1);
+    CHECK(b900.graphics[0].geom.pts[0].x == kMm);
+    CHECK(b900.graphics[0].geom.pts[2].x == Approx(-kMm).margin(1));
+    CHECK(b900.graphics[0].geom.pts[2].y == Approx(0).margin(1));
+    const Board bbig = read_board(Pcb(false).raw(gr("arc", "(start 0 0) (end 1 0) (angle 1e300)", 0.2)).str());
+    REQUIRE(bbig.graphics.size() == 1);
+    for (const char* bad : {"(start 0 0) (end 1 0) (angle inf)", "(start 0 0) (end 1 0) (angle nan)",
+                            "(start 0 0) (end 1 0)", "(mid 0 0) (end 1 0)"})
         CHECK_THROWS_AS(read_board(Pcb(false).raw(gr("arc", bad, 0.2)).str()), ParseError);
     CHECK_THROWS_AS(read_board(Pcb(false).raw(gr("curve", "(pts (xy 0 0) (xy 1 0) (xy 1 1))", 0.2)).str()), ParseError);
     CHECK_THROWS_AS(read_board(Pcb(false).raw(gr("poly", "", 0.2)).str()), ParseError);

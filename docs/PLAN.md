@@ -2870,13 +2870,14 @@ self-crossing outline.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-**Legacy follow-up (pre-KiCad-6 `Edge.Cuts` arcs).** Pre-KiCad-6 `(angle ...)` arcs without
-`(mid ...)` on `Edge.Cuts` are read into `Board::outline` for `invalid_outline`, while
-edge-clearance and custom-rule checks skip them in `Loader::add_outline` (`src/board.cpp`)
-and fail closed (`complete: false`, exit 3 when no findings are reported; 12 missed KiCad
-findings on the temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu`
-`rule_arc_legacy` fixture). Reading pre-KiCad-6 `Edge.Cuts` arcs into edge checks stays a
-separate legacy follow-up.
+**Legacy arcs on Edge.Cuts (done 2026-12-27).** HyperDRC reads board and footprint
+arcs that specify a centre, a start point and a signed angle. The outline, edge
+clearance and custom rule checks use these arcs. The `legacy_edge_arc_probe`
+fixture checks the four outline errors and eight assertion failures that the
+earlier reader missed. The `legacy_edge_chords` fixture checks the two short
+arcs for self-intersections. The `outline_old` fixture has three closed contours
+and four copper clearance errors. The `legacy_edge_arcs` fixture also tests angles
+of more than two turns, a zero radius and the clearance rule for a small ring.
 
 #### 55. `item_on_disabled_layer` (done 2026-12-25)
 
@@ -4632,10 +4633,6 @@ Added on 2026-12-22:
   in one process.
 - For `lfarrand/mps-switching-cell`: look at the minimum groove width in the board setup.
   The physical model and `--creepage-kicad-groove` use that setting (items 98 and 99).
-- Separate legacy follow-up: pre-KiCad-6 `(angle ...)` arcs without `(mid ...)` on `Edge.Cuts`
-  are skipped by `Loader::add_outline` (`src/board.cpp`; 12 missed KiCad findings on the
-  temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu` `rule_arc_legacy` fixture)
-  and fail closed with `complete: false` (exit 3 when no findings are reported).
 
 ## 7. What this plan rests on, and what was not checked
 
