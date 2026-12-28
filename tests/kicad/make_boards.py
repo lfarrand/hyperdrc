@@ -2136,7 +2136,32 @@ def mask_neg_and_text():
     return b
 
 
-BOARDS = [mask, mask_neg_and_text, text_comb, text_copper, text_dims, text_properties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
+def mask_ignored_silk_dru():
+    """An ignored custom silk_clearance rule still expands KiCad's m_largestClearance via QueryWorstConstraint."""
+    dru = '(version 1)\n(rule "ign_silk" (severity ignore) (constraint silk_clearance (min 2mm)))\n'
+    b = Board("mask_ignored_silk_dru", rules={"min_silk_clearance": 0}, default_class={"clearance": 0}, dru=dru)
+    b.mask_setup = "(pad_to_mask_clearance 0) (solder_mask_min_width 0)"
+    b.outline(0, 0, 40, 20)
+    b.footprint("M1", 15, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ])
+    return b
+
+
+def mask_noncopper_shape():
+    """Non-copper gr_line/fp_line shapes fold pad_to_mask_clearance into KiCad's m_largestClearance."""
+    b = Board("mask_noncopper_shape", rules={"min_silk_clearance": 0}, default_class={"clearance": 0})
+    b.mask_setup = "(pad_to_mask_clearance 0.8) (solder_mask_min_width 0)"
+    b.raw(f'\t(gr_line (start 0 0) (end 5 0) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))')
+    b.footprint("M1", 15, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, f'(size 2 2) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.9) (net {b.net("A")} "A")'),
+        ("2", "smd", "circle", (1.3, 1.3), 0, f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2) (net {b.net("B")} "B")'),
+    ], extra=(f'(fp_line (start -5 -5) (end 5 -5) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{b.uuid()}"))'))
+    return b
+
+
+BOARDS = [mask, mask_neg_and_text, mask_ignored_silk_dru, mask_noncopper_shape, text_comb, text_copper, text_dims, text_properties, kicad_limits, via_over_via, arc_touch, colocated, custom_rules, pad_shapes, pad_rules, pad_holes, via_types,
           codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts, crossing_no_holes,
           fuzz_found, no_hole_to_hole, hole_spacing_limit,
           arc_centres, turned_pads, pad_circles, net_of_group, track_shape, track_directed, track_precision, track_half_turn, rule_members,

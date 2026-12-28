@@ -829,6 +829,41 @@ TEST_CASE("Negative solder mask margins follow KiCad collision and shrunk-box ru
         r.silk_clearance = 250000;  // m_largestClearance = 0.25 mm > 0.2243 mm
         CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r),
                     vt::kMaskBridge) == 1);
+        // An ignored custom silk_clearance rule still expands m_largestClearance via QueryWorstConstraint.
+        auto r_ign = quiet_rules();
+        r_ign.custom = std::make_shared<RuleFile>(parse_rule_file(
+            R"((version 1) (rule ign (severity ignore) (constraint silk_clearance (min 2mm))))", {{"F.Cu"}, {"B.Cu"}}));
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r_ign),
+                    vt::kMaskBridge) == 1);
+        // A rejected .kicad_dru with syntax errors does not expand m_largestClearance.
+        auto r_err = quiet_rules();
+        r_err.custom = std::make_shared<RuleFile>(parse_rule_file(
+            R"((version 1) (rule big (constraint silk_clearance (min 2mm))) (rule bad (bogus_token 1)))",
+            {{"F.Cu"}, {"B.Cu"}}));
+        REQUIRE_FALSE(r_err.custom->errors.empty());
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + diag_pair + ")", r_err),
+                    vt::kMaskBridge) == 0);
+        // Non-copper gr_line and fp_line shapes fold board.mask_margin (or explicit solder_mask_margin) into m_largestClearance.
+        const std::string gr_silk = R"((gr_line (start 0 0) (end 5 0) (stroke (width 0.15)) (layer "F.SilkS")))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0.8) (solder_mask_min_width 0)) " + diag_pair + gr_silk + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+        const std::string fp_silk = R"(
+            (footprint P
+                (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+                (pad "2" smd circle (at 1.3 1.3) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))
+                (fp_line (start -5 -5) (end 5 -5) (stroke (width 0.15)) (layer "F.SilkS"))))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0.8) (solder_mask_min_width 0)) " + fp_silk + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
+        const std::string fp_silk_override = R"(
+            (footprint P
+                (pad "1" smd rect (at 0 0) (size 2 2) (layers F.Cu F.Mask) (solder_mask_margin -0.9) (net A))
+                (pad "2" smd circle (at 1.3 1.3) (size 0.4 0.4) (layers F.Cu F.Mask) (solder_mask_margin -0.2) (net B))
+                (fp_line (start -5 -5) (end 5 -5) (stroke (width 0.15)) (layer "F.SilkS") (solder_mask_margin 0.8))))";
+        CHECK(count(check("(kicad_pcb (setup (pad_to_mask_clearance 0) (solder_mask_min_width 0)) " + fp_silk_override + ")",
+                          quiet_rules()),
+                    vt::kMaskBridge) == 1);
     }
 }
 

@@ -2409,7 +2409,7 @@ struct Checker {
         if (openings.empty()) return;
         // Match DRC_TEST_PROVIDER_SOLDER_MASK::Run's m_largestClearance bound
         // (drc_test_provider_solder_mask.cpp:912-947) for negative-clearance queries.
-        double largest = 0;
+        double largest = std::max(0.0, board.shape_mask_margin);
         for (const Pad& p : board.pads) largest = std::max(largest, p.mask_expansion(0));
         for (const Track& t : board.tracks)
             largest = std::max(largest, t.mask ? t.mask_margin : std::max(board.mask_margin, -half_of(t.width)));
@@ -2421,9 +2421,8 @@ struct Checker {
         largest += largest + board.mask_min_width;
         largest = std::max(largest, rules.mask_to_copper);
         largest = std::max(largest, rules.silk_clearance);
-        if (rules.custom) {
+        if (rules.custom && rules.custom->errors.empty()) {
             for (const auto& r : rules.custom->rules) {
-                if (r.severity == "ignore") continue;
                 for (const auto& k : r.constraints)
                     if (k.name == "silk_clearance" && k.min) largest = std::max(largest, *k.min);
             }

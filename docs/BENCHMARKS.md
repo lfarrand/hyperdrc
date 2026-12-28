@@ -100,7 +100,7 @@ Item 11 skipped the copper strokes on `text_comb`.
 | interf_u | −4.6% | +1.4% | 8.979 | 9.012 | +0.4% |
 | CM5_MINIMA_3 | −2.7% | +2.0% | 42.164 | 43.143 | +2.3% |
 
-The 78 test boards in `tests/kicad` include the following cases.
+The 80 test boards in `tests/kicad` include the following cases.
 
 - KiCad's limit for each type of finding, vias over vias, touching arcs and co-located holes
 - Custom rules, pad shapes, pad rules, holes, zone fills, keepouts, area rules and via types

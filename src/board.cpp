@@ -598,12 +598,17 @@ private:
     int other_layer(std::string_view name) {
         auto& layers = b_.other_layers;
         auto it = std::find_if(layers.begin(), layers.end(), [&](const auto& l) { return l.first == name; });
-        const int index = static_cast<int>(b_.copper_layers.size() + (it - layers.begin()));
+        const int index = static_cast<int>(b_.copper_layers.size() + static_cast<std::size_t>(it - layers.begin()));
         if (it == layers.end()) layers.emplace_back(name, "");
         return index;
     }
 
+    static bool is_fp_shape(std::string_view h) {
+        return h == "fp_line" || h == "fp_arc" || h == "fp_circle" || h == "fp_rect" || h == "fp_poly" || h == "fp_curve";
+    }
+
     void read_graphic(const SNode& n) {
+        b_.shape_mask_margin = std::max(b_.shape_mask_margin, mask_margin(n).value_or(b_.mask_margin));
         const auto layer = graphic_layer(n);
         if (layer == "Edge.Cuts") {
             add_outline(n, Placement{});
@@ -1643,7 +1648,10 @@ private:
             if (!c.is_list) continue;
             const std::string& h = c.head();
             if (!footprint_item_kind(h)) unknown_kind(c, " in a footprint");
-            if (c.skipped) continue;
+            if (c.skipped) {
+                if (is_fp_shape(h)) b_.shape_mask_margin = std::max(b_.shape_mask_margin, b_.mask_margin);
+                continue;
+            }
             if (h == "net_tie_pad_groups") {
                 for (std::size_t i = 1; i < c.size(); ++i)
                     if (!c.items[i].is_list) add_group(c.items[i].atom);
@@ -1675,6 +1683,8 @@ private:
                 if (usable) read_text(c, index, place);
                 else if (own_layer_is_copper(c, true)) ++copper_text;
             } else if (h.rfind("fp_", 0) == 0) {
+                if (is_fp_shape(h))
+                    b_.shape_mask_margin = std::max(b_.shape_mask_margin, mask_margin(c).value_or(b_.mask_margin));
                 const auto layer = graphic_layer(c);
                 if (const int cu = b_.copper_index(layer); cu >= 0) {
                     if (usable) add_copper_graphic(c, cu, index, place);
@@ -1729,6 +1739,7 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw) {
     // Only skip a graphic when its single layer is unambiguous. Text boxes
     // can contain a literal layer expression. Tables can omit the layer.
     if (kw.substr(0, 3) == "fp_" && kw != "fp_text" && kw != "fp_text_box") {
+        if (raw.find("solder_mask_margin") != std::string_view::npos) return true;
         const auto at = raw.find("(layer");
         if (at == std::string_view::npos) return true;
         // A later layer or layers field overrides this one. Its keyword can

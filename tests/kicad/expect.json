@@ -568,6 +568,18 @@
       "kicad": {
         "solder_mask_bridge/error": 3
       }
+    },
+    "mask_ignored_silk_dru": {
+      "why": "An ignored custom silk_clearance rule still expands KiCad's m_largestClearance through QueryWorstConstraint, so the diagonal negative-margin pair collides.",
+      "kicad": {
+        "solder_mask_bridge/error": 1
+      }
+    },
+    "mask_noncopper_shape": {
+      "why": "Non-copper gr_line and fp_line shapes still contribute pad_to_mask_clearance to KiCad's m_largestClearance, so the diagonal negative-margin pair collides without Edge.Cuts.",
+      "kicad": {
+        "solder_mask_bridge/error": 1
+      }
     }
   }
 }

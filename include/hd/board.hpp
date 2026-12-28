@@ -250,6 +250,7 @@ struct Board {
     std::vector<std::string> nets;          // nets[0] == "" (no net)
     double thickness = 1600000;             // (general (thickness ...)), nm; KiCad's default 1.6 mm
     double mask_margin = 0, mask_min_width = 0;
+    double shape_mask_margin = 0;  // max non-negative solder_mask_margin across all gr_*/fp_* shapes
     bool allow_mask_bridges_in_footprints = false;
     std::vector<CopperGraphic> mask_graphics;  // graphics on mask alone
     std::vector<Track> tracks;
