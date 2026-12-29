@@ -48,7 +48,7 @@ Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 
 ## Next
 
-The working plan is [PLAN.md](PLAN.md): 123 numbered items with what to do, the tests and
+The working plan is [PLAN.md](PLAN.md): 125 numbered items with what to do, the tests and
 what counts as done for each, kept current by the pull request that completes an item. It
 replaces the ten-item list that stood here. Its section 4 gives the order of work and a
 dependency graph of the items; the letters below are names, not the order.
@@ -86,7 +86,7 @@ Items 1 to 20 (planned 2026-11-18):
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
-See [the plan](PLAN.md) for the status of items 21 to 123.
+See [the plan](PLAN.md) for the status of items 21 to 125.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-28 the list had
@@ -139,15 +139,17 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   without the SWIG module.
 - **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width, the known limit at
   walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper graphics and text, a creepage table for a design review.
-- **S. Reports and integration** (104 to 111): KiCad's report formats,
+- **S. Reports and integration** (104 to 111 and 124): KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
   [pre-commit hook and CI example](CI.md) are available. Support for KiCad's DRC
   exclusions is partial. See the [limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
-  A C interface and release v0.2.0 are planned.
-- **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
+  A C interface, release v0.2.0 and a comparison of findings before and after an edit
+  are planned.
+- **T. Test depth** (112 to 120 and 125): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC
   warnings as errors, and a shrinker for real boards (`tools/shrink_board.py`).
+  Item 125 adds a separate sample of KiCad's own regression boards to the plan.
 
 ## KiCad's finding types
 

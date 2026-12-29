@@ -1,4 +1,4 @@
-# HyperDRC: the plan (items 1 to 123)
+# HyperDRC: the plan (items 1 to 125)
 
 Use section 4 for the status on `main` and the order of work. Section 5 gives the tests
 for each item. A check can be in the scope map before its item passes all the tests.
@@ -6,7 +6,8 @@ for each item. A check can be in the scope map before its item passes all the te
 The first plan covered items 1 to 20 on 2026-11-18 (`d1eb284`). The revision of
 2026-12-22 added items 21 to 120 (`e46b1e7`). Sections 1 and 7 record the evidence
 available at those dates. The revision of 2026-12-27 covers all 123 items after
-pull request #57 (`271cac2c`).
+pull request #57 (`271cac2c`). The review of 2026-12-29 adds items 124 and 125
+after pull request #58 (`e53e08c`).
 
 **Keeping this file current:** the pull request that completes an item does three things.
 
@@ -312,6 +313,19 @@ Lee gave the priorities on 2026-12-22: "Completeness, Speed and edit loop". Lee 
   time at the end of group B and one time at the end of group J. Item 29 then records each
   commit.
 
+### 1.12 What the Backplane review adds on 2026-12-29
+
+The [source review and five board runs](research/backplane/README.md) suggest two
+follow-ups. Backplane tells the caller what disappeared after an edit. Item 107 tells
+us which findings are new, but a known warning can become an error. Item 124 compares
+both sides without changing what the baseline counts.
+
+The experimental KiCad Blood editor tests its DRC on KiCad's own regression boards.
+Item 116 samples other designers' boards. Item 125 uses the same comparison tools on
+a separate selection from the KiCad 10.0.9 tag. The five local runs were HyperDRC
+only. KiCad's test code changes some settings in memory, so compare both programs
+on the same saved files.
+
 ## 2. Rules for the implementer
 
 The standing rules (gates, how work is done, the report format, traps) are in
@@ -492,6 +506,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
 | 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
 | 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
+| 124 | Findings before and after an edit | agent | `tools/edit_diff.py` (new), `tests/python/test_edit_diff.py` (new), `tests/CMakeLists.txt`, `docs/CI.md` | 107, 108 | not started |
+| 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | not started |
 
 Use one branch and pull request per group unless the order of work combines groups.
 
@@ -515,8 +531,8 @@ Use one branch and pull request per group unless the order of work combines grou
 | P | 84 to 86 | Item kinds of KiCad 9 and 10 |
 | Q | 87 to 97 | KiCad 11 |
 | R | 98 to 103, 121, 122 | Creepage, second round |
-| S | 104 to 111 | Reports and integration |
-| T | 112 to 120 | Test depth |
+| S | 104 to 111, 124 | Reports and integration |
+| T | 112 to 120, 125 | Test depth |
 
 ### Order of work
 
@@ -591,6 +607,9 @@ open requirement separately.
 5. Test the CSV report (103) after 15. Test the cache (44, PR #54) after 15, 16,
    43 and 45. Compare fresh and cached reports after each edit. Check the one-track
    edit time in `mps-board` before you close 44.
+6. The Backplane follow-ups can run independently of each other. Compare saved
+   revisions (124) with the CLI of items 107 and 108. Run the KiCad regression
+   boards (125) beside the weekly corpus of item 116. Neither blocks Batches 4 to 8.
 
 **Lee's actions and external requirements**
 
@@ -624,7 +643,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 54 done, 25 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98.
+125 items: 54 done, 25 in progress, 6 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125.
 
 ```mermaid
 flowchart LR
@@ -783,6 +802,7 @@ flowchart LR
     i109["109 A C interface for callers in one process"]:::waiting
     i110["110 A pre-commit hook and a CI recipe"]:::done
     i111["111 Release v0.2.0"]:::waiting
+    i124["124 Findings before and after an edit"]:::ready
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::done
@@ -794,6 +814,7 @@ flowchart LR
     i118["118 Unit tests for the fixture scripts"]:::done
     i119["119 MSVC warnings as errors"]:::done
     i120["120 A shrinker for real boards"]:::done
+    i125["125 KiCad's own DRC regression boards"]:::ready
   end
   i1 --> i2
   i2 --> i3
@@ -915,6 +936,9 @@ flowchart LR
   i116 --> i120
   i15 --> i121
   i15 --> i122
+  i107 --> i124
+  i108 --> i124
+  i116 --> i125
 ```
 
 <!-- plan-graph:end -->
@@ -4283,6 +4307,38 @@ The tests run the hook and the example commands on fixture boards. CI must still
 
 **Done when:** The workflow publishes v0.2.0 from a commit with a green `ci` run.
 
+#### 124. Findings before and after an edit
+
+**Why:** A fix can remove one finding and add another elsewhere without changing the
+total. A warning can become an error on the same items. Item 107 can mark it known.
+
+**Do:**
+- Add a read-only Python tool for two saved revisions of a board. Run the same
+  HyperDRC binary with identical options on both, each with its own project and rule
+  files. Take full JSON reports, with no severity filter, limit or baseline.
+- Use item 107's identities and pair findings one for one, even across a change of
+  exclusion. Show added and disappeared findings and the before and after values
+  for changes of severity, exclusion, rule, measured value or limit.
+  Pair exact matches first. Keep unmatched duplicates. Include the whole board.
+  Say "disappeared" even if the item was deleted or the rule changed.
+- Give a stable JSON order and refer back to each report by finding index. If an
+  identity is missing or a pairing is ambiguous, list the affected findings as
+  unpaired. Fail the comparison on uncertainty, a failed run, an incomplete or
+  truncated report, or a difference in checked types. Never report a fix from a
+  missing result. Keep both reports and their exit codes. A successful comparison
+  means the reports could be compared. It says nothing about whether the board passes.
+
+**Tests:** Compare identical revisions, a move, a deletion with a new finding elsewhere,
+two joints on the same items, reversed UUID order, a missing UUID, a missing tuning
+profile, a smaller gap and a warning promoted to an error. Add and remove an exclusion. Test a
+failed process, malformed JSON, unequal scope and `complete: false` even with
+violations. Repeat at one and eight threads.
+
+**Done when:** Every finding on either side is accounted for exactly once, including
+unchanged pairs. The tests give byte-identical comparisons across thread counts.
+`docs/CI.md` shows an edit with equal counts and different findings and keeps the
+ordinary DRC run as the gate.
+
 ### Group T: test depth
 
 Items 112 and 114 to 120 are complete on `271cac2c`. Check item 113 after each
@@ -4657,6 +4713,35 @@ and prints a privacy warning for unverified or non-corpus boards. Corpus parity 
 and `noncopper_keepout`.
 
 **Done when:** The tool shrinks one difference from item 116 to a fixture board.
+
+#### 125. KiCad's own DRC regression boards
+
+**Why:** KiCad keeps small boards for bugs that a demo or an open-hardware design
+may never exercise. Some tests change the board after loading it. Their expected
+counts alone cannot tell us what the CLI reports on the file.
+
+**Do:**
+- Give item 116's runner a separate manifest pinned to the source commit of KiCad
+  10.0.9. Start with the five [reviewed boards](research/backplane/README.md).
+  Record each path, licence, reason, relevant check and expected project and rule
+  files. Fetch them at run time. Keep the 37 open-hardware boards separate.
+- Run both checkers on the same saved input with `tools/bench.py`. Record the
+  in-scope findings by type, the types outside scope and counts at KiCad's limits.
+  A board with no finding of its intended type gives no positive evidence for that
+  type. Revisit the assertion and mask cases when items 57 and 20 land.
+- Run weekly and on changes to this manifest or runner. Include the results in the
+  existing weekly issue without letting a clean run of one set close the other's
+  failures. Shrink differences and add regression fixtures under `tests/kicad`.
+
+**Tests:** Offline tests reject an unpinned revision, duplicate board, missing
+required file, failed download, empty selection and incomplete report. Test a board
+with no project, a capped type and a mismatch in only one set. Compare the arc
+clearance and keepout findings with live KiCad in CI.
+
+**Done when:** All five boards run, the arc and keepout cases each exercise their
+intended type, and the weekly run has zero missed, extra or wrong-severity findings
+in scope. The summary distinguishes an unchecked type from a checked type with zero
+findings and identifies every count that is a lower bound.
 
 #### 121. Overlapping cutouts in creepage
 
