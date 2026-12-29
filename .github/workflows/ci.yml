@@ -154,14 +154,14 @@ jobs:
         run: ctest --test-dir build --output-on-failure ${{ matrix.tests }} -E python
   fuzz:
     # Short libFuzzer runs over the board reader, checker and project reader, and over the
-    # custom rule reader, condition language and their application, over the polygon kernel,
+    # custom rule reader, condition language and their application, over the polygon kernel and courtyards,
     # over the creepage engine, over the ports of KiCad's integer, arc and pad geometry,
     # and over the scan and the parallel reader of large files.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan fuzz_polyset
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_int fuzz_track_checks fuzz_scan fuzz_polyset fuzz_courtyard
       - name: Get the reader corpus of an earlier run
         # Each run starts from what the runs before it found: on its branch, else on main. A cache
         # does not change once it is saved, so each run saves its own and takes the newest.
@@ -195,6 +195,7 @@ jobs:
           mkdir -p corpus_geometry && cp fuzz/corpus_geometry/* corpus_geometry/
           build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048 corpus_geometry
       - run: build/fuzz/fuzz_polyset -max_total_time=60 -len_control=0 -max_len=256 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_courtyard -max_total_time=60 -len_control=0 -max_len=1024 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=96 -rss_limit_mb=2048

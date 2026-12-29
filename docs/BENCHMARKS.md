@@ -1,5 +1,83 @@
 # Benchmarks
 
+## Public board comparison on 2026-12-28
+
+At `e53e08c`, [the KiCad 10.0.9 job](https://github.com/lfarrand/hyperdrc/actions/runs/52282440586/job/161685784029)
+matched 6,466 findings across 222 fixtures and 13 demos. There were no
+missed or extra findings or severity differences. KiCad's limits left 233
+more findings unconfirmed. The job checked 1,319 copper clusters on split
+nets. All 200 fixed seeds agreed. Of 111 saved seeds, 109 agreed on the
+first comparison. KiCad gave different missing connections on two seeds
+(`104026356` and `104064375`). In both cases one of its reports agreed.
+
+We repeated the comparison on Ubuntu 26.04.1 with native KiCad 10.0.9 on
+2026-12-28 and 29. Release builds with tests enabled and disabled matched
+the same 5,354 findings on fixtures and 1,112 on demos. KiCad's Python
+module confirmed all 1,319 clusters. Each type below had zero missed or
+extra findings and zero severity differences.
+
+| Item | Finding type | Fixtures | Demos | Matched |
+|---|---|---:|---:|---:|
+| 7 | `track_dangling` | 1,387 | 2 | 1,389 |
+| 7 | `via_dangling` | 570 | 98 | 668 |
+| 8 | `unconnected_items` | 1,139 | 1 | 1,140 |
+| 9 | `isolated_copper` | 135 | 1 | 136 |
+| 9 | `starved_thermal` | 12 | 2 | 14 |
+| 13 | `courtyards_overlap` | 22 | 46 | 68 |
+| 13 | `pth_inside_courtyard` | 6 | 2 | 8 |
+| 13 | `npth_inside_courtyard` | 1 | 2 | 3 |
+| 13 | `malformed_courtyard` | 15 | 0 | 15 |
+| 13 | `missing_courtyard` | 2 | 0 | 2 |
+| 84 | `track_on_post_machined_layer` | 48 | 0 | 48 |
+| 85 | `track_not_centered_on_via` | 25 | 0 | 25 |
+
+On `kicad_limits`, KiCad stopped at 199 dangling vias. The other 11 are
+in the count beyond the limit. On `via_centre`, both tools flagged the
+same 12 tracks and named different vias for one of them.
+
+The `courtyards` fixture checks the `courtyard_clearance` constraint.
+At a 0.500 mm minimum, both tools reported 0.410 mm on the front under
+the `near` rule (warning) and 0.210 mm on the back under `back` (error).
+The two `thin_courtyards` fixtures exercise the triangulation used by
+custom rule conditions.
+
+On `backdrill` the two tools agreed on 15 machined-layer findings and
+15 creepage findings. The full report remains incomplete for seven nearby
+pairs outside KiCad's bore checks. On `creep_backdrill` both found the two
+0.9 mm paths. On `npth_via_clearance` KiCad reports the same two pairs on
+five layers each. The fixture pins all ten findings and `bench.py` counts
+the two distinct pairs.
+
+The separate report-format check found one difference in 5,293 findings.
+On `diff_uncoupled_no_gap`, native KiCad listed two tracks in the opposite
+order for one uncoupled length. All 15 findings on that fixture passed the
+format check with KiCad 10.0.9 in the Ubuntu 24.04 image.
+
+### Intel Core i7-10710U thread sweep on 2026-12-29
+
+We ran `tools/thread_sweep.py` with `--demos --threads 1,2,4,6,8,12 --repeats 5`
+at `e53e08c` on six cores with 12 logical CPUs. The Release build used
+GCC 15.2.0 on Ubuntu 26.04.1 with tests disabled and warnings treated
+as errors. The table gives median wall times in ms.
+The reports agreed across all 30 runs per board after removing run-specific
+fields. The one-minute load average went from 1.45 to 1.54. An earlier
+sweep on 2026-12-28 ran under load (19.49 to 26.49) and is excluded here.
+
+| Board and stage | 1 thread | 2 | 4 | 6 | 8 | 12 |
+|---|---:|---:|---:|---:|---:|---:|
+| jetson-agx-thor-baseboard total | 733.511 | 541.519 | 473.885 | 452.834 | 437.753 | 435.270 |
+| Jetson `connectivity` | 76.180 | 47.870 | 31.923 | 29.055 | 26.977 | 26.487 |
+| Jetson `build_board` | 65.511 | 68.146 | 73.207 | 70.644 | 71.965 | 70.213 |
+| vme-wren total | 975.418 | 812.333 | 657.776 | 594.922 | 559.957 | 534.180 |
+| vme-wren `connectivity` | 73.037 | 44.601 | 37.660 | 30.902 | 29.175 | 25.180 |
+| vme-wren `build_board` | 103.406 | 106.111 | 106.449 | 110.103 | 110.952 | 112.399 |
+
+At eight threads connectivity sped up by 2.82× on Jetson and 2.50× on
+vme-wren. Parsing took 24.7% and 25.4% but sped up by 2.35× and 1.99%.
+Only `build_board` exceeded 15% without scaling (16.4% and 19.8%).
+`Loader::load` walks top-level items on one thread. The parallel work
+on fills is timed separately. Item 34 remains open for board construction.
+
 ## Physical creepage at a blocked corner on 2026-12-28
 
 We replayed the 114-byte `fuzz_creepage` input `6525b9a5` on macOS arm64

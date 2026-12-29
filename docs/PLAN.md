@@ -452,8 +452,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
 | 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79, 18, 20, 80 | not started |
-| 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | in progress |
-| 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | in progress |
+| 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | done 2026-12-28 |
+| 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | done 2026-12-28 |
 | 86 | Item kinds that are not read give a note | agent, CI | `src/item_kinds.cpp` (new), `src/board.cpp`, `src/cli.cpp`, `tests/test_item_kinds.cpp` (new) | none | done 2026-12-25 |
 | 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
 | 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
@@ -525,10 +525,11 @@ number has no prefix. Use the batches below to integrate changes. Use the depend
 in the table to decide when to close each item. You can prepare a change while a
 dependency is open. Keep the item open until its dependencies and tests pass.
 
-**After Batch 2.** Keep the checks from PRs #35, #47, #31 and #37. Confirm the
-connectivity results in order from 7 to 9. Check the evidence for graphics (10),
-courtyards (13), routing (64 and 72 to 78) and vias (84 and 85). Keep 11 and 69 open
-for the text work.
+**After Batch 2.** Keep the checks from PRs #35, #47, #31 and #37. Check
+the private comparison counts for 7 before closing 8 and 9 in order.
+Confirm the courtyard fuzzer ran in CI for 13. Check the evidence for
+graphics (10) and routing (64 and 72 to 78). Keep 11 and 69 open for the
+text work.
 
 **Earlier results.** Items 6, 30 to 33 and 39 used the code from 4 or 5. Their
 results stand while the measurements for 4 and 5 remain open. The results for
@@ -623,7 +624,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 45 done, 26 in progress, 10 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 104, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 80, 87, 98.
+123 items: 47 done, 24 in progress, 10 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 104, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -746,8 +747,8 @@ flowchart LR
     i83["83 Curves as polygons, as KiCad makes them"]:::waiting
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
-    i84["84 Backdrills and post-machined layers"]:::busy
-    i85["85 track_not_centered_on_via"]:::busy
+    i84["84 Backdrills and post-machined layers"]:::done
+    i85["85 track_not_centered_on_via"]:::done
     i86["86 Item kinds that are not read give a note"]:::done
   end
   subgraph gQ ["Q: KiCad 11"]
@@ -1250,6 +1251,15 @@ count.
 Check the summary counts for the report-only comparison. Confirm zero missed and
 zero extra findings. Check the recorded connectivity times for Jetson and vme-wren.
 
+**Review on 2026-12-28.** Both types matched on 222 fixtures and 13 demos.
+See the [counts and connectivity times](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+at `e53e08c`. The private comparison step ran on
+both [Batch 2](https://github.com/lfarrand/hyperdrc/actions/runs/52145053580)
+and [Batch 3](https://github.com/lfarrand/hyperdrc/actions/runs/52282440586).
+It can succeed with differences. The job logs omit the counts. Check the
+pinned and live rows in the `mps-board` summary for zero missed and zero extra
+findings before closing this item.
+
 *Built:*
 - `compute_connectivity` has each island of each fill of the board's own zones as a node, and
   gives the graph (`CopperGraph`: the neighbours, the layers and the cluster of each node).
@@ -1319,8 +1329,9 @@ different witnesses on the generated boards. KiCad also adjusts zone witnesses a
 it selects the edges. The KiCad Python module checks the net and all member UUIDs
 of each reported cluster. The graph includes solid copper rectangles on the board
 because two such rectangles connect pads on One-Air-Max. See
-[ARCHITECTURE.md](ARCHITECTURE.md). Run 52145053580 passed. After item 7,
-confirm the partitions and counts on the combined set of boards.
+[ARCHITECTURE.md](ARCHITECTURE.md). On 2026-12-28, run 52282440586 checked
+1,319 clusters on split nets and matched the missing connections per net on
+the combined boards. Item 8 remains open until item 7 closes.
 
 #### 9. Isolated copper, starved thermals (in progress)
 
@@ -1346,8 +1357,8 @@ confirm the partitions and counts on the combined set of boards.
 9 starved thermals on 73 fixtures and 13 demos. The two new fixtures check
 a via with and without a path to a pad, one to four spokes, manual spokes,
 overrides and rule severity. Custom pads that need a polygon union keep the
-check incomplete. Run 52145053580 passed. After item 8, confirm both types on
-the combined set of boards. Keep the note for unsupported pads.
+check incomplete. The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+also passed for both types. Item 9 remains open until item 8 closes.
 
 ### Group D: copper graphics and text
 
@@ -1481,8 +1492,14 @@ named in `ROADMAP.md`.
 #### 13. Courtyard checks (in progress)
 
 **Review on 2026-12-27.** PR #57 added the five types. The comparison passed
-in run 52145053580. The CI fuzz job does not run the `fuzz_courtyard` target.
-Run that target in CI and confirm the results for all five types.
+in run 52145053580. The CI fuzz job omitted `fuzz_courtyard`.
+
+**Review on 2026-12-28.** The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+includes all five types, the `courtyard_clearance` rules in `courtyards`
+and the triangulation cases in `thin_courtyards` and `thin_courtyards_multi`
+from PR #58. The workflow now builds and runs `fuzz_courtyard`. The same
+command completed 8,380 runs locally in 61 seconds under ASan and UBSan.
+Confirm that the timed run completes in Actions before closing item 13.
 
 **Why:** 51 findings on 6 boards, and `areas.cpp` already builds courtyards from their
 graphics.
@@ -2545,10 +2562,12 @@ Thread-count invariance. TSan.
 
 The sweep on `6771b35` was before item 6. At eight threads, board construction took
 27.9% of the time on Jetson. Connectivity took 22.5% on vme-wren. The host was busy.
-Repeat the sweep on an idle host with item 6. Make each stage that does not scale
-and still takes more than 15% of the time at eight threads parallel.
+The [idle Intel sweep](BENCHMARKS.md#intel-core-i7-10710u-thread-sweep-on-2026-12-29)
+with item 6 found one stage over 15% that did not scale. Make board construction
+parallel. At eight threads it took 16.4% on Jetson and 19.8% on vme-wren.
 
-**Why:** All speed figures come from a 2-core machine. The effect of more cores is not known.
+**Why:** The first speed figures came from a 2-core machine. Measure which
+stages limit the speedup on machines with more cores.
 
 **Do:**
 - Add `tools/thread_sweep.py`: it runs 1 to N threads and records each stage time.
@@ -3520,7 +3539,7 @@ of ten sizes.
 KiCad 9 and KiCad 10 added item kinds that HyperDRC does not read. An item kind that is not read
 must give a note.
 
-#### 84. Backdrills and post-machined layers (in progress)
+#### 84. Backdrills and post-machined layers (done 2026-12-28)
 
 **Why:** KiCad 10 has backdrills and post-machining. A bore removes copper from layers. KiCad
 gives `track_on_post_machined_layer`, and KiCad 10.0.9 leaves backdrilled copper out of the
@@ -3538,7 +3557,14 @@ creepage graph.
 
 **Done when:** 0 missed and 0 extra for the type, and the fixture matches KiCad in creepage.
 
-#### 85. `track_not_centered_on_via` (in progress)
+**Result.** The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+matched the machined-layer findings and all 15 creepage paths on `backdrill`.
+The layer tests in `tests/test_machining.cpp` cover both sides of the stop
+layer. The `npth_via_clearance` regression from `3be9c226` matches the two
+pairs at 0.1 and 0.2 mm. HyperDRC still marks the report incomplete when
+nearby copper falls outside KiCad's bore checks.
+
+#### 85. `track_not_centered_on_via` (done 2026-12-28)
 
 **Why:** This finding type is new in KiCad 10.
 
@@ -3552,6 +3578,12 @@ creepage graph.
 
 **Done when:** 0 missed and 0 extra for the type, or the scope map says that KiCad does not give
 it.
+
+**Result.** KiCad 10.0.9 checks for exact equality in
+`drc_test_provider_connectivity.cpp`. One centred track clears the via on
+that layer. The `via_centre` project enables the check and both tools report
+12 errors. The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+matches by track because KiCad can name a different connected via.
 
 #### 86. Item kinds that are not read give a note (done 2026-12-25)
 

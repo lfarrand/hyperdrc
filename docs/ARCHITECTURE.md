@@ -1244,7 +1244,8 @@ gives a note, and the board is not fully checked (exit 3):
   coordinates), and the length, angle and second finding of a track that was cut.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
-  kernel, polygon sets and area tests, the creepage engine (determinism, the limit, continuous paths whose
+  kernel, polygon sets and area tests, courtyard contours, distances and overlaps,
+  the creepage engine (determinism, the limit, continuous paths whose
   steps add up, the straight-gap lower bound, on both faces with walls), the ports of KiCad's
   integer, arc and pad geometry, the scan and the parallel reader of large files, and the whole
   suite under ASan/UBSan and TSan.
