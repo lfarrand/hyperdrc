@@ -231,6 +231,10 @@ nanometres with square joins and simplifies it. A change in the number of outlin
 or holes is a finding. Otherwise it expands the result by the same distance and
 unites the paths with positive winding. For nonzero original area, a change of
 more than 10% is a finding. The first failing glyph gives one finding for the box.
+For this check KiCad uses Clipper's polygon tree exactly as returned. When every
+vertex of a hole lies on the outline, Clipper can put that hole at the top level.
+KiCad then sees a change in topology even at a 1 nm minimum, where the offset is
+zero (`glyph_inscribed`). Other polygon operations still repair misplaced holes.
 
 `parsePCB_TEXT` calls `SetVisible` on plain board text. Footprint placement sets the
 text angle. Both operations clear the saved glyphs. In a test with KiCad 10.0.9,
@@ -1109,6 +1113,12 @@ items (so the two faces can be asked different amounts), each outer face by itse
 Copper with no net is one more net in KiCad's model; in the physical one each such item is a
 conductor of its own (a floating pad bridges where it is, and joins the faces only if it is
 on both), and a net is measured to the nearest floating item it can reach.
+
+KiCad 10.0.9 includes Bezier edges in the board polygon for the midpoint test
+with its 100 nm tolerance. Neither `TransformEdgeToCreepShapes` nor
+`SegmentIntersectsBoard` uses a Bezier. Only its neighbours can supply corners
+at its ends. A step can therefore cross the curve if its midpoint is on the
+board (`creep_bezier`). The physical model follows the curve's chords.
 
 In KiCad's model, `VECTOR2I::EuclideanNorm` gives a length in whole nm. For
 example, two circles use the rounded distance between their centres. A track

@@ -390,6 +390,15 @@ bool crosses_track(Vec u, Vec v, Vec p, Vec q) {
     return kicad_int::intersects(whole(u), whole(v), whole(p), whole(q));
 }
 
+bool crosses_edge(Vec u, Vec v, Vec p, Vec q) {
+    u = to_int(u);
+    v = to_int(v);
+    p = to_int(p);
+    q = to_int(q);
+    if (norm2(u - p) == 0 || norm2(u - q) == 0 || norm2(v - p) == 0 || norm2(v - q) == 0) return false;
+    return crosses_track(u, v, p, q);
+}
+
 bool crosses_wall(Vec u, Vec v, Vec a, Vec b, double r) {
     u = to_int(u);
     v = to_int(v);

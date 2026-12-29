@@ -330,6 +330,12 @@
         "track_dangling/warning": 4
       }
     },
+    "creep_bezier": {
+      "why": "Only the straight side of the first cutout supplies corners, giving a 3.4721 mm path. The other cutouts have two Bezier sides. KiCad rejects the direct path through the second by its midpoint and accepts the 5 mm step through the third.",
+      "kicad": {
+        "creepage/error": 2
+      }
+    },
     "creep_block": {
       "why": "a track of a third net blocks KiCad's paths (it can't cross a track's centre line, and bends only at edges and the two nets' copper): HV to LV unreported; HV to the track 4.4 mm",
       "kicad": {
@@ -879,6 +885,12 @@
         "track_dangling/warning": 2,
         "via_dangling/warning": 4,
         "unconnected_items/error": 2
+      }
+    },
+    "glyph_inscribed": {
+      "why": "At a 1 nm minimum KiCad offsets by zero. The first triangular hole has all vertices on its outline and becomes a separate outline in Clipper. The second touches at one corner and stays a hole.",
+      "kicad": {
+        "text_thickness/warning": 1
       }
     },
     "glyph_stroke": {

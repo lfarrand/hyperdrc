@@ -3943,7 +3943,10 @@ struct Checker {
                 const std::size_t si = ni / per_sheet, oi = ni % per_sheet;
                 const CreepSheet& sheet = sheets[si];
                 creep::Surface b;
-                if (oi < no) b.outline = body.outlines[oi];
+                if (oi < no) {
+                    b.outline = body.outlines[oi];
+                    b.outline_beziers = body.outline_beziers[oi];
+                }
                 b.obstacles = body.holes;
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;

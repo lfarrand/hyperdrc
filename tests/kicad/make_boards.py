@@ -3134,6 +3134,23 @@ def creep_panel():
     return b
 
 
+def creep_bezier():
+    """A straight edge gives two corners. A Bezier contributes only to the board polygon."""
+    b = creep_board("creep_bezier", HV_RULE, outline=(0, 0, 60, 20))
+    for i, x in enumerate((10, 30, 50), 1):
+        for dx in (0 if i == 1 else -1, 1):
+            if dx:
+                edge = f'gr_curve (pts (xy {x} 9) (xy {x + dx} 9) (xy {x + dx} 11) (xy {x} 11))'
+            else:
+                edge = f'gr_line (start {x} 9) (end {x} 11)'
+            b.raw(f'\t({edge} (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+        # The last two cutouts have no corners. Only the last direct step
+        # has its midpoint outside the cutout.
+        smd_pad(b, f"P{i}A", x - (4 if i == 3 else 2), 10, 1, 1, f"HV{i}", "circle")
+        smd_pad(b, f"P{i}B", x + 2, 10, 1, 1, f"LV{i}", "circle")
+    return b
+
+
 def creep_round():
     """A round board drawn as two half-circle arcs, with a round cutout between two pads: the
     cutout is a hole in the board (round it, 5.10 mm), not a second board (5 mm straight)."""
@@ -4218,6 +4235,21 @@ def text_properties():
     return b
 
 
+def glyph_inscribed():
+    """A 1 nm minimum leaves the cached outlines unshifted for the topology test."""
+    b = Board("glyph_inscribed", dru="""(version 1)
+(rule glyph (layer "F.Fab") (constraint text_thickness (min 0.000001mm)))
+""")
+    b.outline(0, 0, 24, 14)
+    for x, inset in [(5, 0), (15, 0.1)]:
+        outer = f"(pts (xy {x} 5) (xy {x + 4} 5) (xy {x + 4} 9) (xy {x} 9))"
+        hole = f"(pts (xy {x} 9) (xy {x + 4 - inset} 5.4) (xy {x + 0.4} {5 + inset}))"
+        b.raw(f'\t(gr_text_box "O" (start {x - 1} 4) (end {x + 5} 10) (layer "F.Fab") (uuid "{b.uuid()}") '
+              '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
+              f'(render_cache "O" 0 (polygon {outer} {hole})))')
+    return b
+
+
 def glyph_stroke():
     """Check three saved outlines of the letter H against the same stroke limit."""
     b = Board("glyph_stroke", dru="""(version 1)
@@ -4637,7 +4669,7 @@ def creep_joined_slots():
     return b
 
 
-REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
+REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_bezier, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
@@ -5602,7 +5634,7 @@ BOARDS = ARC_BOARDS + [
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
     tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
-    via_drill_limits, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
+    via_drill_limits, glyph_inscribed, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
 ] + CREEPAGE_BOARDS
 
 

@@ -163,7 +163,9 @@ void import_outline(const Clipper2Lib::PolyPath64& node, PolySet& out) {
     out.push_back(std::move(g));
 }
 
-PolySet from_tree(const Clipper2Lib::PolyTree64& tree) {
+enum class TreeImport { Repair, KiCad };
+
+PolySet from_tree(const Clipper2Lib::PolyTree64& tree, TreeImport mode) {
     bool ok = true;
     for (const auto& n : tree) {
         if (!tree_is_well_formed(*n, true)) {
@@ -171,7 +173,7 @@ PolySet from_tree(const Clipper2Lib::PolyTree64& tree) {
             break;
         }
     }
-    if (ok) {
+    if (ok || mode == TreeImport::KiCad) {
         PolySet out;
         out.reserve(tree.Count());
         for (const auto& n : tree) import_outline(*n, out);
@@ -333,7 +335,7 @@ bool split(PolySet& input, std::size_t index) {
 
 }  // namespace
 
-PolySet combine(Op op, const PolySet& a, const PolySet& b) {
+static PolySet combine_impl(Op op, const PolySet& a, const PolySet& b, TreeImport mode) {
     using Clipper2Lib::ClipType;
     const ClipType type = op == Op::Union ? ClipType::Union : op == Op::Intersection ? ClipType::Intersection : ClipType::Difference;
     Clipper2Lib::Clipper64 c;
@@ -342,19 +344,23 @@ PolySet combine(Op op, const PolySet& a, const PolySet& b) {
     Clipper2Lib::PolyTree64 tree;
     if (!c.Execute(type, Clipper2Lib::FillRule::NonZero, tree))
         throw std::runtime_error("polyset: Clipper2 did not complete the operation");
-    return from_tree(tree);
+    return from_tree(tree, mode);
 }
+
+PolySet combine(Op op, const PolySet& a, const PolySet& b) { return combine_impl(op, a, b, TreeImport::Repair); }
 
 PolySet unite(const PolySet& a) { return combine(Op::Union, a, {}); }
 
-PolySet simplify(PolySet input) {
+static PolySet simplify_impl(PolySet input, TreeImport mode) {
     for (std::size_t i = 0; i < input.size(); ++i)
         while (split(input, i)) {}
-    return unite(input);
+    return combine_impl(Op::Union, input, {}, mode);
 }
 
+PolySet simplify(PolySet input) { return simplify_impl(std::move(input), TreeImport::Repair); }
+
 static PolySet offset_impl(const PolySet& input, std::int32_t distance, Join join, std::int32_t max_error,
-                           bool simplify_output) {
+                           bool simplify_output, TreeImport mode) {
     using namespace Clipper2Lib;
     // KiCad takes abs(int) and Clipper2 converts the magnitude to int for a single point.
     if (distance == INT32_MIN) throw std::overflow_error("offset magnitude outside the KiCad range");
@@ -390,11 +396,11 @@ static PolySet offset_impl(const PolySet& input, std::int32_t distance, Join joi
         engine.Execute(distance, tree);
     }
     if (engine.ErrorCode()) throw std::runtime_error("Clipper2 could not offset the polygons");
-    return from_tree(tree);
+    return from_tree(tree, mode);
 }
 
 PolySet offset(const PolySet& input, std::int32_t distance, Join join, std::int32_t max_error) {
-    return offset_impl(input, distance, join, max_error, false);
+    return offset_impl(input, distance, join, max_error, false, TreeImport::Repair);
 }
 
 bool thin_glyph(const Region& glyph, std::int32_t minimum) {
@@ -402,7 +408,11 @@ bool thin_glyph(const Region& glyph, std::int32_t minimum) {
     // has one outline. SHAPE_POLY_SET::Area uses the absolute ring areas.
     constexpr std::int32_t low_def = 20000;
     const auto half = minimum / 2;
-    const auto inner = simplify(offset({glyph}, -half, Join::Square, low_def));
+    // KiCad imports Clipper's tree literally at every stage. If a hole
+    // touches the outline at every vertex, Clipper can put it at the top
+    // level. Repairing it here would hide the change in the hole count.
+    constexpr auto mode = TreeImport::KiCad;
+    const auto inner = simplify_impl(offset_impl({glyph}, -half, Join::Square, low_def, false, mode), mode);
     if (inner.size() != 1 || inner.front().holes.size() != glyph.holes.size()) return true;
     auto glyph_area = [](const Region& region) {
         double a = std::abs(kicad_area(region.outline));
@@ -411,7 +421,7 @@ bool thin_glyph(const Region& glyph, std::int32_t minimum) {
     };
     const double before = glyph_area(glyph);
     if (before == 0) return false;
-    const auto restored = offset_impl(inner, half, Join::Square, low_def, true);
+    const auto restored = offset_impl(inner, half, Join::Square, low_def, true, mode);
     double after = 0;
     for (const auto& region : restored) after += glyph_area(region);
     return std::abs(after - before) / before > 0.1;

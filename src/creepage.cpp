@@ -696,13 +696,20 @@ private:
     }
 
     void collect_atoms(int f) {
-        for (std::size_t i = 0; i < surface_.outline.size() && outline_loop_ >= 0; ++i)
-            add_point(surface_.outline[i], f, outline_loop_, static_cast<int>(i));
+        // TransformEdgeToCreepShapes ignores Beziers. A shared endpoint
+        // still belongs to the adjacent straight edge or arc.
+        auto corners = [&](const std::vector<Vec>& poly, const std::vector<bool>& beziers, int loop) {
+            for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+                if (surface_.kicad && beziers.size() == poly.size() && beziers[j] && beziers[i]) continue;
+                add_point(poly[i], f, loop, static_cast<int>(i));
+            }
+        };
+        if (outline_loop_ >= 0) corners(surface_.outline, surface_.outline_beziers, outline_loop_);
         for (std::size_t k = 0; k < surface_.obstacles.size(); ++k) {
             const Obstacle& o = surface_.obstacles[k];
             const int loop = obstacle_loop_[k];
             if (o.poly.size() >= 3) {
-                for (std::size_t i = 0; i < o.poly.size(); ++i) add_point(o.poly[i], f, loop, static_cast<int>(i));
+                corners(o.poly, o.beziers, loop);
             } else if (loop >= 0) {
                 // A round hole is one circle; a slot's straight sides are the common tangents of
                 // its two end circles.
@@ -751,9 +758,15 @@ private:
                 if (kicad::crosses_track(u, v, p, q)) return false;
         std::vector<double> ts{0, 1};
         std::vector<std::uint32_t> polys;  // obstacle polygons near the step
-        auto edge = [&](const std::vector<Vec>& poly, std::uint32_t i) {
+        auto edge = [&](const std::vector<Vec>& poly, const std::vector<bool>& beziers, std::uint32_t i) {
             const std::size_t j = i == 0 ? poly.size() - 1 : i - 1;
-            meet_params(u, v, poly[j], poly[i], ts);
+            if (surface_.kicad && beziers.size() == poly.size()) {
+                // SegmentIntersectsBoard tests the other sides of this loop,
+                // but never the Bezier itself. Shared endpoints are allowed.
+                if (!beziers[j]) blocked = kicad::crosses_edge(u, v, poly[j], poly[i]);
+            } else {
+                meet_params(u, v, poly[j], poly[i], ts);
+            }
         };
         body_.near(u, v, [&](const BodyIndex::Item& it) {
             if (blocked) return;
@@ -764,10 +777,10 @@ private:
                 break;
             }
             case BodyIndex::kOutlineEdge:
-                if (!point) edge(surface_.outline, it.b);
+                if (!point) edge(surface_.outline, surface_.outline_beziers, it.b);
                 break;
             case BodyIndex::kObstacleEdge:
-                if (!point) edge(surface_.obstacles[it.a].poly, it.b);
+                if (!point) edge(surface_.obstacles[it.a].poly, surface_.obstacles[it.a].beziers, it.b);
                 break;
             case BodyIndex::kRound: {
                 const Obstacle& o = surface_.obstacles[it.a];
@@ -786,17 +799,26 @@ private:
             }
         });
         if (blocked) return false;
-        if (point) return true;
+        // PATH_CONNECTION::isValid tests the whole step's midpoint against
+        // the board polygon, which *does* include the Bezier chords.
+        auto outside = [&](const std::vector<Vec>& poly, const std::vector<bool>& beziers, bool hole, Vec m) {
+            double tol = kTol;
+            if (surface_.kicad && beziers.size() == poly.size()) {
+                m = {std::trunc((u.x + v.x) / 2), std::trunc((u.y + v.y) / 2)};
+                tol = 100;
+            } else if (point) {
+                return false;
+            }
+            return inside(poly, m) == hole && polygon_boundary_distance(poly, m) > tol;
+        };
         std::sort(ts.begin(), ts.end());
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             if (ts[i + 1] - ts[i] < 1e-12) continue;
             const Vec m = u + (v - u) * ((ts[i] + ts[i + 1]) / 2);
-            if (surface_.outline.size() >= 3 && !inside(surface_.outline, m) &&
-                polygon_boundary_distance(surface_.outline, m) > kTol)
-                return false;
+            if (surface_.outline.size() >= 3 && outside(surface_.outline, surface_.outline_beziers, false, m)) return false;
             for (std::uint32_t o : polys) {
-                const auto& poly = surface_.obstacles[o].poly;
-                if (inside(poly, m) && polygon_boundary_distance(poly, m) > kTol) return false;
+                const auto& obstacle = surface_.obstacles[o];
+                if (outside(obstacle.poly, obstacle.beziers, true, m)) return false;
             }
         }
         return true;
@@ -2318,6 +2340,7 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
     impl_->only = std::move(only);
     if (!(body.thickness >= 0)) throw std::invalid_argument("creepage: the board's thickness must be 0 or more");
     impl_->body.outline = body.outline;
+    impl_->body.outline_beziers = body.outline_beziers;
     impl_->body.obstacles = body.obstacles;
     impl_->body.thickness = body.thickness;
     impl_->body.barriers = body.barriers;
