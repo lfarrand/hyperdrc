@@ -1,5 +1,21 @@
 # Benchmarks
 
+## Batch 4 after PR #58, 2026-12-29
+
+We tested `10f45f9` on top of `e53e08c` with GCC 13.3.0 in Release mode on
+Ubuntu 24.04 x86-64 in Docker on Apple silicon. KiCad 10.0.9 and HyperDRC
+matched 7,502 findings on 13 demos and 240 fixtures, including 15 schematic
+comparisons. There were no missed findings, extras or severity differences.
+KiCad's limits left 233 findings out of the comparison. HyperDRC kept eight
+findings active because it could not confirm their exclusion positions.
+The report check matched 6,175 findings, all 14 severity runs agreed, and
+the connectivity check matched 1,488 copper clusters on split nets.
+
+All 200 fixed seeds and 126 regression seeds ran. KiCad matched HyperDRC
+on a repeat run for two fixed seeds and five regression seeds. The rest
+matched on the first run, including the four regressions from PR #58.
+Other jobs shared the machine, so we did not compare elapsed times.
+
 ## Four nightly parity fixes on 2026-12-28
 
 We compared `79650246` with the fixes for four seeds from run 52239740761.

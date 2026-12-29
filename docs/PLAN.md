@@ -4300,6 +4300,12 @@ handle net-tie groups added through the C++ API after loading a board and
 stacked pin ranges before writing its netlists. Those exports therefore
 leave the reader's support for compact ranges to unit tests.
 
+**Batch 4 after PR #58 on 2026-12-29.** GCC 13.3.0 measured 2,963 of
+25,327 lines (11.7%) unrun on 253 boards, including `graphic_chain_limits`
+and `npth_via_clearance`. The limit stayed at 2,963. Compared with the
+251-board baseline, `board.cpp` and `graphic.cpp` each had one more unrun
+line, and `drc.cpp` and `kicad_marker.cpp` each had one fewer.
+
 **Remaining work.** Keep the report, severity and schematic comparisons.
 In Batch 5, test a width of 250 µm on
 `creep_slot` and `creep_notch`. Also test pollution degree 2 on `creep_slot`.
