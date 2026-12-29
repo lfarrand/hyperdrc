@@ -5442,6 +5442,20 @@ def mask_user_group():
     return b
 
 
+def mask_user_lines():
+    """Only the second placed line widens the mask search."""
+    b = Board("mask_user_lines", rules={"min_silk_clearance": 0}, default_class={"clearance": 0},
+              dru="""(version 1)
+(rule "wide" (layer "User.1") (condition "A.Start_X > 21mm && A.Line_Width == 0.31mm") (constraint solder_mask_expansion (opt 1mm)))
+""")
+    b.extra_layers = '\n\t\t(39 "User.1" user)'
+    _mask_sme_pair(b)
+    b.footprint("S1", 20, 20, 45, [], extra="\n\t\t".join([
+        f'(fp_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer "User.1") (uuid "{b.uuid()}"))',
+        f'(fp_line (start 2 0) (end 4 0) (stroke (width 0.31) (type dash)) (layer "User.1") (uuid "{b.uuid()}"))']))
+    return b
+
+
 def mask_user_turn():
     """A footprint rectangle at 45 degrees becomes a polygon with zero Width."""
     b = Board("mask_user_turn", rules={"min_silk_clearance": 0}, default_class={"clearance": 0},
@@ -7499,7 +7513,7 @@ BOARDS = ARC_BOARDS + [
     silk_mask_hidden, mask_hidden_text, silk_healed_rotbox, silk_mask_sme, text_comb,
     text_copper, silk_mask_text_error, text_mixed, text_mixed_healed, mask,
     mask_silk_pro, mask_neg_and_text, mask_ignored_silk_dru, mask_noncopper_shape, mask_track_margin,
-    mask_arc_margin, mask_other_gr_sme, mask_other_fp_sme, mask_user_group, mask_user_turn,
+    mask_arc_margin, mask_other_gr_sme, mask_other_fp_sme, mask_user_group, mask_user_lines, mask_user_turn,
     mask_edge_sme, mask_local_beats_sme, mask_track_arc_sme,
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,

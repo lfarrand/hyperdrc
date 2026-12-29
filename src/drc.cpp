@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/drc.hpp"
+#include "board_items.hpp"
 
 #include "areas.hpp"
 #include "assertions.hpp"
@@ -803,6 +804,7 @@ struct Checker {
     bool footprints_matter = true;
     bool groups_matter = true;
     bool source_matters = false;
+    bool mask_source_matters = false;
     bool zones_matter = false;   // a condition asks about the zone of the pair itself
     int intern(const RuleItem& it) {
         if (source_matters) {
@@ -822,7 +824,22 @@ struct Checker {
 
     // The group a condition sees an item in: its own, else its footprint's (KiCad's memberOfGroup).
     int group_of(int own, int footprint) const {
-        return own >= 0 || footprint < 0 ? own : board.footprints[static_cast<std::size_t>(footprint)].group;
+        if (own >= 0) return own;
+        const auto* fp = parent_footprint(board, footprint);
+        return fp ? fp->group : -1;
+    }
+
+    RuleItem graphic_rule(const CopperGraphic& g) const {
+        RuleItem r;
+        r.type = RuleItemType::Graphic;
+        r.drawing = &g;
+        r.board = &board;
+        r.net_props = true;
+        r.layer = g.layer;
+        r.footprint = parent_footprint(board, g.footprint) ? g.footprint : -1;
+        r.group = group_of(g.group, r.footprint);
+        r.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts.at(1).x - g.geom.pts.at(0).x : 0;
+        return r;
     }
 
     RuleItem text_item(const Text& t) const {
@@ -833,12 +850,12 @@ struct Checker {
         item.board = &board;
         item.text = &t;
         item.width = t.width;
-        item.footprint = t.footprint;
+        item.footprint = parent_footprint(board, t.footprint) ? t.footprint : -1;
         item.group = group_of(t.group, t.footprint);
         item.layer = t.layer;
         if (t.layer < nlayers()) item.layers = layer_bit(t.layer);
         item.net_props = t.kind == Text::Box;
-        item.connected = item.net_props && t.footprint < 0;
+        item.connected = item.net_props && item.footprint < 0;
         return item;
     }
 
@@ -865,8 +882,10 @@ struct Checker {
                 if (r.only_assertions()) continue;  // assertion_checks() looks at each item
                 if (evaluate && r.condition && r.condition->uses_source) {
                     // Text items bypass this cache.
-                    for (const auto& c : r.constraints)
+                    for (const auto& c : r.constraints) {
                         if (c.type != Constraint::TextHeight && c.type != Constraint::TextThickness) source_matters = true;
+                        if (c.type == Constraint::SolderMaskExpansion) mask_source_matters = true;
+                    }
                 }
                 if (r.condition && r.condition->uses_sizes) sizes_matter = true;
                 if (r.condition && r.condition->uses_footprint) footprints_matter = true;
@@ -919,41 +938,11 @@ struct Checker {
         for (std::size_t i = 0; i < board.zones.size(); ++i) zone_key.push_back(key(zone_item(i), graph.nodes.size() + i));
         for (std::size_t i = 0; i < board.graphics.size(); ++i)
             graphic_key.push_back(key(graphic_item(i), graph.nodes.size() + board.zones.size() + i));
-        for (std::size_t i = 0; i < board.mask_graphics.size(); ++i) {
-            const CopperGraphic& g = board.mask_graphics[i];
-            RuleItem it;
-            it.type = RuleItemType::Graphic;
-            it.net_props = true;
-            it.layer = g.layer;
-            it.footprint = g.footprint;
-            it.group = group_of(g.group, g.footprint);
-            it.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts[1].x - g.geom.pts[0].x : 0;
-            it.drawing = &g;
-            mask_graphic_key.push_back(intern(it));
-        }
+        for (const auto& g : board.mask_graphics) mask_graphic_key.push_back(intern(graphic_rule(g)));
         if (custom[static_cast<int>(Constraint::SolderMaskExpansion)]) {
-            for (const CopperGraphic& g : board.surface) {
-                RuleItem it;
-                it.type = RuleItemType::Graphic;
-                it.net_props = true;
-                it.layer = g.layer;
-                it.footprint = g.footprint;
-                it.group = group_of(g.group, g.footprint);
-                it.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts[1].x - g.geom.pts[0].x : 0;
-                it.drawing = &g;
-                surface_graphic_key.push_back(intern(it));
-            }
-            for (const CopperGraphic& g : board.other_graphics) {
-                RuleItem it;
-                it.type = RuleItemType::Graphic;
-                it.net_props = true;
-                it.layer = g.layer;
-                it.footprint = g.footprint;
-                it.group = group_of(g.group, g.footprint);
-                it.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts[1].x - g.geom.pts[0].x : 0;
-                it.drawing = &g;
-                other_graphic_key.push_back(intern(it));
-            }
+            for (const auto& g : board.surface) surface_graphic_key.push_back(intern(graphic_rule(g)));
+            for (const auto& g : board.other_graphics)
+                other_graphic_key.push_back(mask_source_matters && g.deferred_lines ? -1 : intern(graphic_rule(g)));
         }
         const int nl = nlayers();
         // Mask expansion does not support area selectors. Keep these keys
@@ -976,18 +965,11 @@ struct Checker {
     // prepare_areas().
     RuleItem graphic_item(std::size_t i) const {
         const CopperGraphic& g = board.graphics[i];
-        RuleItem it;
-        it.board = &board;
+        auto it = graphic_rule(g);
         it.index = i;
-        it.type = RuleItemType::Graphic;
-        it.connected = g.footprint < 0;
-        it.net_props = true;
+        it.connected = it.footprint < 0;
         it.net = flash.graphic_net[i];
-        it.layer = g.layer;
         it.layers = span_mask(g.layer, g.layer);
-        it.footprint = g.footprint;
-        it.group = group_of(g.group, g.footprint);
-        it.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts[1].x - g.geom.pts[0].x : 0;
         return it;
     }
 
@@ -1064,8 +1046,8 @@ struct Checker {
         if (std::popcount(z.layers) == 1 && z.tech_layers.empty() && !z.absent_inner) it.layer = lowest_layer(z.layers);
         else if (!z.layers && z.tech_layers.size() == 1 && !z.absent_inner) it.layer = kTechLayer + z.tech_layers[0];
         it.local_clearance = z.clearance.value_or(-1.0);
-        it.footprint = z.footprint;
-        it.group = group_of(z.group, z.footprint);
+        it.footprint = parent_footprint(board, z.footprint) ? z.footprint : -1;
+        it.group = group_of(z.group, it.footprint);
         it.zone = static_cast<int>(i);
         return it;
     }
@@ -1095,18 +1077,16 @@ struct Checker {
         it.net_props = true;
         it.net = 0;
         it.layer = kTechLayer + board.edge_layer;
-        it.footprint = e.footprint;
-        it.group = group_of(e.group, e.footprint);
         it.edge = true;
         const auto source = static_cast<std::size_t>(e.item);
         if (source < board.edge_shapes.size()) {
             const auto& g = board.edge_shapes[source];
-            it.width = g.shape == GraphicShape::Rect && (original || g.fill == "Solid") ? g.pts[1].x - g.pts[0].x : 0;
+            it.width = g.shape == GraphicShape::Rect && (original || g.fill == "Solid") ? g.pts.at(1).x - g.pts.at(0).x : 0;
         } else {
             it.unknown |= unknown::kWidth;
         }
-        it.footprint = e.footprint;
-        it.group = group_of(e.group, e.footprint);
+        it.footprint = parent_footprint(board, e.footprint) ? e.footprint : -1;
+        it.group = group_of(e.group, it.footprint);
         return it;
     }
 
@@ -1622,20 +1602,20 @@ struct Checker {
             s.item = static_cast<int>(i);
             s.layers = span_mask(g.layer, g.layer);
             s.net = flash.graphic_net[i];
-            s.unconnected = g.footprint >= 0;
-            s.orphaned = g.footprint < 0 && s.net == 0 && !g.has_net;
+            s.unconnected = parent_footprint(board, g.footprint) != nullptr;
+            s.orphaned = !s.unconnected && s.net == 0 && !g.has_net;
             s.rkey = graphic_key[i];
             add_parts(g.copper, s, shapes);
         }
         for (std::size_t i = 0; i < board.texts.size(); ++i) {
             const Text& t = board.texts[i];
-            if (t.strokes.empty() || t.layer < 0 || (t.layer >= nl && !board.disabled(t.layer))) continue;
+            if (t.strokes.empty() || text_key[i] < 0) continue;
             Shape s;
             s.src = ItemKind::Text;
             s.src_index = s.item = static_cast<int>(i);
             s.layers = layer_bit(t.layer) & all_layers;  // only edge checks see disabled copper
-            s.unconnected = t.kind != Text::Box || t.footprint >= 0;
             s.rkey = text_key[i];
+            s.unconnected = !rule_items[static_cast<std::size_t>(s.rkey)].connected;
             if (t.knockout && board.disabled(t.layer)) {
                 if (parts.edge) {
                     try {
@@ -1698,8 +1678,9 @@ struct Checker {
         graphic_ties.assign(board.graphics.size(), {});
         for (std::size_t i = 0; i < board.graphics.size(); ++i) {
             const CopperGraphic& g = board.graphics[i];
-            if (g.footprint < 0) continue;
-            const Footprint& f = board.footprints[static_cast<std::size_t>(g.footprint)];
+            const auto* parent = parent_footprint(board, g.footprint);
+            if (!parent) continue;
+            const Footprint& f = *parent;
             if (!f.is_net_tie()) continue;
             for (int p = f.first_pad; p < f.first_pad + f.pad_count; ++p) {
                 bool meets = false;
@@ -2434,8 +2415,7 @@ struct Checker {
         if (poly.src != ItemKind::Graphic || line.poly || line.circle || line.curved) return std::nullopt;
         // Surface drawings have indices after the copper graphics.
         const auto i = static_cast<std::size_t>(poly.src_index);
-        const GraphicGeom& g = i < board.graphics.size() ? board.graphics[i].geom
-                                                        : board.surface[i - board.graphics.size()].geom;
+        const GraphicGeom& g = board.graphic(i).geom;
         if (g.shape != GraphicShape::Rect || g.corner_radius <= 0) return std::nullopt;
         if (poly.poly->contains(line.a)) return kicad_int::Hit{true, 0};
         if (!(lim >= 0 && lim + line.r <= 1e9)) return std::nullopt;
@@ -2572,9 +2552,9 @@ struct Checker {
         if (const Pad* cp = pad_of(colliding)) parent = cp->footprint;
         else if (colliding.src == ItemKind::Graphic) parent = board.graphics[static_cast<std::size_t>(colliding.src_index)].footprint;
         else if (colliding.src == ItemKind::Text) parent = board.texts[static_cast<std::size_t>(colliding.src_index)].footprint;
-        if (parent < 0) return false;
-        const Footprint& f = board.footprints[static_cast<std::size_t>(parent)];
-        if (!f.is_net_tie()) return false;
+        const auto* fp = parent_footprint(board, parent);
+        if (!fp || !fp->is_net_tie()) return false;
+        const Footprint& f = *fp;
         for (int i = f.first_pad; i < f.first_pad + f.pad_count; ++i) {
             const Pad& p = board.pads[static_cast<std::size_t>(i)];
             if (p.net != net || f.net_tie_group(p.number) < 0) continue;
@@ -3759,28 +3739,28 @@ struct Checker {
     }
 
     bool mask_allowed(int fp) const {
-        return fp >= 0 && board.footprints[static_cast<std::size_t>(fp)].has_attribute("allow_soldermask_bridges");
+        const auto* parent = parent_footprint(board, fp);
+        return parent && parent->has_attribute("allow_soldermask_bridges");
     }
 
     bool mask_tie(const MaskPart& a, const MaskPart& b) const {
-        if (a.footprint < 0) return false;
-        const auto& fp = board.footprints[static_cast<std::size_t>(a.footprint)];
-        if (!fp.is_net_tie()) return false;
+        const auto* fp = parent_footprint(board, a.footprint);
+        if (!fp || !fp->is_net_tie()) return false;
         if (b.unconnected || b.src == ItemKind::MaskGraphic) return true;
         if (a.src == ItemKind::Graphic) return tied(a, b.net);
         const Pad* pad = pad_of(a);
         if (!pad) return false;
-        const int group = fp.net_tie_group(pad->number);
+        const int group = fp->net_tie_group(pad->number);
         if (group < 0) return false;
-        for (int i = fp.first_pad; i < fp.first_pad + fp.pad_count; ++i) {
+        for (int i = fp->first_pad; i < fp->first_pad + fp->pad_count; ++i) {
             const auto& p = board.pads[static_cast<std::size_t>(i)];
-            if (p.net == b.net && fp.net_tie_group(p.number) == group) return true;
+            if (p.net == b.net && fp->net_tie_group(p.number) == group) return true;
         }
         return false;
     }
 
     bool mask_exempt(const MaskPart& a, const MaskPart& b) const {
-        if (a.footprint >= 0 && a.footprint == b.footprint) {
+        if (a.footprint == b.footprint && parent_footprint(board, a.footprint)) {
             if (board.allow_mask_bridges_in_footprints || mask_allowed(a.footprint)) return true;
             const Pad* x = pad_of(a);
             const Pad* y = pad_of(b);
@@ -3948,7 +3928,7 @@ struct Checker {
     // track or graphic rule without (opt ...) falls back to the board default.
     double pad_mask_expansion(std::size_t idx, int cu_layer, int eval_mask_layer, ResolveCache& cache) const {
         const Pad& p = board.pads[idx];
-        if (!p.layers) return 0;
+        if (!p.names_copper()) return 0;
         double val = p.effective_mask_margin;
         if (custom[static_cast<int>(Constraint::SolderMaskExpansion)] && !p.local_mask_margin &&
             (p.footprint < 0 || !board.footprints[static_cast<std::size_t>(p.footprint)].mask_margin)) {
@@ -3981,9 +3961,16 @@ struct Checker {
             for (std::size_t i = 0; i < board.surface.size(); ++i)
                 best = std::max(best, graphic_mask_expansion(board.surface[i], surface_graphic_key[i], cache));
             for (std::size_t i = 0; i < board.other_graphics.size(); ++i) {
-                const Resolved& r =
-                    resolved(Constraint::SolderMaskExpansion, other_graphic_key[i], -1, board.other_graphics[i].layer, cache);
-                best = std::max(best, r.opt.value_or(board.mask_margin));
+                const auto& g = board.other_graphics[i];
+                if (mask_source_matters && g.deferred_lines) {
+                    visit_deferred_lines(g, [&](const CopperGraphic& line) {
+                        const auto r = resolver.resolve(Constraint::SolderMaskExpansion, graphic_rule(line), nullptr, line.layer);
+                        best = std::max(best, r.opt.value_or(board.mask_margin));
+                    });
+                } else {
+                    const auto& r = resolved(Constraint::SolderMaskExpansion, other_graphic_key[i], -1, g.layer, cache);
+                    best = std::max(best, r.opt.value_or(board.mask_margin));
+                }
             }
         }
         for (std::size_t i = 0; i < board.tracks.size(); ++i)
@@ -4080,8 +4067,8 @@ struct Checker {
             const Pad& p = board.pads[idx];
             s.footprint = p.footprint;
             s.expansion = pad_mask_expansion(idx, layer, eval_mask_layer, cache);
-            s.simple = !p.layers || (p.free && p.net > 0 &&
-                                     short_net_name(board.nets[static_cast<std::size_t>(p.net)]).starts_with("unconnected-("));
+            s.simple = !p.names_copper() || (p.free && p.net > 0 &&
+                    short_net_name(world.net_name(p.net)).starts_with("unconnected-("));
         };
         for (std::size_t i = 0; i < board.pads.size(); ++i) {
             const Pad& p = board.pads[i];
@@ -4272,8 +4259,8 @@ struct Checker {
     std::string keepout_name(std::size_t zi) const {
         const Zone& z = board.zones[zi];
         std::string s = z.name.empty() ? "keepout area" : "keepout area '" + z.name + "'";
-        if (z.footprint >= 0) {
-            const std::string& ref = board.footprints[static_cast<std::size_t>(z.footprint)].reference;
+        if (const auto* fp = parent_footprint(board, z.footprint)) {
+            const std::string& ref = fp->reference;
             s += " of " + (ref.empty() ? std::string("?") : ref);
         }
         return s;
@@ -6935,18 +6922,6 @@ struct Checker {
         auto via_untented = [&](const Via& v) {
             return !v.tented[back] && (back ? v.layer_to == last_cu : v.layer_from == 0);
         };
-        auto graphic_rule = [&](const CopperGraphic& g) {
-            RuleItem r;
-            r.type = RuleItemType::Graphic;
-            r.drawing = &g;
-            r.board = &board;
-            r.net_props = true;
-            r.layer = g.layer;
-            r.footprint = g.footprint;
-            r.group = group_of(g.group, g.footprint);
-            r.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts[1].x - g.geom.pts[0].x : 0;
-            return r;
-        };
         for (std::size_t i = 0; i < board.surface.size(); ++i) {
             const auto& g = board.surface[i];
             const ItemRef ref{ItemKind::Graphic, static_cast<int>(board.graphics.size() + i)};
@@ -7097,7 +7072,7 @@ struct Checker {
             BoardWorld& w;
             ~SilkAreaGuard() { w.set_silk_area({}); }
         } silk_area_guard{world};
-        std::unordered_map<std::uint64_t, bool> silk_area_cache;
+        std::map<std::tuple<int, int, int>, bool> silk_area_cache;
         auto layer_surf_bit = [&](int l) -> std::uint16_t {
             if (l < kTechLayer) return 0;
             const auto idx = static_cast<std::size_t>(l - kTechLayer);
@@ -7168,9 +7143,7 @@ struct Checker {
                 const int call = areas.call(fn, arg);
                 if (call < 0) return std::nullopt;
                 if (ri.id < 0) return false;
-                const std::uint64_t ckey = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ri.id)) << 24) |
-                                           (static_cast<std::uint64_t>(static_cast<std::uint16_t>(call)) << 8) |
-                                           static_cast<std::uint64_t>(static_cast<std::uint8_t>(layer + 1));
+                const auto ckey = std::tuple{ri.id, call, layer};
                 if (auto it = silk_area_cache.find(ckey); it != silk_area_cache.end()) return it->second;
 
                 static const std::vector<std::size_t> kEmptyParts;
@@ -10225,6 +10198,25 @@ bool same_result(const DrcResult& a, const DrcResult& b) {
 
 DrcResult check_board_with_order(const Board& input, const Rules& rules, const DrcOptions& opt,
                                  DrcCache* saved, Edits* edits) {
+    // Pads require a parent and a shape, even for mask-only checks. Validate
+    // edited boards before connectivity or a net-tie lookup follows an index.
+    for (const auto& fp : input.footprints) {
+        if (fp.first_pad < 0 || fp.pad_count < 0 || fp.pad_count > std::numeric_limits<int>::max() - fp.first_pad ||
+            static_cast<std::size_t>(fp.first_pad + fp.pad_count) > input.pads.size())
+            throw std::logic_error("footprint pad range outside the board");
+    }
+    for (std::size_t i = 0; i < input.pads.size(); ++i) {
+        const auto& p = input.pads[i];
+        const auto* fp = parent_footprint(input, p.footprint);
+        if (!fp || i < static_cast<std::size_t>(fp->first_pad) || i >= static_cast<std::size_t>(fp->first_pad + fp->pad_count))
+            throw std::logic_error("pad outside its footprint");
+        // A per-layer copper override need not be a pad-definition variant.
+        if (p.copper.empty() || p.geoms.empty() || p.checked_shapes.size() != p.checked_layers.size() ||
+            std::any_of(p.layer_shape.begin(), p.layer_shape.end(), [&](auto shape) { return shape >= p.copper.size(); }) ||
+            std::any_of(p.checked_shapes.begin(), p.checked_shapes.end(),
+                        [&](auto shape) { return shape >= p.copper.size() || shape >= p.geoms.size(); }))
+            throw std::logic_error("invalid padstack shape");
+    }
     TrackOrder order;
     auto result = check_order(input, rules, opt, order, saved, edits);
     if (order.too_many) {

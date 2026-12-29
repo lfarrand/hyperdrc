@@ -3,6 +3,7 @@
 // KiCad 10.0.9's board outline test, step for step: see outline.hpp. Names in comments are the
 // KiCad functions each part follows.
 #include "outline.hpp"
+#include "board_items.hpp"
 
 #include "hd/polyset.hpp"
 
@@ -783,7 +784,7 @@ private:
             while (end < shapes_.size() && shapes_[end].footprint == shapes_[i].footprint) own.push_back(static_cast<int>(end++));
             i = end;
             const int fp = shape(own.front()).footprint;
-            if (fp >= 0) {
+            if (parent_footprint(board_, fp)) {
                 const Built b = convert(own, false);
                 success = b.ok;
                 // A footprint's closed outline is a cutout, and no part of the board's, when a

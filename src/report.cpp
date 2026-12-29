@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/report.hpp"
+#include "board_items.hpp"
 
 #include "hd/dru.hpp"
 #include "hd/json.hpp"
@@ -150,8 +151,8 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
                 r.kind == ItemKind::Graphic ? b.graphic(static_cast<std::size_t>(r.index))
                                             : b.mask_graphics[static_cast<std::size_t>(r.index)];
             std::string label = "graphic";
-            if (g.footprint >= 0) {
-                const std::string& ref = b.footprints[static_cast<std::size_t>(g.footprint)].reference;
+            if (const auto* fp = parent_footprint(b, g.footprint)) {
+                const std::string& ref = fp->reference;
                 label = (ref.empty() ? std::string("?") : ref) + " graphic " + g.kind;
             }
             i = {"graphic", net(g.net), g.uuid, g.layer < 0 ? g.disabled_layer : layer_name(b, g.layer), g.line, label};

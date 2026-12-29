@@ -1448,6 +1448,13 @@
         "solder_mask_bridge/error": 1
       }
     },
+    "mask_user_lines": {
+      "why": "Only the second ungrouped line on User.1 has the placed start and stroke width that increase the mask search distance and expose a bridge.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "solder_mask_bridge/error": 1
+      }
+    },
     "mask_user_turn": {
       "why": "KiCad converts a footprint rectangle at 45 degrees to a polygon with zero Width. The rule on User.1 increases the mask search distance and exposes one bridge.",
       "kicad": {

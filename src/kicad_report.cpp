@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/kicad_report.hpp"
+#include "board_items.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -152,7 +153,7 @@ std::string limit_text(const std::string& source, const char* what, double requi
 
 template <class T>
 const T& at(const std::vector<T>& v, int i) {
-    return v[static_cast<std::size_t>(i)];
+    return v.at(static_cast<std::size_t>(i));
 }
 
 // Where a requirement comes from: its name in the finding's description, and the rule the text
@@ -182,13 +183,13 @@ public:
                                    : g.geom.shape == GraphicShape::Poly ? "Polygon" : "Curve";
                 std::string label = name;
                 if (g.layer < kTechLayer) label += " " + net_text(net);
-                if (g.footprint >= 0) label += " of " + at(b_.footprints, g.footprint).reference;
+                if (const auto* fp = parent_footprint(b_, g.footprint)) label += " of " + fp->reference;
                 return label + " on " + layer(g.layer);
             }
             case ItemKind::Text: {
                 const auto& t = at(b_.texts, r.index);
-                if (t.footprint >= 0 && t.kind == Text::Plain) {
-                    const auto& ref = at(b_.footprints, t.footprint).reference;
+                if (const auto* fp = parent_footprint(b_, t.footprint); fp && t.kind == Text::Plain) {
+                    const auto& ref = fp->reference;
                     if (t.field == "Reference") return "Reference field of " + ref;
                     return (t.field.empty() ? "Footprint text" : t.field + " field") + " of " + ref + " (" + t.value + ")";
                 }
@@ -205,8 +206,10 @@ public:
                 const std::string k = g.kind_name.size() > 3 ? g.kind_name.substr(3) : g.kind_name;
                 std::string s = k == "arc" ? "Arc" : k == "circle" ? "Circle" : k == "rect" ? "Rectangle" :
                                 k == "poly" ? "Polygon" : k == "curve" ? "Curve" : "Segment";
-                if (k == "rect" && g.footprint >= 0 && std::fmod(at(b_.footprints, g.footprint).angle, 90.0) != 0) s = "Polygon";
-                if (g.footprint >= 0) s += " of " + at(b_.footprints, g.footprint).reference;
+                if (const auto* fp = parent_footprint(b_, g.footprint)) {
+                    if (k == "rect" && std::fmod(fp->angle, 90.0) != 0) s = "Polygon";
+                    s += " of " + fp->reference;
+                }
                 return s + " on " + (b_.edge_user_name.empty() ? "Edge.Cuts" : b_.edge_user_name);
             }
             case ItemKind::EdgeText: {
@@ -451,7 +454,7 @@ private:
 
     std::string edge(const EdgeSeg& e) const {
         const std::string k = e.kind.size() > 3 ? e.kind.substr(3) : e.kind;  // after gr_ or fp_
-        const Footprint* f = e.footprint >= 0 ? &at(b_.footprints, e.footprint) : nullptr;
+        const Footprint* f = parent_footprint(b_, e.footprint);
         std::string s = k == "arc" && !e.straight_arc ? "Arc" : k == "circle" ? "Circle" : k == "rect" ? "Rectangle" : k == "poly" ? "Polygon"
                         : k == "curve" ? "Curve" : "Segment";
         if (k == "rect" && f && std::fmod(f->angle, 90.0) != 0) s = "Polygon";  // as EDA_SHAPE::rotate leaves it
@@ -471,10 +474,12 @@ private:
 
     std::string kicad_item_desc(const std::string& kind, const std::string& text, const std::string& field,
                                 int footprint, int net, const std::string& lay) const {
-        const std::string ref = footprint >= 0 ? at(b_.footprints, footprint).reference : std::string{};
+        const auto* fp = parent_footprint(b_, footprint);
+        const std::string ref = fp ? fp->reference : std::string{};
         if (kind == "target") return "Target";
         if (kind == "table") return (field.empty() ? std::string("0") : field) + " column table";
-        if (kind == "gr_text") return "PCB text '" + text + "' on " + lay;
+        if (kind == "gr_text" || (!fp && (kind == "property" || kind == "fp_text")))
+            return "PCB text '" + text + "' on " + lay;
         if (kind == "gr_text_box" || kind == "fp_text_box") return "PCB text box '" + text + "' on " + lay;
         if (kind == "dimension") return "Dimension '" + text + "' on " + lay;
         if (kind == "barcode") return "Barcode '" + text + "' on " + lay;
@@ -485,7 +490,7 @@ private:
             std::string s = k == "arc" ? "Arc" : k == "circle" ? "Circle" : k == "rect" ? "Rectangle" :
                             k == "poly" ? "Polygon" : k == "curve" ? "Curve" : "Segment";
             s += " " + net_text(net);
-            if (footprint >= 0) s += " of " + ref;
+            if (fp) s += " of " + ref;
             return s + " on " + lay;
         }
         return kind + " on " + lay;
@@ -826,7 +831,7 @@ KicadReport make_kicad_report(const Board& b, const Rules& rules, const DrcResul
         const Source detail = d.detail(v);
         f.description = type ? type->title : v.type;
         if (v.type == vt::kMaskBridge) {
-            const bool rear = v.layer >= kTechLayer ? b.tech_layers[static_cast<std::size_t>(v.layer - kTechLayer)].first == "B.Mask"
+            const bool rear = v.layer >= kTechLayer ? at(b.tech_layers, v.layer - kTechLayer).first == "B.Mask"
                                                     : v.layer > 0;
             f.description = std::string(rear ? "Rear" : "Front") + " solder mask aperture bridges items with different nets";
         }

@@ -27,6 +27,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "board_items.hpp"
 #include "board_number.hpp"
 #include "courtyard.hpp"
 #include "file_text.hpp"
@@ -49,6 +50,14 @@
 
 namespace hd {
 
+// Keep the input owned by the board, in bounded batches so even a footprint
+// with hundreds of thousands of lines needs only a small temporary parse tree.
+struct CopperGraphic::DeferredLines {
+    Vec at;
+    double angle;
+    std::vector<std::string> batches;
+};
+
 std::string_view Footprint::field(std::string_view name) const {
     for (const FootprintField& f : fields)
         if (f.name == name) return f.text;
@@ -62,8 +71,9 @@ const FootprintField* Footprint::find_field(std::string_view name) const {
 }
 
 double Pad::mask_expansion(int layer) const {
-    if (!layers) return 0;  // A mask-only pad already gives the size of the opening.
-    const Vec size = copper_on(layer).size;
+    if (!names_copper()) return 0;  // A mask-only pad already gives the size of the opening.
+    const auto i = static_cast<std::size_t>(layer);
+    const Vec size = copper.at(i < layer_shape.size() ? layer_shape[i] : 0).size;
     return std::max(effective_mask_margin, -half_of(std::min(size.x, size.y)));
 }
 
@@ -1002,6 +1012,10 @@ private:
         for (const char* mandatory : {"Edge.Cuts", "Margin", "F.CrtYd", "B.CrtYd"})
             b_.tech_index(mandatory);
         b_.enabled_other_layers = b_.tech_layers.size();
+        // Pads can name these silk targets and vias can open either mask
+        // even if the file omits their layer rows. Keep them disabled.
+        for (const char* name : {"F.Mask", "B.Mask", "F.Paste", "B.Paste", "F.Adhes", "B.Adhes", "F.Fab", "B.Fab"})
+            b_.tech_index(name);
         if (cu.empty()) {
             notes_.add("no copper layers declared; assuming F.Cu and B.Cu", root.line);
             cu = {{0, "F.Cu", ""}, {1 << 20, "B.Cu", ""}};
@@ -1971,27 +1985,43 @@ private:
         b_.other_graphics.push_back(std::move(g));
     }
 
-    void add_skipped_other_graphic(const SNode& c, int fp, bool fp_has_group, std::vector<int>& seen) {
+    using LineGroups = std::vector<std::pair<int, std::shared_ptr<CopperGraphic::DeferredLines>>>;
+
+    void add_skipped_other_graphic(const SNode& c, int fp, const Placement& place, bool grouped, LineGroups& groups) {
+        // Only fast_skip_fp_graphic skips User.N lines during a full graphics read.
+        if (!(b_.read & reads::kCopperGraphics) || c.head() != "fp_line") return;
         const std::string_view raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
-        const auto at = raw.find("(layer \"");
+        const auto at = raw.find("(layer \"User.");
         if (at == std::string_view::npos) return;
         const auto start = at + 8;
         const auto end = raw.find('"', start);
         if (end == std::string_view::npos) return;
-        const int layer = other_layer(raw.substr(start, end - start));
-        if (!fp_has_group) {
-            if (std::find(seen.begin(), seen.end(), layer) != seen.end()) return;
-            seen.push_back(layer);
+        if (grouped) {
+            // Individual UUIDs matter for group selection.
+            const auto n = parse_sexpr(raw);
+            add_other_graphic(n, graphic_layer(n), fp, place, {});
+            b_.other_graphics.back().line = c.line;
+            return;
         }
-        CopperGraphic g;
-        g.layer = layer;
-        g.footprint = fp;
-        g.line = c.line;
-        g.kind = c.head();
-        g.geom.shape = GraphicShape::Line;
-        // A grouped drawing can use an unquoted UUID or a legacy tstamp.
-        if (fp_has_group) g.uuid = uuid_of(parse_sexpr(raw));
-        b_.other_graphics.push_back(std::move(g));
+        const int layer = other_layer(raw.substr(start, end - start));
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& pair) { return pair.first == layer; });
+        if (it == groups.end()) {
+            auto lines = std::make_shared<CopperGraphic::DeferredLines>();
+            lines->at = place.at;
+            lines->angle = place.angle;
+            auto& g = b_.other_graphics.emplace_back();
+            g.layer = layer;
+            g.footprint = fp;
+            g.line = c.line;
+            g.kind = c.head();
+            g.geom.shape = GraphicShape::Line;
+            g.deferred_lines = lines;
+            groups.emplace_back(layer, std::move(lines));
+            it = std::prev(groups.end());
+        }
+        auto& batches = it->second->batches;
+        if (batches.empty() || batches.back().size() >= 65536) batches.emplace_back();
+        batches.back().append(raw);
     }
 
     // ---- what the outline check reads (outline.cpp), as KiCad holds it ----
@@ -2281,7 +2311,7 @@ private:
     }
 
     // Keep the original shape for rule properties, even when the edge check splits it.
-    GraphicGeom graphic_shape(const SNode& n, int footprint, const Placement& place, bool edge) {
+    static GraphicGeom graphic_shape(const SNode& n, int footprint, const Placement& place, bool edge) {
         GraphicGeom s;
         const std::string h = n.head().substr(3);
         if (h == "line") {
@@ -3548,6 +3578,8 @@ private:
                 pad.layer_flags = layer_flags(c);
                 pad.mask = mask_layers(&c);
                 pad.silk = sides(&c, ".SilkS");
+                if (pad.silk & 1) b_.tech_index("F.SilkS");
+                if (pad.silk & 2) b_.tech_index("B.SilkS");
                 pad.tech_layers = surface_layer_mask(&c) & surface_bit::kExtraTargets;
             } else if (h == "net") {
                 pad.net = net_of(n);
@@ -4548,7 +4580,7 @@ private:
             add_disabled(c, layer, at, uuid.empty() ? uuid_of(c) : std::move(uuid), std::move(label), index);
         };
         const bool fp_has_group = n.find("group") != nullptr;
-        std::vector<int> seen_skipped_layers;
+        LineGroups line_groups;
         for (const auto& c : n.items) {
             if (!c.is_list) continue;
             const std::string& h = c.head();
@@ -4559,7 +4591,7 @@ private:
             if (c.skipped) {
                 if (is_fp_shape(h)) {
                     b_.shape_mask_margin = std::max(b_.shape_mask_margin, b_.mask_margin);
-                    if (usable) add_skipped_other_graphic(c, index, fp_has_group, seen_skipped_layers);
+                    if (usable) add_skipped_other_graphic(c, index, place, fp_has_group, line_groups);
                 }
 
                 if (h == "property") {
@@ -4699,9 +4731,27 @@ private:
         if (copper_text) notes_.add("footprint text on copper layers not checked yet", n.line);
         b_.footprints.push_back(std::move(fp));
     }
+
+public:
+    static void visit_lines(const CopperGraphic& group, const std::function<void(const CopperGraphic&)>& visit) {
+        const auto& lines = *group.deferred_lines;
+        CopperGraphic line = group;
+        line.deferred_lines.reset();
+        for (const auto& batch : lines.batches) {
+            const auto list = parse_sexpr("(" + batch + ")");
+            for (const auto& node : list.items) {
+                line.geom = graphic_shape(node, group.footprint, {lines.at, lines.angle}, false);
+                visit(line);
+            }
+        }
+    }
 };
 
 }  // namespace
+
+void visit_deferred_lines(const CopperGraphic& group, const std::function<void(const CopperGraphic&)>& visit) {
+    Loader::visit_lines(group, visit);
+}
 
 namespace {
 // Top-level items the loader reads, each filtered by `what`. Unknown item kinds are skipped by
@@ -4796,11 +4846,8 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
             ++i;
         }
         if (!found_layer) return true;
-        // Large footprint drawings can have hundreds of thousands of User.N lines.
-        if (last_layer.starts_with("User.") && kw == "fp_line" && raw.find("solder_mask_margin") == std::string_view::npos) {
-            const auto rest = last_layer.substr(5);
-            if (!rest.empty() && rest.find_first_not_of("0123456789") == std::string_view::npos) return false;
-        }
+        // Noncanonical User.N lines must reach the full reader. Only the
+        // fast scanner guarantees a single, directly quoted layer field.
         if (what != reads::kAll) {
             auto ends = [&](std::string_view e) {
                 return last_layer.size() >= e.size() && last_layer.substr(last_layer.size() - e.size()) == e;
@@ -4976,7 +5023,7 @@ bool fast_skip_fp_graphic(std::string_view /*parent*/, std::string_view kw, std:
 #endif
             cur += 7;
             while (cur < end && kQuoted[static_cast<unsigned char>(*cur)] == 0) ++cur;
-            if (cur + 1 >= end || cur[0] != '"' || cur[1] != ')') return false;
+            if (end - cur < 2 || cur[0] != '"' || cur[1] != ')') return false;
             cur += 2;
         } else if (c1 == 'w' && rem >= 7 && cur[2] == 'i' && cur[3] == 'd' && cur[4] == 't' && cur[5] == 'h' &&
                    cur[6] == ' ') {

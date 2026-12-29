@@ -277,6 +277,8 @@ struct Pad {
     std::optional<double> mask_margin, paste_margin, paste_ratio, thermal_width, thermal_gap;
     double thermal_angle = 90, corner_ratio = 0.25;
 
+    // KiCad tests the full padstack layer set, even on a board with fewer layers.
+    bool names_copper() const { return layers || disabled || absent_inner; }
     double mask_expansion(int layer) const;
     bool has_hole() const { return drill.x > 0 && drill.y > 0; }
     bool on_layer(int layer) const { return layer >= 0 && layer < 64 && ((layers >> layer) & 1u); }
@@ -358,6 +360,9 @@ struct CopperGraphic {
     int group = -1;               // its own group (one inside the footprint for an fp_*), -1 = none
     std::string uuid;
     int line = 0;
+    // Ungrouped User.N lines share a rule item until a rule asks about individual strokes.
+    struct DeferredLines;
+    std::shared_ptr<const DeferredLines> deferred_lines;
 };
 
 // A text, field, text box, table, barcode or dimension on Edge.Cuts: never part of the board's
@@ -592,7 +597,7 @@ struct Board {
     std::vector<CopperGraphic> surface;    // silkscreen, Margin, Edge.Cuts and tech layers
     std::uint16_t unsupported_target_zones = 0;  // non-rule-area zones on extra silk targets
     const CopperGraphic& graphic(std::size_t i) const {
-        return i < graphics.size() ? graphics[i] : surface[i - graphics.size()];
+        return i < graphics.size() ? graphics[i] : surface.at(i - graphics.size());
     }
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // some geometry is not fully checked

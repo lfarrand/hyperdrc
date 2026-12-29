@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <tuple>
 
 #include "hd/board.hpp"
 #include "hd/polyset.hpp"
@@ -18,16 +19,16 @@ struct Neck {
 // The limit is the rule minimum less the allowance for both sides.
 std::vector<Neck> copper_necks(const polyset::Ring& ring, double limit);
 
-// Local to one connection width check. These polygons use the same error
-// and error side on every layer. Retain the unit-length oval templates and
-// via circles keyed by radius; any length >= 1 shifts right-cap points in x.
+// A length >= 1 shifts the unit oval's right cap in x. Only tracks
+// take caller-selected curve options. Via circles always use one setting.
 struct OutlineCache {
+    using TrackKey = std::tuple<int, int, polyset::ErrorSide>;  // radius, tolerance, error side
     struct TrackTemplate {
         std::vector<kicad_int::P> points;
         std::int64_t expanded = 0;
     };
-    std::map<std::int64_t, TrackTemplate> tracks;
-    std::map<std::int64_t, std::vector<kicad_int::P>> tracks_zero;
+    std::map<TrackKey, TrackTemplate> tracks;
+    std::map<TrackKey, std::vector<kicad_int::P>> tracks_zero;
     std::map<std::int64_t, std::vector<kicad_int::P>> vias;
 };
 

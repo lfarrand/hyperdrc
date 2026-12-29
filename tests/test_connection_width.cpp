@@ -616,3 +616,15 @@ TEST_CASE("connection_width graphic hit boundaries match KiCad 10.0.9 TestSegmen
         CHECK(necks(bmiss, widths(bmiss, 100000, rule_200)).empty());
     }
 }
+
+TEST_CASE("Cached track outlines distinguish tolerance and error side", "[connection_width][sliver]") {
+    OutlineCache cache;
+    Track t;
+    t.width = 1200000;
+    for (const Vec end : {Vec{1000000, 0}, Vec{0, 0}}) {
+        t.b = end;
+        for (auto options : {polyset::connection_width, polyset::copper_sliver,
+                             polyset::CurveOptions{5000, polyset::ErrorSide::Inside}, polyset::connection_width})
+            CHECK(track_outline(t, &cache, options) == track_outline(t, nullptr, options));
+    }
+}

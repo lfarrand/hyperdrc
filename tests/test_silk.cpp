@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "hd/dru.hpp"
+#include "hd/kicad_report.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
 #include "kicad_edge_order.hpp"
@@ -1131,4 +1132,117 @@ TEST_CASE("Custom mask arcs retain the warning for unresolved primitives and hol
     CHECK(closed->empty());
     CHECK_THROWS_AS(custom_mask_opening(pad, {}, 0, INT32_MAX, 5000), std::overflow_error);
     CHECK_THROWS_AS(custom_mask_opening(pad, {INT32_MAX, 0}, 0, 10000, 5000), std::overflow_error);
+}
+
+TEST_CASE("Text and drawings survive removal of their parent footprint", "[silk][text][mask]") {
+    auto b = silk_board(R"(
+        (net 1 A) (net 2 B)
+        (footprint X (layer F.Cu) (at 0 0)
+          (fp_text user "I" (at 0 0) (layer F.Cu) (effects (font (size 2 2) (thickness 0.2))))
+          (fp_text user "I" (at 0 0) (layer F.Mask) (effects (font (size 2 2) (thickness 0.2))))
+          (fp_line (start -1 0) (end 1 0) (layer F.SilkS) (width 0.1))
+          (fp_line (start -1 0) (end 1 0) (layer F.Mask) (width 0.1))
+          (fp_line (start -1 0) (end 1 0) (layer F.Cu) (width 0.1)))
+        (segment (start -2 -0.3) (end 2 -0.3) (width 0.2) (layer F.Cu) (net 1))
+        (segment (start -2 0.3) (end 2 0.3) (width 0.2) (layer F.Cu) (net 2)))");
+    REQUIRE(b.footprints.size() == 1);
+    REQUIRE(b.texts.size() == 2);
+    REQUIRE(b.texts[0].footprint == 0);
+    b.footprints.clear();
+    const auto r = silk_rules(R"(
+        (rule visible (layer F.Cu) (condition "A.Visible") (constraint disallow text))
+        (rule expand (condition "!A.Locked") (constraint solder_mask_expansion (opt 0mm))))");
+    const auto result = check_sample(b, r);
+    const auto counts = count_by_type(result);
+    CHECK(counts.at(vt::kNotAllowed) == 1);
+    CHECK(counts.at(vt::kMaskBridge) == 1);
+    CHECK(counts.at(vt::kSilkMask) == 1);
+    std::ostringstream json;
+    write_json(json, b, r, result, "edited");
+    CHECK(json.str().find("silk_over_copper") != std::string::npos);
+    const auto report = make_kicad_report(b, r, result, "edited");
+    CHECK(std::any_of(report.violations.begin(), report.violations.end(), [](const auto& v) {
+        return v.type == vt::kNotAllowed && !v.items.empty() && v.items.front().description == "PCB text 'I' on F.Cu";
+    }));
+}
+
+TEST_CASE("Checking an edited board rejects broken pad ownership and geometry", "[mask]") {
+    auto b = silk_board(R"(
+        (footprint X (layer F.Cu) (at 0 0)
+            (pad 1 smd rect (at 0 0) (size 1 1) (layers F.Cu F.Mask))))");
+    SECTION("removed parent") { b.footprints.clear(); }
+    SECTION("removed pad") { b.pads.clear(); }
+    SECTION("pad outside the parent's range") { b.footprints.front().pad_count = 0; }
+    SECTION("empty padstack") { b.pads.front().copper.clear(); }
+    SECTION("missing source shape") { b.pads.front().geoms.clear(); }
+    SECTION("stale padstack variant") { b.pads.front().layer_shape = {1}; }
+    SECTION("missing checked layer") { b.pads.front().checked_shapes = {0}; }
+    SECTION("stale checked variant") {
+        b.pads.front().checked_shapes = {1};
+        b.pads.front().checked_layers = {0};
+    }
+    CHECK_THROWS_AS(check_sample(b, Rules{}), std::logic_error);
+}
+
+TEST_CASE("Mask expansion sees copper on a disabled inner layer", "[mask]") {
+    auto b = silk_board(R"(
+        (setup (pad_to_mask_clearance 0.2))
+        (net 1 A) (net 2 B)
+        (footprint X (layer F.Cu) (at 0 0)
+            (pad 1 smd rect (at 0 0) (size 1 1) (layers In1.Cu F.Mask) (net 1))
+            (pad 2 smd rect (at 1.15 0) (size 1 1) (layers F.Cu F.Mask) (net 2) (solder_mask_margin 0))
+            (pad "" smd rect (at 10 0) (size 1 1) (layers F.Mask))))");
+    REQUIRE(b.pads.size() == 3);
+    CHECK(b.pads[0].layers == 0);
+    CHECK(b.pads[0].mask_expansion(0) == 200000);
+    CHECK(b.pads[2].mask_expansion(0) == 0);
+    CHECK(count_by_type(check_sample(b, Rules{})).at(vt::kMaskBridge) == 1);
+}
+
+TEST_CASE("Pads still select rear mask and silk when the layer rows are absent", "[mask][silk]") {
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal))
+        (net 1 A) (net 2 B)
+        (footprint X (layer B.Cu) (at 0 0)
+            (pad 1 smd rect (at 0 0) (size 1 1) (layers B.Cu B.Mask) (net 1))
+            (pad 2 smd rect (at 0.9 0) (size 1 1) (layers B.Cu B.Mask) (net 2))
+            (pad 3 smd rect (at 0 0) (size 0.2 0.2) (layers B.SilkS)))))");
+    CHECK(b.mask_layers == 0);
+    CHECK(b.enabled_other_layers == 4);
+    const auto result = check_sample(b, Rules{});
+    const auto counts = count_by_type(result);
+    CHECK(counts.at(vt::kSilkMask) == 1);
+    CHECK(counts.at(vt::kMaskBridge) == 1);
+    const auto report = make_kicad_report(b, Rules{}, result, "rear");
+    CHECK(std::any_of(report.violations.begin(), report.violations.end(), [](const auto& v) {
+        return v.type == vt::kMaskBridge && v.description.starts_with("Rear solder mask");
+    }));
+}
+
+TEST_CASE("Expansion rules see each placed User.N line after the input is gone", "[mask]") {
+    auto read = [](const std::string& layer) {
+        std::string input = fixture("mask_user_lines.kicad_pcb");
+        const auto pos = input.rfind("(layer \"User.1\")");
+        REQUIRE(pos != std::string::npos);
+        input.replace(pos, std::string_view("(layer \"User.1\")").size(), layer);
+        // Put the matching stroke in a later batch.
+        std::string extra;
+        while (extra.size() < 65536) extra += "(fp_line (start 0 0) (end 1 0) (layer \"User.1\"))\n";
+        input.insert(input.find("(fp_line"), extra);
+        return read_board(input);
+    };
+    for (const auto& layer : {"(layer \"User.1\")", "(layer User.1)", "(layer   \"User.1\")"}) {
+        const auto b = read(layer);
+        auto bridges = [&](const std::string& condition) {
+            Rules rules;
+            rules.custom = std::make_shared<RuleFile>(parse_board_rules(
+                "(version 1) (rule wide (layer \"User.1\") (condition \"" + condition +
+                "\") (constraint solder_mask_expansion (opt 1mm)))", b));
+            REQUIRE(custom_rules_complete(rules));
+            auto counts = count_by_type(check_sample(b, rules));
+            return counts[vt::kMaskBridge];
+        };
+        CHECK(bridges("A.Start_X > 21mm && A.Line_Width == 0.31mm && A.Line_Style == 'Dashed'") == 1);
+        CHECK(bridges("A.Start_X == 0mm") == 0);
+    }
 }

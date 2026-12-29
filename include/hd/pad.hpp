@@ -15,7 +15,6 @@
 // (5 µm by default) smaller than KiCad's on those corners.
 
 #include <cmath>
-#include <memory>
 #include <cstdint>
 #include <memory>
 #include <string>

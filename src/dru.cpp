@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/dru.hpp"
+#include "board_items.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -1452,10 +1453,13 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
     if (!it.board) return {};
     const Board& board = *it.board;
     const auto i = it.index;
-    const auto* fp = it.footprint < 0 ? nullptr : &board.footprints[static_cast<std::size_t>(it.footprint)];
+    const auto* fp = parent_footprint(board, it.footprint);
     auto locked = [&](bool own, int group) {
-        for (int g = group; g >= 0; g = board.groups[static_cast<std::size_t>(g)].parent)
-            if (board.groups[static_cast<std::size_t>(g)].locked) return number(1);
+        for (int g = group; g >= 0 && static_cast<std::size_t>(g) < board.groups.size();) {
+            const auto& entry = board.groups[static_cast<std::size_t>(g)];
+            if (entry.locked) return number(1);
+            g = entry.parent;
+        }
         return number(own);
     };
     auto position = [&](Vec at) { return number(p == Prop::PositionX ? at.x : at.y); };

@@ -536,6 +536,7 @@ polyset::Ring track_outline(const Track& t, OutlineCache* cache, polyset::CurveO
     if (t.arc) return stroke_ring(polyset::stroke_arc(point(t.a), point(t.mid), point(t.b), width, options));
     const int radius = width / 2;
     if (!cache || radius <= 0) return stroke_ring(polyset::oval(point(t.a), point(t.b), width, options));
+    const OutlineCache::TrackKey key{radius, options.max_error, options.side};
     const auto make = [&](int len) { return template_points(stroke_ring(polyset::oval({}, {len, 0}, width, options))); };
     P start = to_p(t.a), end = to_p(t.b);
     if (end.x < start.x) std::swap(start, end);
@@ -543,9 +544,9 @@ polyset::Ring track_outline(const Track& t, OutlineCache* cache, polyset::CurveO
     const Rotator rot(-kicad_angle_deg(along));
     const std::int64_t len = std::llround(kicad_norm(along));
     if (len == 0) {
-        auto it = cache->tracks_zero.find(radius);
+        auto it = cache->tracks_zero.find(key);
         if (it == cache->tracks_zero.end())
-            it = cache->tracks_zero.emplace(radius, make(0)).first;
+            it = cache->tracks_zero.emplace(key, make(0)).first;
         polyset::Ring ring;
         ring.reserve(it->second.size());
         for (P p : it->second) {
@@ -554,13 +555,13 @@ polyset::Ring track_outline(const Track& t, OutlineCache* cache, polyset::CurveO
         }
         return ring;
     }
-    auto it = cache->tracks.find(radius);
+    auto it = cache->tracks.find(key);
     if (it == cache->tracks.end()) {
         const int count = circle_segments(static_cast<double>(radius), options.max_error, 0);
         const std::int64_t expanded = radius + (options.side == polyset::ErrorSide::Outside ? std::int64_t{polyset::curve::correction(radius, count)} : 0);
         if (expanded > INT32_MAX - 2) throw std::overflow_error("oval too wide for KiCad");
         if (len + expanded + 2 > INT32_MAX) throw std::overflow_error("track too long for KiCad");
-        it = cache->tracks.emplace(radius, OutlineCache::TrackTemplate{make(1), expanded}).first;
+        it = cache->tracks.emplace(key, OutlineCache::TrackTemplate{make(1), expanded}).first;
     } else if (len + it->second.expanded + 2 > INT32_MAX) {
         throw std::overflow_error("track too long for KiCad");
     }

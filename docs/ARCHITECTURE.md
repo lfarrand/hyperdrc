@@ -103,6 +103,17 @@ the web width, joins the polygons and removes the same margin. A bridge can
 have three items. KiCad writes the opening and one witness in its JSON report.
 The comparison matches each witness to one bridge.
 
+KiCad uses every drawing's mask expansion to set the search distance for
+bridges. A footprint can contain hundreds of thousands of lines on a single
+`User.N` layer. The reader keeps those lines in batches and uses one rule
+item per footprint and layer. It reads each line's geometry if an expansion
+rule asks about source properties. Grouped lines keep their individual IDs.
+
+On an edited board, placed text and drawings keep their geometry if their
+parent footprint is gone. They inherit no group or rule properties from it.
+Pads require a parent and a valid padstack. The checker rejects an invalid
+pad index or shape before it builds connectivity.
+
 ### Curves for polygon sets
 
 The functions in `hd::polyset` return vertices in KiCad 10.0.9 order, in whole nm.
