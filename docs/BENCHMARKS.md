@@ -1711,9 +1711,15 @@ comparison of 222 more findings.
 ## Thread scaling on an 18-core Apple M5 Max (item 34)
 
 Item 34 of [PLAN.md](PLAN.md) adds `tools/thread_sweep.py`. It runs `hyperdrc --timing`
-across a list of thread counts, verifies byte-identical reports at every thread count,
-computes median time, speedup against one thread and stage share percentage, and flags
-stages that do not scale at 8 threads.
+across a list of thread counts and checks that reports agree after removing the run-specific
+fields. Reading and Checking sum the stage medians in each group. Checking includes
+`dangling` and `courtyards`. Formatting the report (`write`) counts toward the total only.
+The sweep stops if it encounters a timing stage it cannot classify.
+
+The tool lists every stage whose median exceeds 15% of the median total at eight threads,
+before rounding for display. This list is independent of the configurable scaling flags.
+In JSON, `over_15_pct_at_8_threads` is empty if no stage exceeds the limit and `null` if
+the sweep skipped eight threads or the median total was zero.
 
 Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple Clang 21, Release) at commit
 `6771b35` with `--threads 1,2,4,8,12,16,18 --repeats 3 --all-track-errors` on the KiCad
