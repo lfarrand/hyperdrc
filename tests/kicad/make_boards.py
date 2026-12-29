@@ -7000,6 +7000,77 @@ BOARDS += [length_terminals, legacy_net_ties, legacy_module, user_layer_zones]
 BOARDS += [legacy_nets, legacy_teardrop, copper_curves, rule_fields, rule_fields_old, component_classes, class_exclusions]
 
 
+def arc_chord_shorts():
+    """A short arc with an off-centre middle point is straight to KiCad's 1 nm tolerance."""
+    b = Board("arc_chord_shorts").outline(-2, -6, 15, 5)
+    # Anchor both nets with pads so propagation cannot change either net at a short.
+    for i, offset in enumerate((0, 0.075, 0.125)):
+        x = 5 * i
+        a, s = f"A{i}", f"S{i}"
+        b.arc((x, 0), (x + 0.003, 0.000001), (x + 0.5, 0), 0.1, "F.Cu", a)
+        smd_pad(b, f"P{i}", x, 0, 0.04, 0.04, a, shape="circle")
+        b.track(x + 0.4, -1, x + 0.4, -offset, 0.1, "F.Cu", s)
+        smd_pad(b, f"Q{i}", x + 0.4, -1, 0.1, 0.1, s, shape="circle")
+    return b
+
+
+def creep_round_board():
+    """The curve is written against the direction of travel round the cutout."""
+    b = creep_board("creep_round_board", HV_RULE, outline=None)
+    edge_circle(b, 10, 10, 9)
+    stroke = '(stroke (width 0.05) (type default)) (layer "Edge.Cuts")'
+    b.raw(f'\t(gr_line (start 10 9) (end 10 11) {stroke} (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_curve (pts (xy 10 9) (xy 11 9) (xy 11 11) (xy 10 11)) {stroke} (uuid "{b.uuid()}"))')
+    smd_pad(b, "P1", 8, 9, 1, 1, "HV", shape="circle")
+    smd_pad(b, "P2", 12, 9, 1, 1, "LV", shape="circle")
+    return b
+
+
+def creep_wall_paths():
+    """Two faces, a blocked route to the board edge and a rectangular pad crossing two rims."""
+    b = creep_board("creep_wall_paths", HV_RULE.replace("6mm", "7mm"), outline=(0, 0, 30, 20))
+    smd_pad(b, "P1", 6, 3, 1, 1, "HV1", shape="circle")
+    smd_pad(b, "P2", 6, 1, 1, 1, "LV1", layer="B")
+    smd_pad(b, "P3", 10, 3, 1, 1, "LV2")
+    edge_circle(b, 6, 1.5, 0.5)
+    edge_circle(b, 8, 3, 0.5)
+    smd_pad(b, "P4", 20, 0.5, 2, 2, "HV2")
+    smd_pad(b, "P5", 20, 1, 1, 1, "LV3", layer="B")
+    edge_circle(b, 21.1, 1.5, 0.6)
+    return b
+
+
+def glyph_triangle():
+    """A 1 nm inset makes the triangular hole touch all four sides of the outer square."""
+    b = Board("glyph_triangle",
+              dru='(version 1)\n(rule glyph (layer "F.Fab") (constraint text_thickness (min 0.000002mm)))\n')
+    b.outline(0, 0, 40, 20)
+    square = "(pts (xy 5 5) (xy 6 5) (xy 6 6) (xy 5 6))"
+    triangle = "(pts (xy 5.000002 5.999998) (xy 5.999998 5.28) (xy 5.77 5.000002))"
+    b.raw(f'\t(gr_text_box "O" (start 4 4) (end 10 10) (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
+          f'(render_cache "O" 0 (polygon {square} {triangle})))')
+    return b
+
+
+def netclass_braces():
+    """Distinguish a repeated literal brace from a possessive quantifier in a net class pattern."""
+    b = Board("netclass_braces", severities={"via_dangling": "ignore"},
+              classes=[{"name": "Strong", "priority": 1, "clearance": 0.39}])
+    # A leading character class keeps KiCad from parsing the braces as a bus group.
+    b.project_patterns = [{"netclass": "Strong", "pattern": p}
+                          for p in (r"[A]\{2,3}+", r"[B]\{4}+", r"[C]\{x}+",
+                                    r"(?:D)(?=P)P[[]1\]", r"(C)(L)(K)(_)(D)(I)(V)([0-9])\8")]
+    b.outline(-5, -5, 45, 10)
+    for i, name in enumerate(("A{2,3}", "A{2,3}}", "B{4}", "B{5}", "C{x}", "C{y}", "DP[1]", "CLK_DIV33", "CLK_DIV32")):
+        b.via(5 * i, 0, 0.6, 0.3, name)
+        b.via(5 * i + 0.91, 0, 0.6, 0.3, f"Z{i}")
+    return b
+
+
+BOARDS += [arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces]
+
+
 def main():
     for make in BOARDS:
         make().write()

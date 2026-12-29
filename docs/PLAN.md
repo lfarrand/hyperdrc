@@ -4314,6 +4314,17 @@ seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
 
 #### 113. Code that no compared board runs (in progress)
 
+**Local result on 2026-12-29.** On Ubuntu 26.04 x86-64 with GCC 13.4.0 and
+KiCad 10.0.9, the 235 boards on `e53e08c` left 2,165 of 21,273 lines unrun.
+The previous limit was 2,219. Five more boards bring the count and the limit
+to 1,830 (8.6%). `creep_wall_paths` and `creep_round_board` cover 178 more
+lines in the creepage engine and board reader. `glyph_triangle` covers 86 in
+polygon handling, `arc_chord_shorts` covers 42 in the shape tests and
+`netclass_braces` covers 29 in net class patterns. Of the 227 fixtures, 50
+also run in physical mode for coverage only. The comparison with KiCad keeps
+`--creepage-kicad`. Use `--jobs 4` to run four boards at once locally.
+The default remains two.
+
 **Result on 2026-12-27.** The [coverage job on main](https://github.com/lfarrand/hyperdrc/actions/runs/52145053580/job/161242618292)
 ran 196 boards. They did not execute 1,860 of 18,223 lines of `src` (10.2%).
 The limit in `tools/compared_coverage.json` was 1,930 lines. PR #57 included
