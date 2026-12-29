@@ -2419,9 +2419,14 @@ struct Checker {
                     if (c.dist == 0) {
                         pos_out = p_arc;
                     } else {
+                        // SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the segment interior
+                        // nearest the arc centre wins (shape_arc.cpp:620), shifting aPtA away from
+                        // the rect before Collide averages (aPtA + aPtB) / 2.
+                        const BBox& bx = other.poly->box();
+                        const bool edge_int = (p_oth.x > bx.minx && p_oth.x < bx.maxx) || (p_oth.y > bx.miny && p_oth.y < bx.maxy);
+                        const bool arc_int = length(p_arc - arc.arc.s) > 1 && length(p_arc - arc.arc.e) > 1;
                         const Vec u = (p_oth - p_arc) * (1.0 / c.dist);
-                        const Vec pt_a = p_arc + u * std::min(arc.r, c.dist);
-                        pos_out = (pt_a + p_oth) * 0.5;
+                        pos_out = edge_int && arc_int ? ((p_oth - u * arc.r) + p_arc) * 0.5 : ((p_arc + u * arc.r) + p_oth) * 0.5;
                     }
                 } else if (!other.curved) {
                     const bool ring_mode =

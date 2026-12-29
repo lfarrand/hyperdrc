@@ -683,5 +683,10 @@
     "seed": 104084320,
     "date": "2026-12-29",
     "cause": "Partial arc track near a round cutout produces no KiCad BE_SHAPE_CIRCLE creepage path when outer circle and end caps yield none. See creep_kicad_arcs."
+  },
+  {
+    "seed": 104083274,
+    "date": "2026-12-29",
+    "cause": "SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins, shifting the net-tie test point outside the pad. See graphic_tie_positions."
   }
 ]

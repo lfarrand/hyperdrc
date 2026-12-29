@@ -2180,9 +2180,9 @@
       }
     },
     "graphic_tie_positions": {
-      "why": "Seeds 103913726, 104060704, 104062984, 104063258 and 104080082..104084465. KiCad chooses the arc sweep from its calculated midpoint. Compound round-rect pads and filled-stroked graphics resolve their collision position in KiCad's subshape order, stopping at actual zero before IsNetTieExclusion. A ring projects its centre onto the pad even on net zero. Includes a rotated zero-height stroked fp_rect (104084135).",
+      "why": "Seeds 103913726, 104060704, 104062984, 104063258 and 104080082..104084465 (including 104083274). KiCad chooses the arc sweep from its calculated midpoint. Compound round-rect pads and filled-stroked graphics resolve their collision position in KiCad's subshape order, stopping at actual zero before IsNetTieExclusion. SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins. A ring projects its centre onto the pad even on net zero. Includes a rotated zero-height stroked fp_rect (104084135).",
       "kicad": {
-        "clearance/error": 9,
+        "clearance/error": 10,
         "shorting_items/error": 2
       }
     }

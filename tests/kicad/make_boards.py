@@ -2446,6 +2446,9 @@ def graphic_tie_positions():
          "arc (start -0.2 -0.1) (mid 0 0.1) (end 0.2 -0.1) (stroke (width 0.1) (type solid))", y=40, first=False)
     pair("N14", 50, 30, "rect", (0, 0), "(size 1.6 1.6)",
          "poly (pts (xy -0.2 -0.2) (xy 0.2 -0.2) (xy 0 0.2)) (stroke (width 0) (type solid)) (fill yes)", y=40, first=False)
+    # 104083274: SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior wins.
+    pair("N15", 70, 90, "rect", (-1.540861, -0.012529), "(size 1.064228 0.914798)",
+         "arc (start 1.8 -0.85) (mid -0.7 -1.05) (end -0.5 0.7) (stroke (width 0.2) (type solid))", y=40, first=True)
     return b
 def fill_points():
     """The track is near only the lower right corner. Missing that vertex loses the clearance."""
