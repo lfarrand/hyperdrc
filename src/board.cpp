@@ -3479,27 +3479,28 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
         std::string_view last_layer;
         bool found_layer = false;
         int depth = 0;
+        std::size_t string_end = 0;
         for (std::size_t i = 0; i < raw.size();) {
             const char ch = raw[i];
-            if (ch == '"') {
+            if (ch == '"' && scan::starts_string(raw.data(), i, string_end)) {
                 for (++i; i < raw.size() && raw[i] != '"'; ++i)
                     if (raw[i] == '\\' && i + 1 < raw.size()) ++i;
                 if (i < raw.size()) ++i;
+                string_end = i;
                 continue;
             }
             if (ch == '(') {
                 ++depth;
                 ++i;
                 if (depth == 2) {
-                    while (i < raw.size() && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+                    while (i < raw.size() && scan::is_space(raw[i])) ++i;
+                    if (i < raw.size() && raw[i] == '"') return true;
                     const std::size_t kw0 = i;
-                    while (i < raw.size() && !std::isspace(static_cast<unsigned char>(raw[i])) &&
-                           raw[i] != '(' && raw[i] != ')' && raw[i] != '"')
-                        ++i;
+                    while (i < raw.size() && !scan::is_space(raw[i]) && raw[i] != '(' && raw[i] != ')') ++i;
                     const std::string_view child_kw = raw.substr(kw0, i - kw0);
                     if (child_kw == "layers") return true;
                     if (child_kw == "layer") {
-                        while (i < raw.size() && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+                        while (i < raw.size() && scan::is_space(raw[i])) ++i;
                         if (i < raw.size() && raw[i] == '"') {
                             const std::size_t s0 = ++i;
                             bool esc = false;
@@ -3514,11 +3515,10 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
                             last_layer = raw.substr(s0, i - s0);
                             found_layer = true;
                             if (i < raw.size()) ++i;
+                            string_end = i;
                         } else if (i < raw.size() && raw[i] != '(' && raw[i] != ')') {
                             const std::size_t s0 = i;
-                            while (i < raw.size() && !std::isspace(static_cast<unsigned char>(raw[i])) &&
-                                   raw[i] != '(' && raw[i] != ')' && raw[i] != '"')
-                                ++i;
+                            while (i < raw.size() && !scan::is_space(raw[i]) && raw[i] != '(' && raw[i] != ')') ++i;
                             if (raw.substr(s0, i - s0).find('\\') != std::string_view::npos) return true;
                             last_layer = raw.substr(s0, i - s0);
                             found_layer = true;
