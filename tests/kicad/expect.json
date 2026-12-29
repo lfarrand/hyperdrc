@@ -1908,13 +1908,12 @@
       }
     },
     "padstacks": {
-      "why": "one pad for each message of KiCad's pad checks that a file can give (padstack, padstack_invalid, through_hole_pad_without_hole), a sound pad of each kind beside them, and eight net ties: a plated pad without a hole size has a 1 nm hole, a padstack's layers are checked one by one (front, inner and back always as three), a plated pad is on every copper layer unless its footprint has its own layers, parts of a custom pad that touch only at a corner are not one polygon; a net tie's copper is checked on F.Cu, In1.Cu and B.Cu against every pad, whatever the pad's own layers, an unplated pad with no copper on the layer counts with its shape there, and a pad in no group is reported. Two groups refer to pad 2. The footprint tienogroup has no pad 2. The unplated hole in tieunplated has no number.",
+      "why": "one pad for each message of KiCad's pad checks that a file can give (padstack, padstack_invalid, through_hole_pad_without_hole), a sound pad of each kind beside them, swapped-arc, circle and polygon negative solder mask bounds and a rotated chamfered round-rect hole boundary checked with Clipper2 (104080182, 104080755, 104082474), and eight net ties: a plated pad without a hole size has a 1 nm hole, a padstack's layers are checked one by one (front, inner and back always as three), a plated pad is on every copper layer unless its footprint has its own layers, parts of a custom pad that touch only at a corner are not one polygon; a net tie's copper is checked on F.Cu, In1.Cu and B.Cu against every pad, whatever the pad's own layers, an unplated pad with no copper on the layer counts with its shape there, and a pad in no group is reported. Two groups refer to pad 2. The footprint tienogroup has no pad 2. The unplated hole in tieunplated has no number.",
       "kicad": {
-        "clearance/error": 1,
         "footprint/error": 2,
-        "padstack/warning": 28,
-        "padstack_invalid/error": 11,
-        "shorting_items/error": 7,
+        "padstack/warning": 33,
+        "padstack_invalid/error": 13,
+        "shorting_items/error": 8,
         "through_hole_pad_without_hole/error": 3
       }
     },
@@ -2067,7 +2066,7 @@
       }
     },
     "outline_extents": {
-      "why": "A copper rectangle and a footprint circle on F.Fab set the horizontal bounds. A routed arc and a rule area set the vertical bounds. With no Edge.Cuts the marker is at (30, 29.899999) mm.",
+      "why": "A copper rectangle and a footprint circle on F.Fab set the horizontal bounds. A routed arc and a rule area set the vertical bounds. An interior text box, table and dimension stay inside those bounds (104080850..104084827). With no Edge.Cuts the marker is at (30, 29.899999) mm.",
       "kicad": {
         "invalid_outline/error": 1,
         "track_dangling/warning": 1,
@@ -2096,9 +2095,9 @@
       }
     },
     "graphic_tie_positions": {
-      "why": "Seeds 103913726, 104060704, 104062984 and 104063258. KiCad chooses the arc sweep from its calculated midpoint. The lower UUID decides whether the contact lies on the oval or on a rounded rectangle stroke. A ring projects its centre onto the pad even on net zero. For the two arcs against a turned rectangle and an oval, KiCad tests the point on the arc for the exemption (seeds 129 and 138).",
+      "why": "Seeds 103913726, 104060704, 104062984, 104063258 and 104080082..104084465. KiCad chooses the arc sweep from its calculated midpoint. Compound round-rect pads and filled-stroked graphics resolve their collision position in KiCad's subshape order, stopping at actual zero before IsNetTieExclusion. A ring projects its centre onto the pad even on net zero. Includes a rotated zero-height stroked fp_rect (104084135).",
       "kicad": {
-        "clearance/error": 5,
+        "clearance/error": 9,
         "shorting_items/error": 2
       }
     }

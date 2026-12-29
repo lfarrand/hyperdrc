@@ -13,6 +13,8 @@
 #include <cmath>
 
 #include "core_shape.hpp"
+#include "hd/polyset.hpp"
+#include "kicad_arc.hpp"
 #include "kicad_int.hpp"
 #include "kicad_poly.hpp"
 
@@ -38,7 +40,24 @@ Vec box_size(const PadPrimitive& p) {
     switch (p.kind) {
         case PadPrimitive::Kind::Line:
         case PadPrimitive::Kind::Rect: break;
-        case PadPrimitive::Kind::Arc: b = arc_box(kicad_poly::ends_arc(p.a, p.mid, p.b), 0); break;
+        case PadPrimitive::Kind::Arc: {
+            // EDA_SHAPE::computeArcBBox: start, end, and crossed cardinal points of drawn_arc.
+            const Arc a = kicad_poly::ends_arc(p.a, p.mid, p.b);
+            b = segment_box(a.s, a.e, 0);
+            const double r = a.r;
+            auto norm360 = [](double deg) { return deg < 0 ? deg + 360 : deg; };
+            const double t1 = norm360(kicad_angle_deg(a.s - a.c));
+            const double t2 = norm360(kicad_angle_deg(a.e - a.c));
+            auto merge = [&](Vec q) {
+                b = {std::min(b.minx, q.x), std::min(b.miny, q.y), std::max(b.maxx, q.x), std::max(b.maxy, q.y)};
+            };
+            auto crosses = [&](double deg) { return t2 > t1 ? (t1 < deg && t2 > deg) : (t1 < deg || t2 > deg); };
+            if (crosses(0)) merge({a.c.x + r, a.c.y});
+            if (crosses(90)) merge({a.c.x, a.c.y + r});
+            if (crosses(180)) merge({a.c.x - r, a.c.y});
+            if (crosses(270)) merge({a.c.x, a.c.y - r});
+            break;
+        }
         case PadPrimitive::Kind::Circle: b = segment_box(p.a, p.a, std::max(1.0, std::round(length(p.b - p.a)))); break;
         case PadPrimitive::Kind::Poly:
             if (p.corners().empty()) return {};
@@ -125,11 +144,19 @@ private:
         const double longest = g.shape == PadShapeKind::Circle ? g.size.x : std::max(g.size.x, g.size.y);
         if (simple(g) && longest > hole) return Rest::Some;
         const std::vector<Vec> hull = kicad_poly::oval(h.a, h.b, h.radius * 2, max_error_, kicad_poly::Error::Outside);
+        auto to_polyset = [](const std::vector<Vec>& pts) {
+            polyset::Ring out;
+            out.reserve(pts.size());
+            for (Vec p : pts) out.push_back({static_cast<std::int32_t>(std::llround(p.x)), static_cast<std::int32_t>(std::llround(p.y))});
+            return polyset::PolySet{{std::move(out), {}}};
+        };
         Rest rest = Rest::Nothing;
         for (const auto& r : kicad_poly::pad(g, p_.at, p_.angle, max_error_)) {
-            const Rest one = r.hole ? Rest::Nothing : kicad_poly::rest_outside(r.pts, hull);
+            Rest one = r.hole ? Rest::Nothing : kicad_poly::rest_outside(r.pts, hull);
+            if (one == Rest::Unsure)
+                one = polyset::combine(polyset::Op::Difference, to_polyset(r.pts), to_polyset(hull)).empty() ? Rest::Nothing
+                                                                                                             : Rest::Some;
             if (one == Rest::Some) return one;
-            if (one == Rest::Unsure) rest = one;
         }
         return rest;
     }
@@ -146,9 +173,7 @@ private:
             if (!drawn) {
                 out_.complete = false;
             } else if (p_.attr == PadAttr::PTH) {
-                const kicad_poly::Rest rest = copper_left(g);
-                if (rest == kicad_poly::Rest::Nothing) padstack("(PTH pad hole leaves no copper)");
-                if (rest == kicad_poly::Rest::Unsure) out_.complete = false;
+                if (copper_left(g) == kicad_poly::Rest::Nothing) padstack("(PTH pad hole leaves no copper)");
             } else if (!(simple(g) && g.offset.x == 0 && g.offset.y == 0)) {
                 if (!kicad_poly::contains(kicad_poly::pad(g, p_.at, p_.angle, max_error_), p_.at)) padstack("(pad hole not inside pad shape)");
             }

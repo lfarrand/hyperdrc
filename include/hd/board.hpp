@@ -453,6 +453,8 @@ struct Text {
     // parseRenderCache makes a separate outline glyph from each polygon.
     // Empty if KiCad would render the text again or the cache cannot be verified.
     PolySet glyphs;
+    // Exact bounding box for Box/Cell; conservative upper bound for Dimension.
+    std::optional<BBox> box;
 };
 
 struct Board {

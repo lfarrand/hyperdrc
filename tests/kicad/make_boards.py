@@ -1194,6 +1194,15 @@ def padstacks():
                         size="0.4 0.4")),
         ("maskparts", smd("custom", (custom % "(gr_line (start 0 0) (end 1 0) (width 0.2))") + " (solder_mask_margin -0.3)",
                           size="0.4 0.4")),
+        # 104080182 / 104082474: KiCad swaps the arc ends before computing its bbox for negative mask margin.
+        ("maskarc1", smd("custom", (custom % "(gr_arc (start 1.3 0.661799) (mid 0.59 1.15) (end 0.92 -0.66) (width 0.05))")
+                         + " (solder_mask_margin -1.1)", size="0.828717 1.057743")),
+        ("maskarc2", smd("custom", (custom % "(gr_arc (start -0.4 -1.1) (mid 0.559948 1.4) (end -1.05 -1.3) (width 0.2))")
+                         + " (solder_mask_margin -0.58)", size="0.710231 0.49")),
+        ("maskcircle", smd("custom", (custom % "(gr_circle (center 0 0) (end 0.2 0) (width 0.1) (fill yes))")
+                           + " (solder_mask_margin -0.3)", size="0.4 0.4")),
+        ("maskpoly", smd("custom", (custom % "(gr_poly (pts (xy 0 0) (xy 0.3 0) (xy 0.15 0.3)) (width 0.1) (fill yes))")
+                         + " (solder_mask_margin -0.3)", size="0.4 0.4")),
         ("fiducial", npth("rect", "(drill 0.5)", prop % "fiducial_glob")), ("local", npth("rect", "(drill 0.5)", prop % "fiducial_loc")),
         ("testpoint", npth("rect", "(drill 0.5)", prop % "testpoint")), ("heatsink", npth("rect", "(drill 0.5)", prop % "heatsink")),
         ("castellated", smd(body=prop % "castellated")), ("mechanical", smd(body=prop % "mechanical")),
@@ -1210,6 +1219,14 @@ def padstacks():
     for ref, (number, kind, shape, body), *extra in cases:
         x, y = next(place)
         b.footprint(ref, x, y, 0, [(number, kind, shape, (0, 0), 0, body)], extra=extra[0] if extra else "")
+    # 104080755: rotated chamfered round-rect copper within 1 nm of an oval hole boundary (Clipper2 fallback).
+    x, y = next(place)
+    b.footprint("holeedge", x, y, 45, [("1", "thru_hole", "rect", (0, 0), 0,
+                                        '(size 0.75 0.7) (drill oval 0.89 0.8 (offset 0.22 -0.383853))'
+                                        ' (layers "*In.Cu") (padstack (mode front_inner_back)'
+                                        ' (layer "F.Cu" (shape roundrect) (size 0.18 0.8)'
+                                        ' (roundrect_rratio 0.3698) (chamfer_ratio 0.2989)'
+                                        ' (chamfer top_right top_left bottom_left bottom_right)))')])
 
     def line(layer="F.Cu", x0=0, x1=2, w=0.2):
         return ('(fp_line (start %g 0.05) (end %g 0) (stroke (width %g) (type solid)) (layer "%s") (uuid "%s"))'
@@ -2357,9 +2374,9 @@ def drawn_net_ties():
 
 def graphic_tie_positions():
     """Net-tie clearance exemptions at KiCad's collision point (Group L nightly boards)."""
-    b = Board("graphic_tie_positions").outline(0, 0, 180, 25)
+    b = Board("graphic_tie_positions").outline(0, 0, 180, 50)
 
-    def pair(ref, x, angle, shape, at, size, drawing, *, tied=True, first=True, no_net=False):
+    def pair(ref, x, angle, shape, at, size, drawing, *, y=10, tied=True, first=True, no_net=False):
         # The lower UUID is the first operand. Make the order explicit for the
         # two segments, including the segment that represents an oval pad.
         uid = ("00000000" if first else "ffffffff") + b.uuid()[8:]
@@ -2368,7 +2385,7 @@ def graphic_tie_positions():
         body = size + ' (layers "F.Cu" "F.Mask")'
         if not no_net:
             body += ' (net %d "%s")' % (b.net(ref), ref)
-        b.footprint(ref, x, 10, angle, [("1", "smd", shape, at, 0, body)], extra=extra)
+        b.footprint(ref, x, y, angle, [("1", "smd", shape, at, 0, body)], extra=extra)
 
     for i in range(2):
         # 104060704. KiCad exchanges the arc ends. The stroke crosses the pad.
@@ -2394,6 +2411,41 @@ def graphic_tie_positions():
         pair("O%d" % i, 155 + 10*i, 90, "oval", (-1.546429, -0.108871), "(size 0.822478 0.559355)",
              f"arc (start 1.8 1.14) (mid -0.4 -1.48) (end 1.85 -1.502864) (stroke (width {width}) (type solid))",
              first=False, no_net=True)
+    # 104080082..104084465: compound round-rect / filled-stroked graphic collision positions.
+    pair("N1", 10, 30, "roundrect", (0.197088, -0.056624), "(size 0.584917 0.656731) (roundrect_rratio 0.5)",
+         "poly (pts (xy -0.65 -0.7) (xy -0.285105 1.18) (xy 0.5 1.2)) (stroke (width 0) (type solid)) (fill yes)",
+         y=25, first=False)
+    pair("N2", 25, 207.8, "rect", (0.070366, -0.140863), "(size 0.500575 0.85921)",
+         "poly (pts (xy 1.3 -1.83) (xy 0.366896 1.4) (xy 0.7 -1.5)) (stroke (width 0.2) (type solid)) (fill yes)",
+         y=25, first=False, no_net=True)
+    pair("N3", 40, 30, "rect", (0.146943, -0.310969), "(size 1.076818 0.639961)",
+         "line (start -1.79 -1.2) (end -0.5 -0.36) (stroke (width 0) (type solid))", y=25, first=False)
+    pair("N4", 55, 88.3, "circle", (0.146921, 0.261367), "(size 1.077578 0.911773)",
+         "poly (pts (xy -0.79 -0.454804) (xy 0.206986 -0.95) (xy 1.14 -1.56) (xy 0.1 1.5)) (stroke (width 0.1) (type solid)) (fill yes)",
+         y=25, first=False)
+    pair("N5", 70, 90, "roundrect", (-1.514694, -0.153331), "(size 0.604347 1.092513) (roundrect_rratio 0.5)",
+         "arc (start -1.447477 -1.7) (mid -1.670632 0.6) (end 1.096395 -0.2) (stroke (width 0.1) (type solid))",
+         y=25, first=False)
+    pair("N6", 85, 0, "roundrect", (0.184301, -0.04945), "(size 0.766723 0.812648) (roundrect_rratio 0.5)",
+         "rect (start 0.6 0.2) (end 1.1 0.6) (stroke (width 0) (type solid)) (fill yes)", y=25, first=False)
+    pair("N7", 100, 90, "rect", (-1.526636, -0.059893), "(size 0.96476 0.78593)",
+         "arc (start -0.1 1.6) (mid -0.76774 1.75) (end -1.73 -0.8) (stroke (width 0) (type solid))", y=25, first=False)
+    pair("N8", 115, 90, "roundrect", (0.05511, -0.058016), "(size 0.592673 0.91602) (roundrect_rratio 0.1)",
+         "circle (center 1.1 0.4) (end 1.49 0.4) (stroke (width 0.1) (type solid)) (fill no)", y=25, first=False, no_net=True)
+    pair("N9", 130, 0, "circle", (0, 0), "(size 0.8 0.8)",
+         "arc (start 0.5 -0.3) (mid 0.6 0) (end 0.5 0.3) (stroke (width 0.1) (type solid))", y=25, first=False)
+    pair("N10", 145, 0, "circle", (0, 0), "(size 0.8 0.8)",
+         "circle (center 0.7 0) (end 0.95 0) (stroke (width 0) (type solid)) (fill yes)", y=25, first=False)
+    pair("N11", 160, 0, "rect", (0, 0), "(size 0.8 0.8)",
+         "poly (pts (xy -0.2 -0.2) (xy 0.2 -0.2) (xy 0.2 0.2) (xy -0.2 0.2)) (stroke (width 0) (type solid)) (fill yes)",
+         y=25, first=True)
+    # 104084135: rotated zero-height stroked fp_rect still produces copper geometry.
+    pair("N12", 10, 30, "circle", (0, 0), "(size 0.5 0.5)",
+         "rect (start 1.15 -1.2) (end -1.8 -1.2) (stroke (width 0.1) (type solid)) (fill no)", y=40, first=False)
+    pair("N13", 30, 0, "circle", (0, 0), "(size 1.6 1.6)",
+         "arc (start -0.2 -0.1) (mid 0 0.1) (end 0.2 -0.1) (stroke (width 0.1) (type solid))", y=40, first=False)
+    pair("N14", 50, 30, "rect", (0, 0), "(size 1.6 1.6)",
+         "poly (pts (xy -0.2 -0.2) (xy 0.2 -0.2) (xy 0 0.2)) (stroke (width 0) (type solid)) (fill yes)", y=40, first=False)
     return b
 def fill_points():
     """The track is near only the lower right corner. Missing that vertex loses the clearance."""
@@ -3519,6 +3571,9 @@ def creep_kicad_arcs():
     # 103964370. The full ring is within reach of a round cutout.
     # KiCad finds no connection from the ring to this wall.
     b.raw('\t(gr_circle (center 52.6 30) (end 52.75 30) (stroke (width 0.05) (type default)) (fill no)'
+          ' (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    # 104084320. A partial arc whose full circle reaches a round cutout (BE_SHAPE_CIRCLE).
+    b.raw('\t(gr_circle (center 44.0 10) (end 44.2 10) (stroke (width 0.05) (type default)) (fill no)'
           ' (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
     # A round pad overlapping a turned round-rect pad of another net (parity_fuzz seed
     # 103888923). A 1 x 0.5 mm round rect of ratio 0.5 has an inner rectangle of no height, and
@@ -7292,6 +7347,21 @@ def outline_extents():
                       '(fill no) (layer "F.Fab") (uuid "%s"))' % b.uuid())
     b.arc((23, 15), (28, 10), (33, 15), 0.2, "F.Cu", "A").via(23, 15, 0.6, 0.3, "A")
     rule_area(b, "lower", ["B.Cu"], box(25, 45, 35, 50))
+    # Interior text box, table, and dimension (104080850..104084827) stay inside the outer bounds.
+    b.raw('\t(gr_text_box "b" (pts (xy 22 25) (xy 25 25) (xy 25 28) (xy 22 28)) (margins 0.1 0.1 0.1 0.1)'
+          ' (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1) (thickness 0.15)))'
+          ' (border yes) (stroke (width 0.1) (type solid)))' % b.uuid())
+    b.raw('\t(table (column_count 1) (layer "F.SilkS") (uuid "%s")'
+          ' (border (external yes) (header no) (stroke (width 0.1) (type solid)))'
+          ' (separators (rows no) (cols no) (stroke (width 0.1) (type solid)))'
+          ' (column_widths 2) (row_heights 1)'
+          ' (cells (table_cell "c" (start 26 25) (end 28 26) (margins 0.1 0.1 0.1 0.1) (span 1 1)'
+          ' (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))))' % (b.uuid(), b.uuid()))
+    b.raw('\t(dimension (type aligned) (layer "F.SilkS") (uuid "%s") (pts (xy 25 32) (xy 28 32)) (height 1)'
+          ' (format (prefix "") (suffix "") (units 2) (units_format 1) (precision 4))'
+          ' (style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5) (extension_offset 0.5))'
+          ' (gr_text "3" (at 26 31 0) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1) (thickness 0.15)))))'
+          % (b.uuid(), b.uuid()))
     return b
 
 

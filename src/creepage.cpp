@@ -1116,13 +1116,15 @@ private:
                 for (const Circle& w : circles_)
                     if (w.face == f && near_enough(A.c, A.r + A.width / 2, w.c, w.r)) {
                         // CU_SHAPE_ARC::Paths(BE_SHAPE_CIRCLE) tests the arc
-                        // against its own outer circle and end caps. A full
-                        // ring has just one cap position. If neither test
-                        // gives a path, there is no connection left to check.
-                        // A slot end also tests its two endpoints.
-                        if (w.side.x == 0 && w.side.y == 0 && A.p0.x == A.p1.x && A.p0.y == A.p1.y &&
+                        // against its own outer circle and end caps. If none of
+                        // those gives a path, there is no connection left to
+                        // check. A slot end also tests its two endpoints.
+                        if (w.side.x == 0 && w.side.y == 0 &&
                             kicad::arc_circle(A, {A.c, A.r + A.width / 2}, limit_).empty() &&
-                            kicad::arc_circle(A, {A.p0, A.width / 2}, limit_).empty()) continue;
+                            kicad::arc_circle(A, {A.p0, A.width / 2}, limit_).empty() &&
+                            ((A.p0.x == A.p1.x && A.p0.y == A.p1.y) ||
+                             kicad::arc_circle(A, {A.p1, A.width / 2}, limit_).empty()))
+                            continue;
                         ++unreached_;
                         break;
                     }

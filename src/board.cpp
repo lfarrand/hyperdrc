@@ -1955,6 +1955,44 @@ private:
         if (t.thickness <= 1) t.thickness = std::round(width / (t.bold ? 5 : 8));
         t.thickness = std::min(t.thickness, std::round(std::min(t.height, width) / 4));
         if (t.outline && fp < 0 && n.head() == "gr_text_box") t.glyphs = box_glyphs(n, t);
+        if (t.kind == Text::Box || t.kind == Text::Cell) {
+            constexpr double kFar = std::numeric_limits<double>::infinity();
+            BBox bx{kFar, kFar, -kFar, -kFar};
+            auto merge = [&](Vec p) {
+                bx = {std::min(bx.minx, p.x), std::min(bx.miny, p.y), std::max(bx.maxx, p.x), std::max(bx.maxy, p.y)};
+            };
+            if (const auto* pts = n.find("pts")) {
+                for (const auto* xy : pts->find_all("xy")) merge(place(point(*xy)));
+            } else if (const auto* s = n.find("start"); s) {
+                if (const auto* e = n.find("end"); e) {
+                    const Vec p0 = point(*s), p1 = point(*e);
+                    for (Vec c : {p0, Vec{p1.x, p0.y}, p1, Vec{p0.x, p1.y}}) merge(place(c));
+                }
+            }
+            if (bx.minx <= bx.maxx) {
+                const SNode* stroke = n.find("stroke");
+                if (!stroke && parent)
+                    if (const auto* border = parent->find("border")) stroke = border->find("stroke");
+                const double half = stroke && stroke->find("width") ? std::trunc(std::max(0.0, coord(*stroke->find("width"), 1)) / 2) : 0;
+                t.box = BBox{bx.minx - half, bx.miny - half, bx.maxx + half, bx.maxy + half};
+            }
+        } else if (t.kind == Text::Dimension && !t.outline && parent) {
+            constexpr double kFar = std::numeric_limits<double>::infinity();
+            BBox bx{kFar, kFar, -kFar, -kFar};
+            auto merge = [&](Vec p) {
+                bx = {std::min(bx.minx, p.x), std::min(bx.miny, p.y), std::max(bx.maxx, p.x), std::max(bx.maxy, p.y)};
+            };
+            merge(t.at);
+            if (const auto* pts = parent->find("pts"))
+                for (const auto* xy : pts->find_all("xy")) merge(place(point(*xy)));
+            double pad = 0;
+            if (const auto* h = parent->find("height")) pad += std::abs(coord(*h, 1));
+            if (const auto* st = parent->find("style")) {
+                for (const char* k : {"extension_height", "extension_offset", "arrow_length", "thickness"})
+                    if (const auto* f = st->find(k)) pad += std::abs(coord(*f, 1));
+            }
+            t.box = BBox{bx.minx - pad, bx.miny - pad, bx.maxx + pad, bx.maxy + pad};
+        }
         b_.texts.push_back(std::move(t));
     }
 

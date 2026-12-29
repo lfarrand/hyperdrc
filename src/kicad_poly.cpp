@@ -329,6 +329,7 @@ Arc ends_arc(Vec start, Vec mid, Vec end) {
     a.c = d.centre;
     a.s = d.start;
     a.e = d.end;
+    a.mid = shape_arc_points(d).mid;
     a.r = std::round(length(a.s - a.c));
     const double from = kicad_angle_deg(a.s - a.c), turn = kicad_angle_deg(a.e - a.c) - from;
     a.a0 = from * (kPi / 180);

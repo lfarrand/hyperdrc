@@ -294,6 +294,52 @@ TEST_CASE("a quote inside a footprint graphic atom does not hide a later copper 
     CHECK(got == want);
 }
 
+TEST_CASE("missing outline marker bounds text boxes, tables, and interior dimensions", "[checks][outline]") {
+    const std::string hdr = "(kicad_pcb (version 20240108) (layers (0 \"F.Cu\" signal) (37 \"F.SilkS\" user) (44 \"Edge.Cuts\" user)) ";
+    DrcOptions o;
+    o.threads = 1;
+    // Text box + interior dimension inside a larger track span: complete.
+    const Board b_in = read_board(
+        hdr +
+        R"((segment (start 0 0) (end 50 50) (width 0.2) (layer "F.Cu") (net 0))
+           (gr_text_box "b" (start 5 5) (end 10 8) (layer "F.SilkS") (uuid "11111111-1111-1111-1111-111111111111")
+             (effects (font (size 1 1) (thickness 0.15))) (stroke (width 0.1) (type solid)))
+           (dimension (type aligned) (layer "F.SilkS") (uuid "33333333-3333-3333-3333-333333333333")
+             (pts (xy 20 20) (xy 23 20)) (height 1) (format (prefix "") (suffix "") (units 2) (units_format 1) (precision 4))
+             (style (thickness 0.1) (arrow_length 1) (extension_height 0.5) (extension_offset 0.5))
+             (gr_text "3" (at 20 19 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))))
+           ))");
+    const DrcResult res_in = run_drc(b_in, Rules{}, o);
+    CHECK(res_in.outline_not_checked.empty());
+    CHECK(std::any_of(res_in.violations.begin(), res_in.violations.end(),
+                      [](const Violation& v) { return std::string_view(v.type) == vt::kInvalidOutline; }));
+
+    // A lone dimension whose extent may set the board box still fails closed.
+    const Board b_out = read_board(
+        hdr +
+        R"((dimension (type aligned) (layer "F.SilkS") (uuid "44444444-4444-4444-4444-444444444444")
+             (pts (xy 20 20) (xy 23 20)) (height 1) (format (prefix "") (suffix "") (units 2) (units_format 1) (precision 4))
+             (style (thickness 0.1) (arrow_length 1) (extension_height 0.5) (extension_offset 0.5))
+             (gr_text "3" (at 20 19 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))))
+           ))");
+    const DrcResult res_out = run_drc(b_out, Rules{}, o);
+    CHECK_FALSE(res_out.outline_not_checked.empty());
+}
+
+TEST_CASE("rotated zero-height stroked fp_rect produces complete copper geometry", "[checks][graphic]") {
+    Pcb p;
+    p.raw(R"((gr_rect (start 0 0) (end 80 60) (stroke (width 0.05)) (fill no) (layer "Edge.Cuts")))");
+    p.raw(R"((footprint "fuzz:T" (layer "F.Cu") (at 45 5 30)
+        (net_tie_pad_groups "1,2")
+        (fp_rect (start 1.15 -1.2) (end -1.8 -1.2) (stroke (width 0.1) (type solid)) (fill no) (layer "B.Cu") (uuid "22222222-2222-2222-2222-222222222222"))
+        (pad "1" smd circle (at -1.5 0 30) (size 0.7 0.7) (layers "F.Cu" "F.Mask"))
+        (pad "2" thru_hole rect (at 0.1 0 30) (size 0.7 0.7) (drill 0.25) (layers "*.Cu" "*.Mask"))))");
+    const Board b = read_board(p.str());
+    CHECK(b.unread_copper == 0);
+    CHECK(b.graphics.size() == 1);
+    CHECK_FALSE(b.graphics[0].copper.parts.empty());
+}
+
 TEST_CASE("the checker refuses a board that was read without what a check needs", "[checks]") {
     DrcOptions o;
     o.threads = 1;

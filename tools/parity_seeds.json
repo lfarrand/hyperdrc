@@ -628,5 +628,60 @@
     "seed": 104078831,
     "date": "2026-12-28",
     "cause": "The pad check compares even an unflashed NPTH pad with a via drill on each shared layer. See npth_via_clearance."
+  },
+  {
+    "seed": 104080082,
+    "date": "2026-12-29",
+    "cause": "Compound net-tie graphics and round-rect pads resolve collision position in KiCad's subshape order. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080166,
+    "date": "2026-12-29",
+    "cause": "Overlapping net-tie compound subshapes stop at actual zero before testing IsNetTieExclusion. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080182,
+    "date": "2026-12-29",
+    "cause": "Negative solder mask clearance on a custom pad uses KiCad's swapped arc bounding box without including the origin. See padstacks."
+  },
+  {
+    "seed": 104080269,
+    "date": "2026-12-29",
+    "cause": "Turned rect net-tie pad vs filled polygon puts KiCad's collision point on the lower-UUID polygon. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080294,
+    "date": "2026-12-29",
+    "cause": "Turned rect net-tie pad vs footprint segment puts KiCad's collision point on the polygon. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080755,
+    "date": "2026-12-29",
+    "cause": "PTH pad copper within 1 nm of an oval hole boundary uses Clipper2 difference to match KiCad's BooleanSubtract. See padstacks."
+  },
+  {
+    "seed": 104080850,
+    "date": "2026-12-29",
+    "cause": "Missing-outline marker bounds text boxes and tables directly and ignores dimensions inside the board box."
+  },
+  {
+    "seed": 104080900,
+    "date": "2026-12-29",
+    "cause": "Axis-aligned round-rect net-tie pad vs footprint arc tests the expanded stroke subshape against the arc. See graphic_tie_positions."
+  },
+  {
+    "seed": 104082474,
+    "date": "2026-12-29",
+    "cause": "Custom pad arc primitive bbox excludes the unset origin midpoint for negative solder mask margin. See padstacks."
+  },
+  {
+    "seed": 104084135,
+    "date": "2026-12-29",
+    "cause": "Rotated zero-height stroked fp_rect still emits its stroke segments as copper geometry. See graphic_tie_positions."
+  },
+  {
+    "seed": 104084320,
+    "date": "2026-12-29",
+    "cause": "Partial arc track near a round cutout produces no KiCad BE_SHAPE_CIRCLE creepage path when outer circle and end caps yield none. See creep_kicad_arcs."
   }
 ]

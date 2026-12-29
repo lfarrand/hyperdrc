@@ -2337,6 +2337,167 @@ struct Checker {
         return false;
     }
 
+    // KiCad's collideShapes + IsNetTieExclusion for a whole graphic-involved item pair on a
+    // net-tie footprint: expands compound shapes (including round-rect pads) in KiCad's order,
+    // selects the winning subshape collision point (stopping at the first actual == 0), and tests
+    // IsNetTieExclusion in both directions.
+    bool kicad_net_tie_exempt_pair(const Shape& a, const Shape& b, std::uint64_t common, double clearance) const {
+        auto in_net_tie = [&](const Shape& s) {
+            int fp = -1;
+            if (const Pad* cp = pad_of(s)) fp = cp->footprint;
+            else if (s.src == ItemKind::Graphic) fp = board.graphics[static_cast<std::size_t>(s.src_index)].footprint;
+            return fp >= 0 && board.footprints[static_cast<std::size_t>(fp)].is_net_tie();
+        };
+        if (!in_net_tie(a) && !in_net_tie(b)) return false;
+
+        const bool flip = kiid(uuid_of(a)) > kiid(uuid_of(b));
+        const Shape& first = flip ? b : a;
+        const Shape& second = flip ? a : b;
+
+        auto expand = [&](const Shape& s, int layer, std::vector<CoreShape>& out) {
+            out.clear();
+            item_copper_cores(s, layer, [&](const CoreShape& cs) {
+                if (cs.poly && cs.r > 0) {
+                    CoreShape inner = cs;
+                    inner.r = 0;
+                    out.push_back(inner);
+                    for (std::size_t i = 0; i < cs.poly->edge_count(); ++i) {
+                        CoreShape seg;
+                        seg.a = cs.poly->edge_a(i);
+                        seg.b = cs.poly->edge_b(i);
+                        seg.r = cs.r;
+                        out.push_back(seg);
+                    }
+                } else {
+                    out.push_back(cs);
+                }
+            });
+        };
+
+        auto single_hit = [&](const CoreShape& ea, const CoreShape& eb, double& actual_out, Vec& pos_out) -> bool {
+            Shape sa = first;
+            Shape sb = second;
+            static_cast<CoreShape&>(sa) = ea;
+            static_cast<CoreShape&>(sb) = eb;
+            Closest c;
+            double gap = 0;
+            if (const auto ring = kicad_ring_gap(sa, sb, clearance)) {
+                c = ring->c;
+                gap = ring->gap;
+            } else {
+                c = closest(sa, sb);
+                gap = c.dist - sa.r - sb.r;
+            }
+            std::optional<double> int_actual;
+            if (!collides(gap, clearance, sa, sb, &int_actual)) return false;
+            const auto rc = kicad_rect_circle_actual(sa, sb, clearance);
+            actual_out = rc ? *rc : int_actual ? *int_actual : std::max(0.0, gap);
+
+            const bool arc_a = ea.curved && !ea.arc.line;
+            const bool arc_b = eb.curved && !eb.arc.line;
+            if (arc_a || arc_b) {
+                const CoreShape& arc = arc_a ? ea : eb;
+                const CoreShape& other = arc_a ? eb : ea;
+                const Vec p_arc = arc_a ? c.pa : c.pb;
+                const Vec p_oth = arc_a ? c.pb : c.pa;
+                if (other.circle) {
+                    if (c.dist <= other.r) {
+                        pos_out = p_arc;
+                    } else {
+                        const Vec u = (p_oth - p_arc) * (1.0 / c.dist);
+                        const Vec pt_b = p_oth - u * other.r;
+                        const Vec pt_a = p_arc + u * arc.r;
+                        pos_out = (pt_a + pt_b) * 0.5;
+                    }
+                } else if (other.rect) {
+                    if (c.dist == 0) {
+                        pos_out = p_arc;
+                    } else {
+                        const Vec u = (p_oth - p_arc) * (1.0 / c.dist);
+                        const Vec pt_a = p_arc + u * std::min(arc.r, c.dist);
+                        pos_out = (pt_a + p_oth) * 0.5;
+                    }
+                } else if (!other.curved) {
+                    const bool ring_mode =
+                        (arc.arc.s.x == arc.arc.e.x && arc.arc.s.y == arc.arc.e.y) ||
+                        (kicad_ring_sweep(arc.arc) && length(arc.arc.s - arc.arc.e) < clearance + other.r);
+                    if (ring_mode) {
+                        pos_out = (other.poly && other.poly->contains(arc.arc.c)) ? arc.arc.c : p_oth;
+                    } else if (auto pt = kicad_int::arc_pad_position(arc, other, clearance)) {
+                        pos_out = {static_cast<double>(pt->x), static_cast<double>(pt->y)};
+                    } else {
+                        pos_out = p_arc;
+                    }
+                } else {
+                    pos_out = (c.pa + c.pb) * 0.5;
+                }
+                return true;
+            }
+
+            auto rect_pos = [](const CoreShape& r, const CoreShape& o, Vec pr) {
+                if (!o.poly) return r.poly->contains(o.a) ? o.a : r.poly->contains(o.b) ? o.b : pr;
+                const BBox& bx = r.poly->box();
+                const Vec centre{(bx.minx + bx.maxx) * 0.5, (bx.miny + bx.maxy) * 0.5};
+                return o.poly->contains(centre) ? centre : pr;
+            };
+            auto poly_seg_pos = [](const CoreShape& poly, const CoreShape& seg, Vec pp) {
+                return poly.poly->contains(seg.a) ? seg.a : pp;
+            };
+            if (ea.circle && eb.circle) {
+                pos_out = (ea.a + eb.a) * 0.5;
+            } else if (ea.circle || eb.circle) {
+                const CoreShape& cir = ea.circle ? ea : eb;
+                const CoreShape& oth = ea.circle ? eb : ea;
+                pos_out = (oth.poly && !oth.rect && oth.poly->contains(cir.a)) ? cir.a : (ea.circle ? c.pb : c.pa);
+            } else if (ea.rect || eb.rect) {
+                pos_out = ea.rect ? rect_pos(ea, eb, c.pa) : rect_pos(eb, ea, c.pb);
+            } else if (static_cast<bool>(ea.poly) != static_cast<bool>(eb.poly)) {
+                pos_out = ea.poly ? poly_seg_pos(ea, eb, c.pa) : poly_seg_pos(eb, ea, c.pb);
+            } else if (ea.poly) {
+                if (!ea.poly->rings().empty() && !ea.poly->rings()[0].empty() && eb.poly->contains(ea.poly->rings()[0][0]))
+                    pos_out = ea.poly->rings()[0][0];
+                else if (!eb.poly->rings().empty() && !eb.poly->rings()[0].empty() && ea.poly->contains(eb.poly->rings()[0][0]))
+                    pos_out = eb.poly->rings()[0][0];
+                else
+                    pos_out = c.pa;
+            } else {
+                pos_out = c.pa;
+            }
+            return true;
+        };
+
+        std::vector<CoreShape> sub_a, sub_b;
+        for (std::uint64_t m = common; m; m &= m - 1) {
+            const int l = std::countr_zero(m);
+            expand(first, l, sub_a);
+            expand(second, l, sub_b);
+            double best_actual = kNoLimit;
+            Vec best_pos{};
+            bool hit = false;
+            for (const CoreShape& ea : sub_a) {
+                for (const CoreShape& eb : sub_b) {
+                    double act = 0;
+                    Vec pos{};
+                    if (single_hit(ea, eb, act, pos)) {
+                        hit = true;
+                        if (act < best_actual) {
+                            best_actual = act;
+                            best_pos = pos;
+                        }
+                        if (best_actual == 0) break;
+                    }
+                }
+                if (hit && best_actual == 0) break;
+            }
+            if (!hit) continue;
+            const std::uint64_t lbit = layer_bit(l);
+            if (((first.net || !first.unconnected) && net_tie_exempt(first.net, lbit, best_pos, second)) ||
+                ((second.net || !second.unconnected) && net_tie_exempt(second.net, lbit, best_pos, first)))
+                return true;
+        }
+        return false;
+    }
+
     // Visit every copper core of item `s` on layer `layer` (as stored in KiCad's
     // m_CopperItemRTreeCache).
     template <class F>
@@ -2544,33 +2705,7 @@ struct Checker {
                     // in UUID order: both directions in testSingleLayerItemAgainstItem, and only
                     // the lower-UUID pad against the higher-UUID pad in testPadAgainstItem.
                     if (graphics) {
-                        Vec pos = (c.pa + c.pb) * 0.5;
-                        // Where KiCad's Collide puts a disc against anything else: on the other shape.
-                        if (a->circle != b->circle) pos = a->circle ? c.pb : c.pa;
-                        // SHAPE_RECT::Collide reports the point on the rectangle
-                        // for a segment. A midpoint can lie outside the tie pad.
-                        if (lone && other->rect && !lone->poly && !lone->curved && !lone->circle)
-                            pos = other == a ? c.pa : c.pb;
-                        if (const Pad* pad = lone ? pad_of(*other) : nullptr) {
-                            // KiCad orders the two shapes by UUID. SHAPE_SEGMENT reports a point
-                            // on the first segment (an oval pad is a segment too). For a ring,
-                            // SHAPE_CIRCLE::Collide uses the projection on the pad edge.
-                            // A round rectangle also has four segment strokes. When
-                            // the drawing misses the inner polygon, a stroke wins.
-                            const bool stroke = other->poly && other->r > 0 && c.dist > lone->r;
-                            const bool segments = (!other->poly || stroke) && !other->circle && !lone->poly && !lone->circle && !lone->curved;
-                            const bool ring = lone->curved && lone->arc.s.x == lone->arc.e.x && lone->arc.s.y == lone->arc.e.y;
-                            if (segments || (ring && !other->circle && !other->rect)) {
-                                const Shape* source = segments && kiid(uuid_of(*lone)) < kiid(uuid_of(*other)) ? lone : other;
-                                pos = source == a ? c.pa : c.pb;
-                            } else if (lone->curved && !ring && pad->footprint >= 0 &&
-                                       board.footprints[static_cast<std::size_t>(pad->footprint)].is_net_tie()) {
-                                if (auto point = kicad_int::arc_pad_position(*lone, *other, limit(req.value)))
-                                    pos = {static_cast<double>(point->x), static_cast<double>(point->y)};
-                            }
-                        }
-                        exempt = ((a->net || !a->unconnected) && net_tie_exempt(a->net, common, pos, *b)) ||
-                                 ((b->net || !b->unconnected) && net_tie_exempt(b->net, common, pos, *a));
+                        exempt = kicad_net_tie_exempt_pair(*a, *b, common, limit(req.value));
                     } else if (pa || pb) {
                         const bool flip = shape_uuid(*a) > shape_uuid(*b);
                         const Shape* first = flip ? b : a;
@@ -6278,7 +6413,8 @@ std::optional<BBox> drawing_text_box(const Text& t) {
         21, 22, 21, 20, 16, 22, 18, 24, 20, 18, 20, 14, 14, 14, 12, 16,
         8, 19, 19, 18, 19, 18, 12, 19, 19, 10, 10, 17, 11, 28, 19, 19,
         19, 19, 13, 17, 12, 19, 16, 22, 17, 16, 17, 14, 20, 14, 15};
-    if (t.kind != Text::Plain || t.outline || t.italic || t.value.find('{') != std::string::npos) return std::nullopt;
+    if ((t.kind != Text::Plain && t.kind != Text::Dimension) || t.outline || t.italic || t.value.find('{') != std::string::npos)
+        return std::nullopt;
     const double pen = 2 * std::round(1.5 * t.thickness);
     double width = pen - std::round(0.2 * t.width);
     for (char c : t.value) {
@@ -6314,11 +6450,26 @@ Vec board_centre(const Board& board, std::vector<std::string>& not_checked) {
     for (const auto& z : board.zones)
         for (const auto& ring : z.outline)
             for (Vec p : ring) Checker::grow(box, segment_box(p, p, 0));
-    bool uncertain = false;
+    std::vector<const Text*> deferred;
     for (const auto& t : board.texts) {
-        const auto bounds = drawing_text_box(t);
-        if (!bounds) uncertain = true;
-        Checker::grow(box, bounds.value_or(segment_box(t.at, t.at, 0)));
+        if ((t.kind == Text::Box || t.kind == Text::Cell) && t.box) {
+            Checker::grow(box, *t.box);
+        } else if (t.kind == Text::Plain) {
+            if (const auto bounds = drawing_text_box(t)) Checker::grow(box, *bounds);
+            else deferred.push_back(&t);
+        } else {
+            deferred.push_back(&t);
+        }
+    }
+    bool uncertain = false;
+    auto fits_in = [&](const BBox& b) {
+        return box.minx <= box.maxx && b.minx >= box.minx && b.maxx <= box.maxx && b.miny >= box.miny && b.maxy <= box.maxy;
+    };
+    for (const Text* t : deferred) {
+        const auto text_box = t->kind == Text::Dimension ? drawing_text_box(*t) : std::nullopt;
+        const bool inside = t->box && text_box && fits_in(*t->box) && fits_in(*text_box);
+        if (!inside) uncertain = true;
+        Checker::grow(box, segment_box(t->at, t->at, 0));
     }
     if (uncertain) not_checked.push_back("missing outline marker: some text bounds could not be determined");
     if (box.minx > box.maxx) return {};

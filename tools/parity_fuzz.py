@@ -1384,6 +1384,11 @@ class Gen:
             self.track((px - tx * 200000, py - ty * 200000), (px + tx * 200000, py + ty * 200000), w, self.layer(), net)
         else:
             hx, hy, hr = self.hole
+            # Disabled-layer blind vias share no copper layers with enabled through vias; placing
+            # one beside a through+microvia pair triggers KiCad 10.0.9's hole-to-hole R-tree abort
+            # (drc_test_provider_hole_to_hole.cpp:270 returns false instead of continuing).
+            if self.off:
+                a = a + math.pi / 4
             kind = self.via_kind()
             size, drill = self.via_dims(kind)
             d = hr + size / 2 + g
@@ -1628,7 +1633,9 @@ class Gen:
         p = lambda: "%s %s" % (mm(self.odd(r, -reach, reach)), mm(self.odd(r, -reach, reach)))
         stroke = "(width %s)" % mm(w) if prefix == "gr" else "(stroke (width %s) (type solid))" % mm(w)
         fill = " (fill %s)" % r.choice(["yes", "no"]) if k in ("circle", "rect", "poly") else ""
-        if self.creepage and k == "circle":  # a ring is an arc: see below
+        if self.creepage and k == "circle":  # a ring (unfilled or stroked) is an arc: see below
+            w = 0
+            stroke = "(width 0)" if prefix == "gr" else "(stroke (width 0) (type solid))"
             fill = " (fill yes)"
         end = " %s%s%s)" % (stroke, fill, tail)
         head = "(%s_%s " % (prefix, k)
