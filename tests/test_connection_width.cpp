@@ -332,6 +332,7 @@ TEST_CASE("Equal planes use their own width rules and zone witnesses", "[connect
     auto b = load_board(fixture);
     b.tracks.clear();
     b.pads.clear();
+    b.texts.clear();  // The reference fields belong to the footprints removed below.
     b.footprints.clear();
     b.vias.clear();
     b.zones.resize(1);

@@ -2054,6 +2054,29 @@ TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliv
     CHECK_THAT(r.err, ContainsSubstring("copper_sliver not fully checked"));
 }
 
+TEST_CASE("cli: KiCad 11 placement changes expose shorts and rotated text", "[cli][kicad11]") {
+    const auto rules = hd::test::write_tmp("k11_angle.kicad_dru", R"(
+        (version 1)
+        (rule "rotated" (condition "A.Orientation == 90deg") (constraint text_height (min 2mm))))");
+    const auto board = R"((kicad_pcb (version 20261031)
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (25 "Edge.Cuts" user))
+        (gr_rect (start 0 0) (end 30 30) (layer "Edge.Cuts"))
+        (footprint "A" (layer "F.Cu") (transform (translate 10 10) (rotate 90)) (at 5 5)
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A"))
+            (fp_text_box "tx" (start -1 -1) (end 1 1) (angle 0) (layer "F.SilkS")
+                (effects (font (size 1 1) (thickness 0.1)))))
+        (footprint "B" (layer "F.Cu") (transform (translate 5 5))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "B")))))";
+    for (const std::string type : {"shorting_items", "text_height"}) {
+        CAPTURE(type);
+        const Run r = run_stdin({"--input", "-", "--no-project", "--rules", rules.string(),
+                                 "--only", type, "--report", "-"}, board);
+        REQUIRE(r.rc == kExitViolations);
+        CHECK_THAT(r.out, ContainsSubstring("\"type\": \"" + type + "\""));
+        if (type == "text_height") CHECK_THAT(r.out, ContainsSubstring("\"rule\": \"rotated\""));
+    }
+}
+
 TEST_CASE("cli: KiCad 11 boards, projects and custom rules fail closed on unchecked features", "[cli][kicad11]") {
     Pcb p(false);
     p.edge_rect(0, 0, 20, 20);

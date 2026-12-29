@@ -1531,6 +1531,75 @@ TEST_CASE("KiCad 11 clean board formats read with no errors and no notes", "[boa
     }
 }
 
+TEST_CASE("KiCad 11 footprint placements follow file order", "[board][kicad11]") {
+    auto placed = [](const std::string& fields, double x, double y, double angle) {
+        CAPTURE(fields);
+        const auto text = Pcb(false).raw("(footprint F (layer F.Cu) " + fields +
+            " (pad 1 smd rect (at 1 0) (size 1 1) (layers F.Cu)))").str();
+        const auto b = read_board(with_version(text, "20261031"));
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints.front().angle == angle);
+        REQUIRE(b.pads.size() == 1);
+        CHECK(b.pads.front().at.x == x * 1e6);
+        CHECK(b.pads.front().at.y == y * 1e6);
+        CHECK(b.items_not_checked == 0);
+    };
+    placed("(transform (translate 1 2) (rotate 180) (translate 5 6) (rotate 90))", 5, 5, 90);
+    placed("(at 5 6 90) (transform (rotate 180))", -1, 0, 180);
+    placed("(at 5 6 90) (transform (translate 2 3))", 3, 3, 0);
+    // The simple header reader takes (at ...). A newline forces the tree reader.
+    for (const std::string at : {"(at ", "(at\n"}) {
+        const auto prefix = "(transform (translate 8 9) (rotate 90)) " + at;
+        placed(prefix + "5 6)", 5, 5, 90);
+        placed(prefix + "5 6 0)", 6, 6, 0);
+        placed(prefix + "5 6 180) (at 3 4)", 2, 4, 180);
+    }
+    CHECK_THROWS_AS(placed("(transform (translate 2 3) (translate bad 4))", 0, 0, 0), ParseError);
+    CHECK_THROWS_AS(placed("(transform (rotate bad) (rotate 90))", 0, 0, 0), ParseError);
+}
+
+TEST_CASE("KiCad 11 uses the final generator type for notes and group membership", "[board][kicad11]") {
+    for (const auto& [types, note] : {
+             std::pair{"(type tuning_pattern) (type via_stitch)", "via stitching"},
+             {"(type tuning_pattern) (type via_stitch) (guarded_net_name SIG)", "guard zones"},
+             {"(type tuning_pattern) (type via_stack)", "microvia stacks"},
+             {"(type tuning_pattern) (type future)", "generated item type 'future'"},
+             {"(type tuning_pattern) (type \"\")", "generated item without a type"},
+             {"(type via_stitch) (type tuning_pattern)", ""}}) {
+        CAPTURE(types);
+        Pcb p(false);
+        p.segment(0, 1, 1, 1, 0.2, "F.Cu", "A", "1")
+            .raw(std::string("(generated (uuid a1) ") + types + " (name G) (members 1))");
+        for (const Reads what : {reads::kAll, reads::kTracks, reads::kVias}) {
+            const auto b = read_board(with_version(p.str(), "20261031"), nullptr, 1, what);
+            const bool tuning = *note == '\0';
+            CHECK(b.items_not_checked == (tuning ? 0 : 1));
+            if (!tuning) CHECK(has_note(b, note));
+            REQUIRE(b.groups.size() == 1);
+            CHECK(b.groups.front().tuning == tuning);
+            if (what & reads::kTracks) {
+                REQUIRE(b.tracks.size() == 1);
+                CHECK(b.tracks.front().group == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("KiCad 11 footprint text boxes use absolute board angles for rules", "[board][kicad11]") {
+    const auto text = Pcb(false).raw(R"(
+        (footprint F (layer F.Cu) (transform (rotate -90))
+            (fp_text_box "a" (start 0 0) (end 2 1) (layer F.SilkS))
+            (fp_text_box "b" (start 0 2) (end 2 3) (angle 120) (layer F.SilkS))
+            (fp_text user "c" (at 0 4 120) (layer F.SilkS)))
+        (gr_text_box "d" (start 0 6) (end 2 7) (angle 120) (layer F.SilkS)))").str();
+    const auto b = read_board(with_version(text, "20261031"));
+    REQUIRE(b.texts.size() == 4);
+    CHECK(b.texts[0].angle == 270);
+    CHECK(b.texts[1].angle == 30);
+    CHECK(b.texts[2].angle == 120);
+    CHECK(b.texts[3].angle == 120);
+}
+
 TEST_CASE("KiCad 11 unchecked features fail closed with notes", "[board][kicad11]") {
     auto k11 = [](const std::string& body) {
         Pcb p(false, 2);
@@ -1708,6 +1777,49 @@ TEST_CASE("KiCad 11 unchecked features fail closed with notes", "[board][kicad11
         const Board large = k11(pad_bulk + k11_tail);
         CHECK(small.notes == large.notes);
         CHECK(large.items_not_checked == 2);
+    }
+}
+
+TEST_CASE("KiCad 11 upgrade inventory preserves the saved copper and text", "[board][kicad11]") {
+    const auto file = std::filesystem::path(HD_SOURCE_DIR) / "fuzz/corpus/kicad11_inventory.kicad_pcb";
+    const auto text = hd::test::read_file(file);
+    // Exercise the 43 lists from the RC1 upgrade together, then omit each
+    // metadata field in turn. None may replace the saved tracks or fills.
+    auto check = [](const std::string& pcb) {
+        const auto b = read_board(pcb);
+        CHECK(b.notes.empty());
+        CHECK(b.items_not_checked == 0);
+        REQUIRE(b.pads.size() == 1);
+        CHECK(b.pads.front().at.x == 5e6);
+        CHECK(b.pads.front().at.y == 5e6);
+        REQUIRE(b.tracks.size() == 1);
+        CHECK(groups_of(b, b.tracks.front().group) == "Tuning Pattern");
+        REQUIRE(b.zones.size() == 1);
+        CHECK(b.zones.front().hatch);
+        CHECK(b.zones.front().fills.size() == 1);
+        REQUIRE(b.texts.size() == 2);
+        CHECK(b.texts.front().keep_upright == (pcb.find("(unlocked yes)") == std::string::npos));
+        CHECK(b.texts.back().kind == Text::Dimension);
+    };
+    REQUIRE_THAT(text, ContainsSubstring("(transform (translate 5 6) (rotate 90) (scale 1 1))"));
+    check(text);
+    for (const std::string field : {
+             "(copper_finish \"ENIG\")", "(dielectric_constraints no)", "(dielectric_model djordjevic_sarkar)",
+             "(epsilon_r 4.5)", "(loss_tangent 0.02)", "(material \"FR4\")", "(spec_frequency 1)",
+             "(pngantialias yes)", "(pngdpi 600)", "(hatch_border_algorithm min_thickness)", "(hatch_orientation 45)",
+             "(arrow_direction outward)", "(keep_text_aligned yes)", "(unlocked yes)",
+             "(corner_radius_percent 80)", "(initial_side \"right\")", "(is_time_domain no)", "(last_diff_pair_gap 0.18)",
+             "(last_netname \"SIG\")", "(last_status \"tuned\")", "(last_track_width 0.2)", "(last_tuning_length 5)",
+             "(max_amplitude 1)", "(min_amplitude 0.2)", "(min_spacing 0.6)", "(origin (xy 5 5))",
+             "(override_custom_rules no)", "(rounded yes)", "(single_sided no)",
+             "(target_delay 30)", "(target_delay_max 31)", "(target_delay_min 29)",
+             "(target_length 5)", "(target_length_max 5.1)", "(target_length_min 4.9)",
+             "(target_skew 0)", "(target_skew_max 0.1)", "(target_skew_min -0.1)", "(tuning_mode \"single\")"}) {
+        CAPTURE(field);
+        auto without = text;
+        const auto pos = without.find(field);
+        REQUIRE(pos != std::string::npos);
+        check(without.erase(pos, field.size()));
     }
 }
 

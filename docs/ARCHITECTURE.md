@@ -413,9 +413,10 @@ board and footprint keywords. This table gives the fields inside those items.
 
 | Item or field | Reader action |
 |---|---|
-| Footprint `transform` | Apply `translate` and `rotate`. A missing scale or `(scale 1 1)` keeps the size. Report any other scale, repeated scale or repeated transform and skip that footprint's geometry. From `20260616`, place footprint zones in the footprint frame. |
+| Footprint placement | Apply `at` and `transform` in file order. An `at` without an angle keeps the current rotation. A `transform` starts at zero and takes the last `translate` and `rotate`. A missing scale or `(scale 1 1)` keeps the size. Report any other scale, repeated scale or repeated transform and skip that footprint's geometry. From `20260616`, place footprint zones in the footprint frame. |
+| Footprint `fp_text_box` | Add the footprint rotation to the local angle and normalize the result to [0, 360) degrees for custom rules. The angle of `fp_text` is already in board coordinates. |
 | `net_chains` | Count each `net_chain` once, including its `members` and `terminal_pad` fields. An empty list has no effect. |
-| `generated` | Read membership. Report `via_stack`, `via_stitch` (a guard zone with a nonempty `guarded_net_name`) and unknown types. The generator owns its settings, `templates` and `excluded_grid_cells`. Template vias do not enter the board's via list. |
+| `generated` | Read membership and use the last `type`. Report `via_stack`, `via_stitch` (a guard zone with a nonempty `guarded_net_name`) and unknown types. The generator owns its settings, `templates` and `excluded_grid_cells`. Template vias do not enter the board's via list. |
 | Zone `fill` | Report `(mode thieving)` or the `thieving` settings once per zone. Read its saved polygons. |
 | Ellipses, elliptical arcs and `start_shape` or `end_shape` other than `none` | Report missing geometry on copper, Edge.Cuts, footprint courtyards and custom pads. The report includes unsupported primitives inside a padstack. |
 | `drill_chart` and `stackup_table` | RC1 requires a documentation layer. Report copper in a table or cell, or a missing table layer. |
@@ -448,7 +449,9 @@ default that a short fixture omitted.
 | Tuning pattern settings and history | `corner_radius_percent`, `initial_side`, `is_time_domain`, `last_diff_pair_gap`, `last_netname`, `last_status`, `last_track_width`, `last_tuning_length`, `max_amplitude`, `min_amplitude`, `min_spacing`, `origin`, `override_custom_rules`, `rounded`, `single_sided`, `target_delay`, `target_delay_max`, `target_delay_min`, `target_length`, `target_length_max`, `target_length_min`, `target_skew`, `target_skew_max`, `target_skew_min`, `tuning_mode` |
 
 The reader applies placement as shown above. The other names add no separate
-copper item. The checks use the saved tracks and zone fills.
+copper item. The checks use the saved tracks and zone fills. The reader test
+loads all 43 names from [the inventory board](../fuzz/corpus/kicad11_inventory.kicad_pcb)
+and checks the board again with each metadata field removed in turn.
 
 ## Connectivity
 

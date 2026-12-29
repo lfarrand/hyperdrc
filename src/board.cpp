@@ -363,7 +363,7 @@ bool is_unsigned_int(const std::string& s) {
 struct SimpleFields {
     std::string_view text;
     std::string_view value, number, shape, layer, net, pin;
-    bool quoted_net = false;
+    bool quoted_net = false, has_angle = false;
     unsigned layer_flags = 0;
     Vec at{}, size{};
     double angle = 0, ratio = 0;
@@ -411,7 +411,9 @@ struct SimpleFields {
     }
 
     bool placement() {
-        return take("(at ") && position(at) && (take(")") || (numeric(angle) && take(")")));
+        if (!take("(at ") || !position(at)) return false;
+        has_angle = !take(")");
+        return !has_angle || (numeric(angle) && take(")"));
     }
 
     bool pad() {
@@ -899,10 +901,16 @@ private:
                 const auto* f = n.find(key);
                 return f && f->size() > 1 ? f->items[1].atom : "";
             };
-            const auto type = value("type");
+            // parseGENERATOR replaces genType on each type field, but inserts
+            // guarded_net_name into a map that keeps its first value.
+            std::string type;
+            for (const auto& field : n.items)
+                if (field.head() == "type") type = field.atom_at(1);
             g.group.tuning = type == "tuning_pattern";
-            if (g.group.tuning || type.empty()) {
+            if (g.group.tuning) {
                 g.group.name = "Tuning Pattern";
+            } else if (type.empty()) {
+                unchecked("generated item without a type not checked yet", n.line);
             } else {
                 g.group.name = value("name");
                 if (type == "via_stitch") {
@@ -2574,6 +2582,8 @@ private:
             t.angle = at->number_at(3);
         if (at && !at->items.empty() && at->items.back().atom == "unlocked") t.keep_upright = false;
         if (const auto* angle = n.find("angle")) t.angle = angle->number_at(1);
+        // PCB_TEXTBOX stores the box angle in the footprint frame, unlike fp_text.
+        if (n.head() == "fp_text_box") t.angle = kicad_shapes::normalized(t.angle + place.angle);
         if (!at) at = n.find("start");
         if (!at)
             if (const auto* pts = n.find("pts")) at = pts->find("xy");
@@ -4213,32 +4223,40 @@ private:
         return true;
     }
 
-    static bool read_transform(const SNode& n, Footprint& fp) {
-        bool usable = true;
-        // A model's scale is independent of the copper. Inspect only direct
-        // footprint children and the scale inside a single placement transform.
-        const SNode* transform = nullptr;
+    bool read_transform(const SNode& n, Footprint& fp) const {
+        // parseFOOTPRINT applies placements in file order. An at without an
+        // angle keeps the current rotation. A transform starts from zero.
+        bool has_transform = false;
         for (const auto& field : n.items) {
             if (!field.is_list) continue;
-            if (field.head() == "scale") usable = false;
-            if (field.head() != "transform") continue;
-            if (transform) usable = false;
-            transform = &field;
-        }
-        if (usable && transform) {
-            if (const SNode* t = transform->find("translate")) fp.at = point(*t);
-            if (const SNode* r = transform->find("rotate")) fp.angle = r->number_at(1);
-            bool has_scale = false;
-            for (const auto& sc : transform->items) {
-                if (!sc.is_list || sc.head() != "scale") continue;
-                if (has_scale || sc.size() != 3 || sc.number_at(1) != 1 || sc.number_at(2) != 1) {
-                    usable = false;
-                    break;
+            if (field.head() == "at") {
+                if (field.skipped) {
+                    const auto fields = direct(field);
+                    fp.at = fields.at;
+                    if (fields.has_angle) fp.angle = fields.angle;
+                } else {
+                    fp.at = point(field);
+                    if (field.size() > 3 && !field.items[3].is_list) fp.angle = field.number_at(3);
                 }
-                has_scale = true;
+                continue;
+            }
+            if (field.head() == "scale") return false;
+            if (field.head() != "transform") continue;
+            if (has_transform) return false;
+            has_transform = true;
+            fp.at = {};
+            fp.angle = 0;
+            bool has_scale = false;
+            for (const auto& part : field.items) {
+                if (part.head() == "translate") fp.at = point(part);
+                else if (part.head() == "rotate") fp.angle = part.number_at(1);
+                else if (part.head() == "scale") {
+                    if (has_scale || part.size() != 3 || part.number_at(1) != 1 || part.number_at(2) != 1) return false;
+                    has_scale = true;
+                }
             }
         }
-        return usable;
+        return true;
     }
 
     void read_footprint(const SNode& n) {
@@ -4255,16 +4273,6 @@ private:
         if (n.size() > 1 && !n.items[1].is_list) fp.lib_id = n.items[1].atom;
         if (const auto* id = n.find("uuid"); id && id->skipped) fp.uuid = direct(*id).value;
         else fp.uuid = uuid_of(n);
-        if (const SNode* at = n.find("at")) {
-            if (at->skipped) {
-                const auto fields = direct(*at);
-                fp.at = fields.at;
-                fp.angle = fields.angle;
-            } else {
-                fp.at = point(*at);
-                if (at->size() > 3 && !at->items[3].is_list) fp.angle = at->number_at(3);
-            }
-        }
         const bool usable = read_transform(n, fp);
         if (!usable) {
             b_.sliver_unread = UINT64_MAX;
