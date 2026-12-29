@@ -624,7 +624,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 47 done, 24 in progress, 10 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 104, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 80, 87, 98.
+123 items: 48 done, 23 in progress, 10 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 80, 87, 98.
 
 ```mermaid
 flowchart LR
