@@ -472,7 +472,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
 | 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
-| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | in progress |
+| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | done 2026-12-29 |
 | 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
 | 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
 | 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | done 2026-12-25 |
@@ -775,7 +775,7 @@ flowchart LR
     i122["122 Physical creepage speed near rounded edges..."]:::waiting
   end
   subgraph gS ["S: Reports and integration"]
-    i104["104 DRC exclusions from the project file"]:::busy
+    i104["104 DRC exclusions from the project file"]:::done
     i105["105 A report in KiCad's formats"]:::done
     i106["106 A SARIF report"]:::done
     i107["107 A baseline: only the new findings"]:::done
@@ -3971,7 +3971,7 @@ report.
 Lee's KiCad projects call HyperDRC from continuous integration (CI). These items let other tools
 read its results.
 
-#### 104. DRC exclusions from the project file (in progress)
+#### 104. DRC exclusions from the project file (done 2026-12-29)
 
 **Why:** A user can exclude a finding in KiCad. The project file keeps the exclusions in
 `drc_exclusions`. HyperDRC reports each excluded finding as a new one.
@@ -3987,11 +3987,15 @@ a comment.
 
 **Done when:** The fixture matches KiCad's excluded and not excluded findings.
 
-**In progress.** `src/exclusions.cpp` reads the list.
+**Done.** `src/exclusions.cpp` reads the list.
 `src/kicad_marker.cpp` and `src/kicad_collide.cpp` find the position of KiCad's marker.
-`ExclusionPass` in `src/drc.cpp` compares each finding with the list. The checks in CI must still
-pass. The facts below were read in the source at the tag. `kicad-cli` confirmed the comparison, the
-marker positions and the severity.
+`ExclusionPass` in `src/drc.cpp` compares each finding with the list. The `exclusions` fixture
+matches KiCad 10.0.9 on the 15 excluded and 42 active findings in scope. The three new fixtures
+`exclusion_anchors`, `exclusion_shapes` and `courtyard_markers` have 35 excluded
+and five active findings. With the stored X coordinates increased by 1 nm,
+`kicad-cli --severity-exclusions` and HyperDRC accepted none of the markers
+on those three boards. See the [measurements](BENCHMARKS.md#project-exclusions-on-2026-12-29)
+and [remaining limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
 
 - *Comparison.* KiCad writes a text for each excluded finding: the type, the position of the marker
   in nm, and the uuids of the two items. A finding is excluded only when its own text is the same
@@ -3999,8 +4003,9 @@ marker positions and the severity.
   the opposite order are also a new finding, except for missing connections.
 - *Missing connections.* For `unconnected_items`, KiCad uses only the type and position.
   Each stored exclusion applies to one connection. A different tree of connections can
-  change which end supplies the marker. HyperDRC keeps an exclusion at the same position
-  or with the same two items unconfirmed.
+  change which end supplies the marker. For a unique source on a two-anchor net,
+  the smaller X, then Y, supplies the marker. HyperDRC checks for competing sources
+  and duplicate exclusions before accepting it.
 - *Routes.* The marker for a length, skew or via count is at the selected item.
   For an arc, this is the centre. For uncoupled length, KiCad uses the negative side
   of the pair if available. When KiCad can select different items in memory order,
@@ -4029,18 +4034,28 @@ marker positions and the severity.
   polygon at its first vertex. For a three-point footprint arc the marker is
   at the placed centre. In `rule_arc_properties` two exclusions match. A third
   marker is 1 nm away and the finding stays active.
-  Other footprint graphics, dimensions and table cells still need separate tests.
+  `exclusion_anchors` adds footprint circles, rectangles, Bezier curves and a dimension.
+  A table cell uses its own ID. KiCad omits the cell from the JSON list of items,
+  so a unit test pins the result of the CLI probe.
+- *Courtyards.* Missing courtyards and holes use the footprint and pad positions
+  respectively. Open lines use the width-adjusted midpoint of the gap. At zero
+  clearance, a simple overlap uses the first triangle collision after the shrink.
+- *Track ends.* The via or machined item must be unambiguous. KiCad tests the start
+  and end against the original machined item, then falls back to the chord midpoint.
+- *Copper and holes.* Graphics and custom pads keep the order of their parts.
+  Chamfered pads use the project tolerance. A rectangular fill can give both a
+  copper and a hole marker for the same via. A rectangular keepout uses its first
+  colliding triangle for a surface-mount pad.
 - *Arc clearance.* For a straight track that ends near a routed or drawn arc,
   HyperDRC can confirm a marker at the near end of the track or on the arc.
   In `arc_ties`, the two rotated footprints put one marker on each. Four
   exclusions match. A marker 1 nm away leaves the finding active.
-- *Not confirmed.* For other collisions with graphics or arcs, and for collisions
-  with zones, Bezier curves, rounded outlines,
-  chamfered pads and custom pads, HyperDRC does not calculate the marker. It also keeps
-  other creepage findings active.
-  KiCad can select one of several paths of equal length in the order of its graph.
-  Such a finding stays in the report and in the count, with `"exclusion_unconfirmed": true` and a
-  note. HyperDRC can thus count a finding that KiCad excludes.
+  On `large_arc` both stale markers stay active. KiCad accepts the corrected
+  positions on the shallow arc and on the track next to the nearly closed arc.
+- *Not confirmed.* Selection by memory order, uncertain rotations, tied paths
+  and unsupported collision geometry can still leave a named finding active.
+  HyperDRC gives it `"exclusion_unconfirmed": true` and a note. It can thus
+  count a finding that KiCad excludes.
 - *Rotated lines.* In `straight_graphics` the first point of a line has an
   X offset of 7,796 nm after rotation. A marker at 7,795 nm must leave
   the finding active. At a [rotation tie](BENCHMARKS.md#zone-queries-and-selection)
@@ -4071,7 +4086,7 @@ marker positions and the severity.
 - *Randomised parity.* Each generated project has exclusions for its tracks and vias. A third of
   them are 1 nm from the marker. The generated boards did not change.
 - *Fixtures.* `exclusions` has the cases that match and the cases that do not. `exclusion_pads` has
-  the five pad shapes that HyperDRC can calculate, and each type of hole. On 100 generated boards,
+  five pad shapes and each type of hole. On 100 generated boards,
   HyperDRC made an exclusion for each finding whose marker it can calculate. KiCad agreed on all
   1,204 findings that HyperDRC then excluded. When each second
   marker moved 1 nm, there was also no difference.

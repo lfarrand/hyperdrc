@@ -5848,6 +5848,7 @@ class CheckerRules : public MarkerRules {
 public:
     CheckerRules(const Checker& ck, bool all_errors) : ck_(ck), cache_(ck.make_cache()) {
         epsilon = std::llround(ck.rules.epsilon);
+        max_error = ck.rules.max_error;
         shorts = ck.test_shorts;
         clearances = ck.test_clearance;
         holes = ck.rules.severity(vt::kHoleClearance) != "ignore";
@@ -5886,6 +5887,7 @@ private:
         if (r.kind == ItemKind::Track) s.net = ck_.flash.track_net[i], s.rkey = ck_.track_key[i];
         else if (r.kind == ItemKind::Via) s.net = ck_.flash.via_net[i], s.rkey = ck_.via_key[i];
         else if (r.kind == ItemKind::Pad) s.net = ck_.board.pads[i].net, s.rkey = ck_.pad_key[i];
+        else if (r.kind == ItemKind::Graphic) s.net = ck_.flash.graphic_net[i], s.rkey = ck_.graphic_key[i];
         else s.rkey = ck_.edge_key[i];
         return s;
     }
@@ -5896,13 +5898,17 @@ private:
 // stand for more than one marker of KiCad; it is excluded when each of them is.
 class ExclusionPass {
 public:
-    ExclusionPass(const Checker& ck, bool all_track_errors)
-        : board_(ck.board), list_(ck.rules.exclusions), barred_(ck.barred), rules_(ck, all_track_errors), find_(ck.board, ck.flash, rules_) {
+    ExclusionPass(const Checker& ck, bool all_track_errors, const std::vector<SplitCluster>& clusters)
+        : board_(ck.board), list_(ck.rules.exclusions), barred_(ck.barred), rules_(ck, all_track_errors), find_(ck.board, ck.flash, rules_), flash_(ck.flash) {
         for (std::size_t i = 0; i < list_.size(); ++i) {
-            if (list_[i].type == vt::kUnconnected) open_positions_.emplace(list_[i].x, list_[i].y);
+            if (list_[i].type == vt::kUnconnected) {
+                const auto pos = std::pair{list_[i].x, list_[i].y};
+                if (!open_positions_.emplace(pos, static_cast<int>(i)).second) open_positions_[pos] = Violation::kUnconfirmed;
+            }
             by_item_[list_[i].main].push_back(static_cast<int>(i));
             if (list_[i].aux != list_[i].main && list_[i].aux != kNilUuid) by_item_[list_[i].aux].push_back(static_cast<int>(i));
         }
+        if (!open_positions_.empty()) index_connections(clusters);
         if (std::any_of(list_.begin(), list_.end(), [](const Exclusion& e) { return e.type == vt::kCreepage; })) index_pad_paths();
         for (std::size_t i = 0; i < barred_.size(); ++i) barred_by_[ref_key(barred_[i].first)].push_back(i);
     }
@@ -5933,36 +5939,70 @@ public:
                 if (v.type == vt::kStarved && e.layer != board_.copper_layers.at(static_cast<std::size_t>(v.layer))) continue;
                 if (((e.main == a && e.aux == b) || (e.main == b && e.aux == a)) && covers(v, e.type)) named.push_back(i);
             }
+        // CONNECTIVITY stops at the first qualifying neighbour in memory order.
+        // An exclusion may name a different neighbour from the one we report.
+        if (v.type == vt::kViaCentre || v.type == vt::kPostMachined) {
+            const auto it = by_item_.find(a);
+            if (it == by_item_.end()) return Violation::kNotExcluded;
+            auto candidate = [&](ItemRef item) {
+                const auto id = item_uuid(board_, item);
+                for (int i : it->second) {
+                    const auto& e = list_[static_cast<std::size_t>(i)];
+                    if (e.type == v.type && e.main == a && e.aux == id) return true;
+                }
+                return false;
+            };
+            if (v.type == vt::kViaCentre) {
+                const int track = v.items[0].index;
+                const auto& links = flash_.track_vias;
+                auto first = std::lower_bound(links.begin(), links.end(), std::pair{track, 0});
+                for (; first != links.end() && first->first == track; ++first)
+                    if (first->second != v.items[1].index && (candidate(v.items[1]) || candidate({ItemKind::Via, first->second})))
+                        return Violation::kUnconfirmed;
+            } else if (v.items.size() > 2) {
+                return std::any_of(v.items.begin() + 1, v.items.end(), candidate) ? Violation::kUnconfirmed : Violation::kNotExcluded;
+            }
+        }
         if (v.type == vt::kUnconnected) {
             // BOARD::ResolveDRCExclusions consumes one marker at the source
             // position, regardless of the IDs. A different tree or direction
             // can change that position and which edge consumes the marker.
+            const auto known = sources_.find(v.nets.front());
+            if (known != sources_.end()) {
+                const auto it = open_positions_.find(known->second);
+                return it == open_positions_.end() ? Violation::kNotExcluded : it->second;
+            }
             const auto pos = whole(v.pos);
             return !named.empty() || open_positions_.contains({pos.x, pos.y}) ? Violation::kUnconfirmed : Violation::kNotExcluded;
         }
         if (!named.empty()) {
             if (v.items.size() > 2) return Violation::kUnconfirmed;
+            if (v.type == vt::kCourtyardsOverlap) {
+                if (v.required != 0 || a == b || a.empty() || b.empty() || a == kNilUuid || b == kNilUuid)
+                    return Violation::kUnconfirmed;
+                ItemRef first = v.items[0], second = v.items[1];
+                if (a > b) std::swap(first, second);
+                const auto pos = courtyard_marker(board_.footprints[static_cast<std::size_t>(first.index)],
+                                                  board_.footprints[static_cast<std::size_t>(second.index)],
+                                                  v.layer == kBackCourtyard ? 1 : 0);
+                if (!pos) return Violation::kUnconfirmed;
+                return exact({vt::kCourtyardsOverlap, *pos, first, second}, named);
+            }
             if (v.type == vt::kClearance) {
                 if (const auto marker = find_.arc_clearance(v)) return exact(*marker, named);
             }
-            // DRC_TEST_PROVIDER_DISALLOW uses GetPosition() for a custom rule.
-            // A footprint line uses its start and a polygon its first vertex.
-            // A three-point arc uses the centre placed with the footprint.
-            // A collision has a separate marker, even on the same graphic.
-            for (const auto& item : v.items) {
-                if (item.kind == ItemKind::Graphic) {
-                    const auto& g = board_.graphics[static_cast<std::size_t>(item.index)];
-                    if (v.type != vt::kNotAllowed || g.geom.position_uncertain) return Violation::kUnconfirmed;
-                    const bool placed_arc = g.geom.shape == GraphicShape::Arc && g.geom.arc_centre && !g.geom.legacy_arc;
-                    if (g.footprint >= 0 && g.geom.shape != GraphicShape::Line && g.geom.shape != GraphicShape::Poly && !placed_arc)
-                        return Violation::kUnconfirmed;
-                }
-                if (item.kind == ItemKind::Text) {
-                    const auto& t = board_.texts[static_cast<std::size_t>(item.index)];
-                    // TEXT_DIMS and TEXT_MIRRORING mark the text or box anchor,
-                    // even when a saved glyph supplied the thickness test.
-                    if (t.kind != Text::Plain && t.kind != Text::Box) return Violation::kUnconfirmed;
-                }
+            // EDA_SHAPE::getPosition gives the arc centre, first polygon vertex
+            // or start (including the centre of a circle). Collisions use the
+            // effective copper instead. Text and dimensions already have the
+            // GetPosition() of the item, including a table cell's box anchor.
+            if (v.type == vt::kNotAllowed && v.items[0].kind == ItemKind::Graphic &&
+                board_.graphics[static_cast<std::size_t>(v.items[0].index)].geom.position_uncertain)
+                return Violation::kUnconfirmed;
+            if (v.type == vt::kMalformedCourtyard) {
+                const auto& fp = board_.footprints[static_cast<std::size_t>(v.items[0].index)];
+                const auto& shapes = fp.courtyard[v.layer == kBackCourtyard ? 1 : 0];
+                if (std::fmod(fp.angle, 90.0) != 0 || !std::all_of(shapes.begin(), shapes.end(), courtyard_marker_line))
+                    return Violation::kUnconfirmed;
             }
             return decide(markers(v), named);
         }
@@ -5980,12 +6020,40 @@ private:
     const std::vector<std::pair<ItemRef, int>>& barred_;
     CheckerRules rules_;
     MarkerFinder find_;
+    const Connectivity& flash_;
     std::unordered_map<std::string, std::vector<int>> by_item_;
     std::map<std::tuple<int, int>, std::vector<std::size_t>> barred_by_;
     std::vector<ItemRef> outline_;
     using PathKey = std::tuple<int, int, std::uint64_t, double>;  // nets in KiCad order, layer mask, distance
     std::set<PathKey> pad_paths_;
-    std::set<std::pair<std::int64_t, std::int64_t>> open_positions_;
+    using Position = std::pair<std::int64_t, std::int64_t>;
+    std::map<Position, int> open_positions_;
+    std::map<int, Position> sources_;
+
+    // RN_NET::compute takes the first node in CN_PTR_CMP order for a
+    // two-anchor net. No other edge may consume that position first.
+    void index_connections(const std::vector<SplitCluster>& clusters) {
+        std::map<int, std::vector<Position>> anchors;
+        std::map<Position, int> counts;
+        for (const auto& c : clusters) {
+            if (c.items.size() != 1) return;
+            const auto r = c.items.front();
+            if (r.kind == ItemKind::Pad) {
+                const auto& pad = board_.pads[static_cast<std::size_t>(r.index)];
+                if (pad.copper.size() != 1 || pad.copper[0].offset.x || pad.copper[0].offset.y) return;
+            } else if (r.kind != ItemKind::Via) {
+                return;
+            }
+            const auto p = find_.position(r);
+            anchors[c.net].emplace_back(p.x, p.y);
+            ++counts[{p.x, p.y}];
+        }
+        for (const auto& [net, points] : anchors) {
+            if (points.size() != 2) continue;
+            const auto source = std::min(points[0], points[1]);
+            if (counts[source] == 1) sources_.emplace(net, source);
+        }
+    }
 
     PathKey path_key(const MarkerFinder::PadPath& path) const {
         const Pad& x = board_.pads[static_cast<std::size_t>(path.marker.main.index)];
@@ -6054,10 +6122,7 @@ private:
     Markers markers(const Violation& v) const {
         Markers m;
         if (copper_type(v.type) || hole_type(v.type)) {
-            if (is(v, ItemKind::Zone)) {
-                m.complete = false;
-                return m;
-            }
+            if (is(v, ItemKind::Zone)) return find_.zone(v);
             m = find_.copper(v.items[0], v.items[1]);
             if (separate(v)) std::erase_if(m.list, [&](const Marker& k) { return hole_type(k.type) != hole_type(v.type); });
         } else if (v.type == vt::kHoleToHole) {
@@ -6078,11 +6143,8 @@ private:
                 }
         } else if (v.type == vt::kCreepage) {
             m = find_.creepage(v);
-        } else if (v.type == vt::kCourtyardsOverlap || v.type == vt::kPthInCourtyard || v.type == vt::kNpthInCourtyard ||
-                   v.type == vt::kMalformedCourtyard || v.type == vt::kMissingCourtyard ||
-                   v.type == vt::kPostMachined || v.type == vt::kViaCentre) {
-            // Marker positions for courtyard, post-machined and via-centre findings are not yet confirmed.
-            m.complete = false;
+        } else if (v.type == vt::kPostMachined) {
+            m = find_.post_machined(v);
         } else if (v.type == vt::kLength || v.type == vt::kSkew || v.type == vt::kViaCount || v.type == vt::kDiffPairUncoupled) {
             // A unique connection uses GetPosition(), the centre for an arc.
             // For a differential pair KiCad marks the negative side if present.
@@ -6114,7 +6176,7 @@ private:
             if (e.main == own_id) for_own.push_back(i);
         }
         if (track ? for_own.empty() : named.empty()) return Violation::kNotExcluded;
-        if (item.kind == ItemKind::Zone || item.kind == ItemKind::Graphic || item.kind == ItemKind::Text) return Violation::kUnconfirmed;
+        if (item.kind == ItemKind::Zone || item.kind == ItemKind::Text) return Violation::kUnconfirmed;
         const Markers mine = find_.edge(item, own);
         if (track && rules_.all_track_errors) return decide(mine, for_own);
         int best = Violation::kNotExcluded;
@@ -6622,7 +6684,7 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
                                         }),
                          res.violations.end());
     if (!rules.exclusions.empty()) {
-        ExclusionPass pass(ck, opt.all_track_errors);
+        ExclusionPass pass(ck, opt.all_track_errors, res.split_clusters);
         for (auto& v : res.violations) {
             v.exclusion = pass.match(v);
             if (v.exclusion == Violation::kUnconfirmed && v.excluded()) v.exclusion = Violation::kNotExcluded;  // by its rule

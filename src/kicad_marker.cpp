@@ -10,7 +10,9 @@
 #include <utility>
 
 #include "hd/exclusions.hpp"
+#include "courtyard.hpp"
 #include "item_shape.hpp"
+#include "track_checks.hpp"
 #include "kicad_arc.hpp"
 #include "kicad_creep.hpp"
 
@@ -65,6 +67,12 @@ bool MarkerFinder::in_reach(ItemRef r) const {
             for (const PadCopper& c : p.copper)
                 if (!near_origin({c.box.minx, c.box.miny}) || !near_origin({c.box.maxx, c.box.maxy})) return false;
             return near_origin(p.at);
+        }
+        case ItemKind::Graphic: {
+            const auto& g = b_.graphics[at(r.index)];
+            // A rotated endpoint can cross a rounding tie even if the start is fixed.
+            return (g.footprint < 0 || std::fmod(b_.footprints[at(g.footprint)].angle, 90.0) == 0) &&
+                   std::all_of(g.geom.pts.begin(), g.geom.pts.end(), near_origin);
         }
         case ItemKind::Edge: return near_origin(b_.edges[at(r.index)].a) && near_origin(b_.edges[at(r.index)].b);
         default: return false;
@@ -146,6 +154,7 @@ Markers MarkerFinder::creepage(const Violation& v) const {
 int MarkerFinder::net(ItemRef r) const {
     if (r.kind == ItemKind::Track) return flash_.track_net[at(r.index)];
     if (r.kind == ItemKind::Via) return flash_.via_net[at(r.index)];
+    if (r.kind == ItemKind::Graphic) return flash_.graphic_net[at(r.index)];
     return b_.pads[at(r.index)].net;
 }
 
@@ -155,6 +164,9 @@ std::uint64_t MarkerFinder::layers(ItemRef r) const {
     std::uint64_t m = 0;
     if (r.kind == ItemKind::Track) {
         m = std::uint64_t{1} << b_.tracks[at(r.index)].layer;
+    } else if (r.kind == ItemKind::Graphic) {
+        const int layer = b_.graphics[at(r.index)].layer;
+        if (layer >= 0) m = std::uint64_t{1} << layer;
     } else if (r.kind == ItemKind::Via) {
         const Via& v = b_.vias[at(r.index)];
         for (int l = v.layer_from; l <= v.layer_to; ++l) m |= std::uint64_t{1} << l;
@@ -174,6 +186,37 @@ bool MarkerFinder::has_pad(ItemRef r, int layer) const {
     if (r.kind == ItemKind::Via) return flash_.via[at(r.index)] >> layer & 1u;
     if (r.kind == ItemKind::Pad) return flash_.pad[at(r.index)] >> layer & 1u;
     return true;
+}
+
+// EDA_SHAPE::makeEffectiveShapes keeps the filled area before the strokes.
+// Equal distances retain the first part. A custom pad starts with its anchor.
+std::optional<MarkerFinder::Shape> MarkerFinder::parts(const PadCopper& c) {
+    Shape out;
+    for (const auto& part : c.parts) {
+        if (part.curved) return std::nullopt;
+        const P a = to_p(part.a), b = to_p(part.b);
+        if (part.poly >= 0) {
+            const auto& rings = c.polys[at(part.poly)].rings();
+            if (rings.size() != 1 || rings[0].size() < 3) return std::nullopt;
+            std::vector<P> pts;
+            for (Vec v : rings[0]) pts.push_back(to_p(v));
+            if (part.rect) {
+                const auto& box = c.polys[at(part.poly)].box();
+                out.push_back(Solid::rect(to_p({box.minx, box.miny}), to_p({box.maxx, box.maxy})));
+            } else {
+                out.push_back(Solid::simple(pts));
+            }
+            if (part.radius > 0)
+                for (std::size_t i = 0; i < pts.size(); ++i)
+                    out.push_back(Solid::segment(pts[i], pts[(i + 1) % pts.size()], whole(2 * part.radius)));
+        } else if (part.stroke || a != b) {
+            out.push_back(Solid::segment(a, b, whole(2 * part.radius)));
+        } else {
+            out.push_back(Solid::circle(a, whole(part.radius)));
+        }
+    }
+    if (out.empty()) return std::nullopt;
+    return out;
 }
 
 // PAD::buildEffectiveShape, for the shapes that it does not make of arcs.
@@ -196,7 +239,12 @@ std::optional<MarkerFinder::Shape> MarkerFinder::pad_copper(const Pad& p, int la
         case PadShapeKind::Rect:
         case PadShapeKind::Trapezoid:
         case PadShapeKind::RoundRect: break;
-        default: return std::nullopt;  // chamfered and custom
+        case PadShapeKind::ChamferedRect: {
+            auto pts = pad_polygon(c, p.at, p.angle, r_.max_error);
+            if (pts.size() < 3) return std::nullopt;
+            return Shape{Solid::simple(std::move(pts))};
+        }
+        case PadShapeKind::Custom: return parts(c);
     }
     const double r = c.kind == PadShapeKind::RoundRect ? std::round(std::min(c.size.x, c.size.y) * c.rratio) : 0;
     Vec td{};
@@ -248,6 +296,7 @@ std::optional<MarkerFinder::Shape> MarkerFinder::shape(ItemRef r, int layer, boo
         if (queried) return Shape{Solid::circle(to_p(v.at), whole(half_of(v.drill)))};
         return Shape{*hole(r)};
     }
+    if (r.kind == ItemKind::Graphic) return parts(b_.graphics[at(r.index)].copper);
     if (has_pad(r, layer)) return pad_copper(b_.pads[at(r.index)], layer);
     if (const auto h = hole(r)) return Shape{*h};
     return std::nullopt;
@@ -395,13 +444,45 @@ Markers MarkerFinder::copper(ItemRef a, ItemRef b) const {
     }
     if (ua > ub) std::swap(a, b);  // KiCad starts from the lower uuid, or from the track
     if (is_track(b) && !is_track(a)) std::swap(a, b);
-    if (is_track(a))
+    // Graphic pairs and graphic/pad pairs run through testSingleLayerItemAgainstItem.
+    if (a.kind == ItemKind::Pad && b.kind == ItemKind::Graphic) std::swap(a, b);
+    if (is_track(a) || a.kind == ItemKind::Graphic)
         for (std::uint64_t m = layers(a); m; m &= m - 1) track_test(a, b, std::countr_zero(m), out);
     // A pad is tested against pads and vias too. With a via that adds a hole clearance.
     const ItemRef pad = is_track(a) ? b : a, other = is_track(a) ? a : b;
     if (pad.kind == ItemKind::Pad && other.kind != ItemKind::Track)
         for (std::uint64_t m = layers(pad); m; m &= m - 1) pad_test(pad, other, std::countr_zero(m), out);
     return out;
+}
+
+// DRC_TEST_PROVIDER_CONNECTIVITY::Run. HitTest checks the original item
+// across all layers. If neither endpoint hits, use the chord midpoint even
+// for an arc. A pad's tessellated boundary can disagree with its ideal shape.
+Markers MarkerFinder::post_machined(const Violation& v) const {
+    const ItemRef track = v.items[0], other = v.items[1];
+    const auto& t = b_.tracks[at(track.index)];
+    if (!in_reach(track) || !in_reach(other)) return {{}, false};
+    auto hit = [&](Vec p) -> std::optional<bool> {
+        if (other.kind == ItemKind::Via) {
+            const auto& via = b_.vias[at(other.index)];
+            const Vec d = p - via.at;
+            const double r = half_of(via.widest());
+            return d.x * d.x + d.y * d.y <= r * r;
+        }
+        const auto result = pad_hit(b_.pads[at(other.index)], to_p(p), r_.max_error);
+        if (result == PadHit::Unsure) return std::nullopt;
+        return result == PadHit::Yes;
+    };
+    P point = to_p((t.a + t.b) * 0.5);
+    for (Vec p : {t.a, t.b}) {
+        const auto inside = hit(p);
+        if (!inside) return {{}, false};
+        if (*inside) {
+            point = to_p(p);
+            break;
+        }
+    }
+    return {{{vt::kPostMachined, point, track, other}}, true};
 }
 
 Markers MarkerFinder::holes(ItemRef a, ItemRef b, const char* type) const {
@@ -437,7 +518,7 @@ Markers MarkerFinder::edge(ItemRef item, ItemRef edge) const {
     if (item.kind == ItemKind::Pad) {
         const Pad& p = b_.pads[at(item.index)];
         if (p.layer_shape.empty()) s = p.attr == PadAttr::PTH ? shape(item, 0, true) : pad_copper(p, 0);
-    } else if (is_track(item)) {
+    } else if (is_track(item) || item.kind == ItemKind::Graphic) {
         s = shape(item, 0, true);
     }
     const auto required = r_.edge_clearance(item, edge);
@@ -521,11 +602,60 @@ Markers MarkerFinder::edge(ItemRef item, ItemRef edge) const {
     return out;
 }
 
+// DRC_RTREE::QueryColliding visits the triangles of the fill. Its first
+// minimum wins. Only accept an order-independent point on one small fill.
+Markers MarkerFinder::zone(const Violation& v) const {
+    const Markers unknown{{}, false};
+    const ItemRef item = v.items[0], zone = v.items[1];
+    if (zone.kind != ItemKind::Zone || !in_reach(item) || v.layer < 0 || !(v.required > 0 && v.required <= kReach)) return unknown;
+    const auto& z = b_.zones[at(zone.index)];
+    if (z.thick_outline || z.fills.size() != 1 || z.fills[0].layer != v.layer) return unknown;
+    const auto& fill = z.fills[0].poly;
+    if (!fill.axis_rectangle() || fill.box().maxx - fill.box().minx >= 1e7 || fill.box().maxy - fill.box().miny >= 1e7)
+        return unknown;  // KiCad partitions large polygons into a 10 mm grid.
+    auto s = shape(item, v.layer, true);
+    if (v.type == vt::kHoleClearance) {
+        const auto h = hole(item);
+        if (!h) return unknown;
+        s = Shape{*h};
+    }
+    if (!s) return unknown;
+    std::optional<kicad_int::Collision> best;
+    bool tie = false;
+    for (const auto& t : rectangle_triangles(fill.rings()[0], false)) {
+        const auto hit = kicad_int::collide(*s, {Solid::simple({t[0], t[1], t[2]})}, less_epsilon(whole(v.required)));
+        if (!hit) continue;
+        if (!best || hit->actual < best->actual) {
+            best = hit;
+            tie = false;
+        } else if (hit->actual == best->actual && hit->at != best->at) {
+            tie = true;
+        }
+    }
+    if (!best || tie || best->actual != whole(v.actual)) return unknown;
+    return {{{v.type.c_str(), best->at, item, zone}}, true};
+}
+
 Markers MarkerFinder::keepout(ItemRef item, std::size_t zone) const {
     Markers out;
     if (zone >= b_.zones.size()) return {{}, false};
     const auto& rings = b_.zones[zone].outline;
-    out.complete = is_track(item) && in_reach(item) && rings.size() == 1 && std::all_of(rings[0].begin(), rings[0].end(), near_origin);
+    out.complete = in_reach(item) && rings.size() == 1 && std::all_of(rings[0].begin(), rings[0].end(), near_origin);
+    if (item.kind == ItemKind::Pad && out.complete) {
+        // A pad is a compound even when round. SHAPE_POLY_SET::Collide
+        // tests it against triangles in order, unlike a bare via circle.
+        const auto& p = b_.pads[at(item.index)];
+        const auto triangles = rectangle_triangles(rings[0], true);
+        if (triangles.empty() || !p.layer_shape.empty() || p.attr != PadAttr::SMD) return {{}, false};
+        const auto copper = pad_copper(p, 0);
+        if (!copper) return {{}, false};
+        for (const auto& t : triangles) {
+            const auto hit = kicad_int::collide(*copper, {Solid::simple({t[0], t[1], t[2]})}, 0);
+            if (hit) return {{{vt::kNotAllowed, hit->at, item, kNoItem}}, true};
+        }
+        return {{}, false};
+    }
+    out.complete = out.complete && is_track(item);
     auto s = out.complete ? shape(item, 0, true) : std::nullopt;
     if (!s) {
         out.complete = false;

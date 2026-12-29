@@ -733,9 +733,24 @@ One finding here can be two or more markers in KiCad (a pair on two layers, a co
 finding): it is excluded if each of them is. KiCad stops at the first outline piece that is too
 near an item, in the order of its search tree, thus each of those must be excluded. If HyperDRC
 cannot know a position, or which of two outline pieces KiCad takes, the finding keeps its place in
-the count (`Violation::kUnconfirmed`): zone fills, arcs, chamfered and custom pads, keepouts for
-other items than tracks and vias, items more than 1 m from the origin, and creepage paths that
-HyperDRC cannot confirm.
+the count (`Violation::kUnconfirmed`). The [user guide](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad)
+lists the limits.
+
+For `unconnected_items` KiCad consumes a marker by source position alone.
+For two single anchors, `RN_NET::compute` starts with the smaller X, then Y.
+`ExclusionPass` checks that no other anchor or duplicate marker competes
+for that source. For tracks on post-machined layers, KiCad tests both
+ends against the original item in order and otherwise marks the midpoint.
+A second possible neighbour can change the item ID in memory order.
+
+For a courtyard gap between lines, `Gaps::middle` applies the two half
+widths to the nearest points in sequence before rounding their midpoint.
+For a zero-clearance courtyard overlap, `courtyard_marker` needs KiCad's
+first triangle collision. Only this calculation uses Clipper2 to shrink
+and simplify the contours in order. A rectangular pad keepout also needs
+the triangle order after simplification. A small rectangular fill uses
+the saved vertices. HyperDRC checks the gap and rejects a tie at different
+points because the zone search tree can visit either triangle first.
 
 KiCad places a custom disallow marker at the position of a copper graphic on the board.
 When rotating a footprint, first divide π by 180. Then multiply the angle
@@ -749,7 +764,8 @@ double for placement. If the adjacent value on the other side of the
 series result can move the marker, HyperDRC keeps the finding active.
 A three-point footprint arc uses the placed centre for the disallow marker.
 KiCad places a size or mirror marker at the anchor
-of plain board text. HyperDRC checks these positions to 1 nm.
+of the text. A dimension uses its first point and the nested text ID.
+A table cell uses its own ID and its box anchor.
 
 For clearance between a straight track and a routed or drawn three-point arc,
 `arc_segment_marker` uses the copper geometry. The track must run away from
@@ -758,8 +774,13 @@ arc test, the projections of the centre and both arc ends must all give
 that track end. The far end must miss. KiCad then marks the point on the
 arc and truncates the board coordinates to whole nm. HyperDRC also checks
 the gap. If a tie can move an arc end, the clearance stays active.
-The disallow marker still uses the centre. Other graphic collisions
-stay active.
+The disallow marker still uses the centre. A shallow arc can have a centre
+more than 1 m away. The integer products are bounded by coordinate differences.
+For a nearly closed arc the disc test squares the inner radius even if negative.
+For graphics and custom pads, `MarkerFinder::parts` keeps the order of
+the effective shapes, including the filled area before its strokes and the
+pad anchor before its primitives. Chamfered pads use `pad_polygon` with the
+project tolerance.
 
 A copper graphic is outside the creepage search. On a board with one, HyperDRC
 keeps a creepage finding active. For a direct path between two round pads on

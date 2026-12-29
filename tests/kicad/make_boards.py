@@ -2478,6 +2478,127 @@ def exclusion_creepage_tie():
     return b
 
 
+def exclusion_anchors():
+    """Project markers use the provider's position, including the first point of a dimension."""
+    b = Board("exclusion_anchors", inner=2, rules={"min_text_height": 0.75},
+              severities={"missing_courtyard": "warning", "track_not_centered_on_via": "error",
+                          "track_dangling": "ignore", "via_dangling": "ignore"},
+              dru='(version 1)\n(rule front (layer "F.Cu") (constraint disallow graphic))\n')
+    b.outline(0, 0, 110, 70)
+
+    def mark(kind, x, y, main, aux="00000000-0000-0000-0000-000000000000"):
+        b.exclusions.append([f"{kind}|{round(x * 1e6)}|{round(y * 1e6)}|{main}|{aux}", "Exact anchor"])
+
+    for i, shape in enumerate(("circle (center 2 1) (end 3 1)", "rect (start 2 1) (end 4 3)",
+                               "curve (pts (xy 2 1) (xy 3 2) (xy 4 2) (xy 5 1))")):
+        x, uid = 10 + 15 * i, b.uuid()
+        extra = f'(fp_{shape} (stroke (width 0.1) (type default)) (layer "F.Cu") (uuid "{uid}"))'
+        b.footprint("G%d" % i, x, 10, 90, [], extra=extra)
+        mark("items_not_allowed", x + 1, 8, uid)
+        mark("missing_courtyard", x, 10, last_uuid(b))
+    b.footprint("GAP", 60, 10, 0, [], extra=lines(b, [(-2, -2), (2, -2), (2, 2), (-2, 2), (-2, -1.975)], closed=False))
+    mark("malformed_courtyard", 58, 8.025, last_uuid(b))
+    for i, kind in enumerate(("thru_hole", "np_thru_hole")):
+        x = 80 + i * 15
+        b.footprint(f"H{i}", x, 10, 0, [], extra=courtyard(b, -2, -2, 2, 2))
+        fp = last_uuid(b)
+        size = 1 if i else 2
+        body = f'(size {size} {size}) (drill 1) (layers "*.Cu" "*.Mask")'
+        b.footprint(f"P{i}", x, 10, 0, [("1", kind, "circle", (0, 0), 0, body)], extra="(attr allow_missing_courtyard)")
+        mark(("n" if i else "") + "pth_inside_courtyard", x, 10, b.items[-1].rsplit('(uuid "', 1)[1][:36], fp)
+
+    b.via(10, 25, 0.6, 0.3, "OFF")
+    via = last_uuid(b)
+    b.track(14, 25, 10.2, 25, 0.2, "F.Cu", "OFF")
+    mark("track_not_centered_on_via", 10.2, 25, last_uuid(b), via)
+    for x, net in ((25, "CUT"), (40, "MID")):
+        b.via(x, 25, 0.6, 0.3, net, machining=BD % 0.9)
+        via = last_uuid(b)
+        b.track(x - 4, 25, x if net == "CUT" else x + 2, 25, 0.1, "In2.Cu", net)
+        mark("track_on_post_machined_layer", x if net == "CUT" else x - 1, 25, last_uuid(b), via)
+    b.raw(filled_zone(b, "PLANE", "B.Cu", [(55, 22, 60, 26)]))
+    mark("isolated_copper", 55, 22, last_uuid(b))
+
+    # The parent dimension has its own UUID. KiCad takes the nested text's.
+    dim = b.uuid()
+    b.raw(f'\t(dimension (type aligned) (layer "F.SilkS") (uuid "{b.uuid()}") '
+          '(pts (xy 10 42) (xy 35 42)) (height 4) (format (units 2) (precision 2)) '
+          '(style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5)) '
+          f'(gr_text "25" (at 22.5 46) (layer "F.SilkS") (uuid "{dim}") '
+          '(effects (font (size 0.5 0.5) (thickness 0.1)))))')
+    mark("text_height", 10, 42, dim)
+    # A two-anchor net starts at the smaller X, then Y. The IDs are ignored.
+    for y in (50, 40):
+        smd_pad(b, "J%d" % y, 80, y, 1, 1, "OPEN")
+        mark("missing_courtyard", 80, y, last_uuid(b))
+    mark("unconnected_items", 80, 40, via, dim)
+    return b
+
+
+def exclusion_shapes():
+    """Straight copper compounds, including a track, pad, via and edge against graphics."""
+    b = Board("exclusion_shapes", rules={"min_clearance": 0.2, "min_copper_edge_clearance": 0.3,
+                                         "min_hole_clearance": 0.35},
+              severities={"track_dangling": "ignore", "via_dangling": "ignore", "unconnected_items": "ignore"})
+    b.outline(0, 0, 110, 65)
+    edge = last_uuid(b)
+
+    def draw(shape, net="A"):
+        uid = b.uuid()
+        b.raw(f'\t(gr_{shape} (stroke (width 0.1) (type default)) (layer "F.Cu") (net {b.net(net)}) (uuid "{uid}"))')
+        return uid
+
+    def mark(kind, x, y, first, second):
+        b.exclusions.append([f"{kind}|{round(x * 1e6)}|{round(y * 1e6)}|{first}|{second}", "Collision"])
+
+    line = draw("line (start 5 10) (end 10 10)")
+    b.track(7, 10.25, 7, 13, 0.2, "F.Cu", "B")
+    mark("clearance", 7, 10, *sorted((line, last_uuid(b))))
+    rect = draw("rect (start 18 10) (end 24 13) (fill yes)")
+    b.via(20, 9.5, 0.6, 0.3, "B")
+    mark("clearance", 20, 10, *sorted((rect, last_uuid(b))))
+    mark("hole_clearance", 20, 10, rect, last_uuid(b))
+    curve = draw("curve (pts (xy 30 10) (xy 32 8) (xy 35 8) (xy 37 10))")
+    line = draw("line (start 37.2 10) (end 40 10)", "B")
+    mark("clearance", 37, 10, *sorted((line, curve)))
+    shape = draw("poly (pts (xy 50 10) (xy 54 10) (xy 52 14)) (fill yes)")
+    smd_pad(b, "U", 52, 9.3, 1, 1, "B")
+    mark("clearance", 51.5, 9.8, *sorted((shape, b.items[-1].rsplit('(uuid "', 1)[1][:36])))
+    line = draw("line (start 60 0.2) (end 60 5)")
+    mark("copper_edge_clearance", 60, 0.2, edge, line)
+
+    for i, (shape, extra) in enumerate((
+            ("roundrect", "(roundrect_rratio 0.1) (chamfer_ratio 0.2) (chamfer top_left)"),
+            ("custom", "(options (clearance outline) (anchor circle)) "
+                       "(primitives (gr_line (start 0 0) (end 1 0) (width 0.2)))"),
+            ("custom", "(options (clearance outline) (anchor rect)) "
+                       "(primitives (gr_rect (start 0 0) (end 1 1) (width 0.2) (fill yes)))"))):
+        x = 10 + 15 * i
+        body = f'(size 1 1) (layers "F.Cu") {extra} (net {b.net("A")} "A")'
+        b.footprint(f"P{i}", x, 30, 0, [("1", "smd", shape, (0, 0), 0, body)])
+        pad = b.items[-1].rsplit('(uuid "', 1)[1][:36]
+        b.track(x + (1.3 if i else 0.7), 30, x + 4, 30, 0.2, "F.Cu", "B")
+        mark("clearance", x + (1.3 if i else 0.5), 30, *sorted((pad, last_uuid(b))))
+
+    # A single fill sits below a via. Both clearance providers mark
+    # the edge of a triangle, with the zone second in each marker.
+    b.raw(filled_zone(b, "A", "F.Cu", [(55, 30, 61, 35)]))
+    zone = last_uuid(b)
+    b.via(58, 29.55, 0.6, 0.3, "B")
+    mark("clearance", 58, 30, last_uuid(b), zone)
+    mark("hole_clearance", 58, 30, last_uuid(b), zone)
+    rule_area(b, "no pads", ["F.Cu"], box(70, 30, 80, 40), tracks=False, vias=False, pours=False, footprints=False)
+    for x, shape in ((75, "circle"), (80, "rect")):
+        smd_pad(b, f"J{x}", x, 34, 1, 1, "A", shape=shape)
+        mark("items_not_allowed", x, 34 if x == 75 else 33.5, b.items[-1].rsplit('(uuid "', 1)[1][:36], "00000000-0000-0000-0000-000000000000")
+    # The exact short marker follows UUID order even with a footprint graphic.
+    uid = b.uuid()
+    b.footprint("G", 90, 30, 90, [], extra=f'(fp_line (start 0 0) (end 3 0) (stroke (width 0.2)) (layer "F.Cu") (uuid "{uid}"))')
+    b.track(89, 28, 91, 28, 0.2, "F.Cu", "B")
+    mark("shorting_items", 90, 28, *sorted((uid, last_uuid(b))))
+    return b
+
+
 def exclusion_pads():
     """Item 104: an exclusion for each finding of pads and holes, at KiCad's marker. Each pad shape
     that HyperDRC can place exactly, turned and not, against a track, a pad and the board edge; plated
@@ -3254,6 +3375,36 @@ def lines(b, pts, side="F", closed=True):
     """Courtyard lines from point to point."""
     ends = zip(pts, pts[1:] + (pts[:1] if closed else []))
     return " ".join(graphic(b, "line", "(start %g %g) (end %g %g)" % (p + q), side) for p, q in ends)
+
+
+def courtyard_markers():
+    """KiCad selects the first triangle collision after it shrinks both courtyards."""
+    b = Board("courtyard_markers").outline(0, 0, 110, 55)
+    for i, x in enumerate((5, 15, 25, 35, 45)):
+        side = "B" if i == 1 else "F"
+        a, z = sorted([b.uuid(), b.uuid()])
+        # Reverse file order. The lower UUID comes first in the marker.
+        b.footprint("J%d" % i, x + 3, 8.5, -90, [], uid=z,
+                    extra=lines(b, [(-2, -2), (2, -2), (2, 2), (-2, 2)], side))
+        b.footprint("P%d" % i, x, 5, 0, [], uid=a, extra=courtyard(b, -2, -2, 2, 2, side))
+        if i == 4:
+            a, z = z, a
+        b.exclusions.append(["courtyards_overlap|%d|%d|%s|%s" %
+                             (x * 1000000 + 1995000 + (i == 2), 6505000 - (i == 3), a, z), "Corner"])
+    # Rectangle and mounting hole from the public CM5 demo.
+    a, z = sorted([b.uuid(), b.uuid()])
+    b.footprint("J5", 88.9, 36.15, -90, [], uid=a, extra=lines(
+        b, [(-11.2, 12.903), (-11.2, -11.326), (11.2, -11.326), (11.2, 12.903)]))
+    b.footprint("H5", 78.15, 23.35, 0, [], uid=z, extra=graphic(b, "circle", "(center 0 0) (end 2.95 0)"))
+    b.exclusions.append(["courtyards_overlap|80604886|24955000|%s|%s" % (a, z), "Mounting hole"])
+    # Fracture changes the first vertex. The first crossing moves from left to right.
+    for i, dx in enumerate((0, 20)):
+        a, z = sorted([b.uuid(), b.uuid()])
+        b.footprint("A%d" % i, 13.52 + dx, 16.47, -90, [], uid=a, extra=courtyard(b, -2.12, -4.58, 2.12, 4.58))
+        b.footprint("B%d" % i, 13.97 + dx, 16.04, 180, [], uid=z, extra=courtyard(b, -4.07, -4.59, 4.07, 4.59))
+        marker = (18035000 if i == 0 else 9905000) + dx * 1000000
+        b.exclusions.append(["courtyards_overlap|%d|14355000|%s|%s" % (marker, a, z), "Crossing"])
+    return b
 
 
 def courtyards():
@@ -5632,9 +5783,9 @@ BOARDS = ARC_BOARDS + [
     graphic_members, escaped_layers, fill_layers, fill_points, graphic_routes, dangling, unconnected, isolated,
     thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
-    tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
+    tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyard_markers, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
-    via_drill_limits, glyph_inscribed, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
+    via_drill_limits, glyph_inscribed, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_anchors, exclusion_shapes, exclusion_pads, severities, severity_exclusion,
 ] + CREEPAGE_BOARDS
 
 

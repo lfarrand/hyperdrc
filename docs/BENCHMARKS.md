@@ -1,5 +1,31 @@
 # Benchmarks
 
+## Project exclusions on 2026-12-29
+
+KiCad 10.0.9 on Linux x86-64 and HyperDRC matched 6,506 findings on
+225 fixtures and 13 demos, with zero missed, extra or severity differences.
+Another 233 findings were beyond KiCad's limits. The report comparison
+checked 5,332 descriptions and item positions with zero differences.
+The split-net comparison checked 1,321 clusters.
+
+HyperDRC confirmed 106 exclusions across 27 types. The comparison counts
+105 in its exclusion column and handles the missing connection separately.
+Seven findings stayed active with an unconfirmed exclusion. KiCad on this
+host excluded six of them. They include two rotation ties on
+`straight_graphics`, one creepage tie and three zone query order cases.
+KiCad also kept the seventh finding active on `zone_query_marker`.
+The three new fixtures confirmed 35 exclusions. Moving the stored markers
+by 1 nm in X left all findings active in both checkers.
+
+Callgrind counted instructions with one checker thread on Linux x86-64
+using GCC 15.2.0 Release builds. The budgets are unchanged.
+
+| Board | Base `e53e08c` | With the markers | Change |
+|---|---:|---:|---:|
+| video | 625,167,536 | 625,184,231 | +0.003% |
+| vme-wren | 6,192,202,435 | 6,189,215,007 | −0.048% |
+| jetson-agx-thor-baseboard | 5,176,290,587 | 5,175,673,436 | −0.012% |
+
 ## Public board comparison on 2026-12-28
 
 At `e53e08c`, [the KiCad 10.0.9 job](https://github.com/lfarrand/hyperdrc/actions/runs/52282440586/job/161685784029)

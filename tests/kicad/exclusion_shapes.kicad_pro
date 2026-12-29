@@ -1,0 +1,100 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.2,
+        "min_copper_edge_clearance": 0.3,
+        "min_hole_clearance": 0.35,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "rule_severities": {
+        "track_dangling": "ignore",
+        "via_dangling": "ignore",
+        "unconnected_items": "ignore"
+      },
+      "drc_exclusions": [
+        [
+          "clearance|7000000|10000000|1efbb729-fc9d-5854-980d-b0d7582c906c|b0277e8c-f95a-5e27-955b-f1dd7c3b88de",
+          "Collision"
+        ],
+        [
+          "clearance|20000000|10000000|73ddb73b-89c6-5900-b8ad-146647838e97|9b5e10d6-d74a-5f74-9a2c-92ef466949ae",
+          "Collision"
+        ],
+        [
+          "hole_clearance|20000000|10000000|9b5e10d6-d74a-5f74-9a2c-92ef466949ae|73ddb73b-89c6-5900-b8ad-146647838e97",
+          "Collision"
+        ],
+        [
+          "clearance|37000000|10000000|acf2eb32-1c07-5523-9d18-7d8b3829977a|cacdd6f2-32b2-5ea6-837e-3183da52bb54",
+          "Collision"
+        ],
+        [
+          "clearance|51500000|9800000|5ccc06e4-529b-5aca-b355-dd18e9207507|9abe3ce8-2453-59dc-abd6-48982b4b9931",
+          "Collision"
+        ],
+        [
+          "copper_edge_clearance|60000000|200000|11f0dc96-afb4-5721-865a-cfa86bb9c6e5|1917f9de-af32-579c-856b-30769739dd9e",
+          "Collision"
+        ],
+        [
+          "clearance|10500000|30000000|4ea231d6-890a-5672-8d13-8abbe2c80bf0|d61ea9c0-f814-5021-b8ee-8254fc88a931",
+          "Collision"
+        ],
+        [
+          "clearance|26300000|30000000|a014f217-1af8-51e3-bc1a-9461ce8d991b|a0800808-debb-53a9-a0ec-0b374525d326",
+          "Collision"
+        ],
+        [
+          "clearance|41300000|30000000|5733c4b0-f155-57ba-91e7-8603c0247cef|c3b9bb14-adb0-50bf-b895-614e103fd4b4",
+          "Collision"
+        ],
+        [
+          "clearance|58000000|30000000|e348529a-57de-538f-a84f-330a64288434|40e765ea-838c-53a9-8001-f61aecad18dd",
+          "Collision"
+        ],
+        [
+          "hole_clearance|58000000|30000000|e348529a-57de-538f-a84f-330a64288434|40e765ea-838c-53a9-8001-f61aecad18dd",
+          "Collision"
+        ],
+        [
+          "items_not_allowed|75000000|34000000|ba168c17-a950-5a7e-a1d6-756033138fcd|00000000-0000-0000-0000-000000000000",
+          "Collision"
+        ],
+        [
+          "items_not_allowed|80000000|33500000|2dea189a-780a-5bf3-8bc9-47beffbfe772|00000000-0000-0000-0000-000000000000",
+          "Collision"
+        ],
+        [
+          "shorting_items|90000000|28000000|67251dbf-721a-5350-a420-e59351923ffd|96fe5b8d-c00a-540e-9cbb-be41ef353b21",
+          "Collision"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "exclusion_shapes.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  }
+}
