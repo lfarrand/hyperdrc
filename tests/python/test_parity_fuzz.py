@@ -1100,6 +1100,17 @@ class CorpusTests(Tmp):
         self.assertTrue(sizes)
         self.assertEqual(set(sizes), {str(pf.CORPUS_MAX)})
 
+    def test_ci_builds_and_runs_each_fuzzer(self):
+        with open(os.path.join(ROOT, "fuzz", "CMakeLists.txt"), encoding="utf-8") as f:
+            targets = set(re.findall(r"^add_executable\((fuzz_\w+)\s", f.read(), re.M))
+        with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+            job = re.split(r"\n  [\w-]+:", f.read().split("\n  fuzz:\n", 1)[1], maxsplit=1)[0]
+        self.assertIn("fuzz_courtyard", targets)
+        builds = re.findall(r"^ +(?:- run: )?cmake --build .*?--target (.*)", job, re.M)
+        runs = re.findall(r"^ +(?:- run: )?build/fuzz/(fuzz_\w+) .*?-max_total_time=[1-9]", job, re.M)
+        self.assertFalse(targets.difference(" ".join(builds).split()), "missing CI build targets")
+        self.assertFalse(targets.difference(runs), "missing timed CI runs")
+
     def test_kicad_fills_the_zone(self):
         out = os.path.join(self.tmp, "corpus")
 

@@ -1,0 +1,71 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0
+      },
+      "drc_exclusions": [
+        [
+          "courtyards_overlap|6995000|6505000|df93cb33-c8f8-5b45-b04c-1aa29974e995|e62bde4a-688a-59bd-968d-673da3a8641b",
+          "Corner"
+        ],
+        [
+          "courtyards_overlap|16995000|6505000|02dbb2eb-f87c-5fa4-8fb3-60d070a37523|db87fc84-4a83-524a-9633-f46e904e9de1",
+          "Corner"
+        ],
+        [
+          "courtyards_overlap|26995001|6505000|5e378bb1-b095-5b90-88ed-f1e047f4c253|fa210f0d-8c58-545d-92b5-0fe8b9d28230",
+          "Corner"
+        ],
+        [
+          "courtyards_overlap|36995000|6504999|766ce38e-3313-55a4-afca-2f9684cbf53d|f5e10389-36af-5bed-9570-3245c20678f0",
+          "Corner"
+        ],
+        [
+          "courtyards_overlap|46995000|6505000|8c9ec0c9-6307-5f81-add0-14372634ee9a|4ecb37a7-2531-5497-8e95-a7a51574bcf1",
+          "Corner"
+        ],
+        [
+          "courtyards_overlap|80604886|24955000|4948dadb-e874-51b4-8f1b-ff5dd0b9e82e|b32b5a70-b411-5134-a6ce-726a3a28a1a3",
+          "Mounting hole"
+        ],
+        [
+          "courtyards_overlap|18035000|14355000|17649823-65e9-54a4-9b23-fa34566dc23d|7d86bb79-c7db-5e05-9f49-6760205ffb02",
+          "Crossing"
+        ],
+        [
+          "courtyards_overlap|29905000|14355000|581a7fba-26d7-51b2-b0b7-9505fac6a320|b22e6f06-e634-5985-a2cf-07b9dc936dc8",
+          "Crossing"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "courtyard_markers.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  }
+}

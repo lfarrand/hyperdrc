@@ -19,6 +19,8 @@ struct CreepBody {
     // Closed outline loops that aren't inside another (the board, or several boards on one
     // panel), each a polygon whose arcs are chorded outside the board.
     std::vector<std::vector<Vec>> outlines;
+    // Per outline, which edges are Bezier chords (empty for an ordinary loop).
+    std::vector<std::vector<bool>> outline_beziers;
     // Holes through the board: Edge.Cuts loops inside an outline (polygons chorded inside the
     // cutout, or round holes), and unplated holes and slots.
     std::vector<creep::Obstacle> holes;

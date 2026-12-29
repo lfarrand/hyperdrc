@@ -690,39 +690,57 @@ KICAD_CREEPAGE = re.compile(r"\(rule '(.*)' creepage ([-+\d.eE]+) mm; actual ([-
 NO_NET = "<no net>"
 
 
+def creepage_net(description):
+    """Read KiCad's displayed net, including brackets inside names such as DATA[0]/EN."""
+    if description.startswith("NPTH pad"):
+        return NO_NET
+    # A zone name or pad number can contain brackets too. The net precedes
+    # the layer or footprint, which can itself have a bracketed name.
+    text = re.sub(r"^(?:Zone '.*'|(?:PTH p|P)ad \S+) (?=\[)", "", description, flags=re.DOTALL)
+    suffix = " of " if description.startswith(("Pad ", "PTH pad ")) else " on "
+    name = re.search(r"\[(.*)\]" + suffix, text, re.DOTALL) or re.search(r"\[(.*)\]\Z", text, re.DOTALL)
+    if not name:
+        raise RuntimeError("KiCad creepage net not understood: %r" % description)
+    return name[1]
+
+
 def kicad_creepage(report, scope):
     """[(nets, rule, distance mm, severity)] for KiCad's creepage findings whose items are in
     `scope`. Nets from the items' descriptions ("Track [HV] on F.Cu"; "<no net>", which is also an
     unplated pad's, described with no net). Raises
-    RuntimeError for a finding whose description doesn't give its rule and distance."""
+    RuntimeError if the rule, distance or either net cannot be read."""
     out = []
     for v in report.get("violations", []):
         if v.get("type") != "creepage":
             continue
         items = v.get("items", [])
-        if not items or not in_scope(scope, "creepage", (i.get("uuid", "") for i in items)):
+        if len(items) != 2 or any(not item.get("uuid") for item in items):
+            raise RuntimeError("KiCad creepage witnesses not understood")
+        if not in_scope(scope, "creepage", (i["uuid"] for i in items)):
             continue
         m = KICAD_CREEPAGE.search(v.get("description", ""))
         if not m:
             # A finding that can't be read must not drop out of the comparison unnoticed.
             raise RuntimeError("KiCad creepage finding not understood: %r" % v.get("description", ""))
-        nets = []
-        for i in items:
-            d = i.get("description", "")
-            n = re.search(r"\[([^\]]*)\]", d)
-            # An unplated pad has no net, and KiCad names none ("NPTH pad of P1").
-            nets.append(n.group(1) if n else ("<no net>" if d.startswith("NPTH pad") else "?"))
+        nets = [creepage_net(i.get("description", "")) for i in items]
         out.append((tuple(sorted(nets)), m.group(1), float(m.group(3)), severity_label(v)))
     return out
 
 
 def hyperdrc_creepage(report, *, with_status=False):
     """Keep the confirmation status with its severity when matching paths by distance."""
-    def label(v):
+    out = []
+    for v in report.get("violations", []):
+        if v["type"] != "creepage":
+            continue
+        items = v["items"]
+        if len(items) != 2 or any(not isinstance(i.get("net"), str) for i in items):
+            raise ValueError("cannot read HyperDRC creepage nets")
+        nets = tuple(sorted(display_net(i["net"]) or NO_NET for i in items))
         severity = severity_label(v)
-        return (severity, bool(v.get("exclusion_unconfirmed"))) if with_status else severity
-    return [(tuple(sorted(i.get("net") or NO_NET for i in v["items"])), v.get("rule", ""), float(v["actual"]), label(v))
-            for v in report.get("violations", []) if v["type"] == "creepage"]
+        label = (severity, bool(v.get("exclusion_unconfirmed"))) if with_status else severity
+        out.append((nets, v.get("rule", ""), float(v["actual"]), label))
+    return out
 
 
 def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
@@ -734,17 +752,16 @@ def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
     as they come, which pairs as many as can be paired (taking the nearest first can leave two
     unpaired that an ordered pairing matches). Every finding has a key of its own: equal
     distances between the same nets under the same rule (two item pairs equally far apart) are
-    numbered, and a pair shares its number.
-
-    Where the two nets' copper touches or overlaps (a short, which both report as one), the
-    distance is 0, and hyperdrc says 0. KiCad's graph over overlapping shapes gives some small
-    number instead (0.0315 mm between two overlapping rounded pads, say), so one of our findings
-    at exactly 0 that is left over pairs with a KiCad finding of the same rule and nets that is
-    left over, whatever KiCad's distance."""
+    numbered, and a pair shares its number. The same tolerance applies at zero."""
+    # Compare the printed decimal distances. Binary subtraction can put a
+    # difference of exactly 1 um just outside the tolerance (4.801 - 4.8).
+    tol = Decimal(str(tol))
     groups = {}
     for side, recs in ((0, kicad), (1, ours)):
         for nets, rule, dist, sev in recs:
-            groups.setdefault((nets, rule), ([], []))[side].append((dist, sev))
+            if not 0 <= dist < float("inf"):
+                raise ValueError("invalid creepage distance")
+            groups.setdefault((nets, rule), ([], []))[side].append((Decimal(str(dist)), sev))
     kk, ok, ks, os_ = set(), set(), {}, {}
     for (nets, rule), (ka, oa) in sorted(groups.items()):
         ka, oa = sorted(ka), sorted(oa)
@@ -759,11 +776,6 @@ def creepage_keys(kicad, ours, tol=CREEPAGE_TOL_MM):
                 j += 1
             else:
                 i += 1
-        touching = [j for j, (d2, _) in enumerate(oa) if not used[j] and d2 == 0]
-        for i in range(len(ka)):
-            if match[i] is None and touching:
-                match[i] = touching.pop(0)
-                used[match[i]] = True
         seen = {}
 
         def key_of(label):

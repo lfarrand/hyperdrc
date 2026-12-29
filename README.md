@@ -76,9 +76,13 @@ narrow bore. HyperDRC marks the check incomplete if other copper is too close.
 CI checks the demo boards, the test boards, 200 fixed seeds and all previous failed seeds in
 [the regression list](tools/parity_seeds.json). A missed or extra
 finding fails the comparison. CI reports the results for the private MPS Switching Cell
-board separately. The job publishes only fixed labels and summary numbers. Each
-creepage model has its own row. If a run fails, times out or is incomplete, the
-row gives its status instead of a finding count. Both the CI job and
+board separately. The job publishes only fixed labels and summary numbers.
+The comparison reports how many copper graphics the reader skipped on each
+snapshot, even when other items make the check incomplete.
+Each creepage model has its own row. If a run fails, times out or is incomplete, the
+row gives its status instead of a finding count. For the pinned snapshot,
+each model must show at least one applied rule, net pair and creepage search
+before CI reports a count. Both the CI job and
 [`creepage_summary.py`](tools/creepage_summary.py) reject missing or invalid
 reports and measurements. The summary counts active findings, including those
 with an unconfirmed exclusion. A complete check with only confirmed exclusions
@@ -213,10 +217,10 @@ Use `--max-peak-rss-mb N` to fail the comparison if a peak exceeds N million byt
 if a measurement is unavailable.
 
 The comparison checks exclusions and their comments. It lists unconfirmed exclusions separately.
-Creepage is compared in KiCad's model
-(`--creepage-kicad`) and matched by rule, net pair and distance, because KiCad's witness items
-for equal paths vary between runs (and by rule and net pair alone where the two nets' copper
-touches: hyperdrc says 0 there, KiCad some small number). `--no-creepage` runs both checkers on
+The comparison uses KiCad's creepage model (`--creepage-kicad`). Equal paths can give
+different witness items between runs, so findings match by rule, displayed net pair
+and distance. The distances may differ by up to 1 µm, even when one is zero.
+`--no-creepage` runs both checkers on
 a copy of the board whose custom rules have their creepage constraints taken out, for boards
 where KiCad's creepage check runs out of memory; any creepage findings of hyperdrc's are then
 counted apart, not compared. Reports are deleted

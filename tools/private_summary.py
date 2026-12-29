@@ -17,24 +17,39 @@ def comparison(board):
     with tempfile.TemporaryDirectory() as folder:
         row = bench.bench_board(str(board), "build/hyperdrc", folder, "kicad-cli", no_creepage=True)
         report = bench.read_report(os.path.join(folder, board.stem + ".hyperdrc.json"))
-    if "error" in row or not complete(report, row.get("hyperdrc_exit_code")):
-        return None
+    code = row.get("hyperdrc_exit_code")
+    # An unrelated omission (e.g. copper text) need not hide the graphics total.
+    # A filtered run may never have read the graphics. Never infer zero from notes.
+    ok = complete(report, code)
+    partial = (type(code) is int and code in (2, 3) and isinstance(report, dict)
+               and report.get("complete") is False and creepage_summary.unfiltered(report))
+    if "error" in row or not (ok or partial):
+        return False, "Comparison incomplete."
+    stats = report["stats"]
+    graphics, items = stats["copper_graphics_not_checked"], stats["items_not_checked"]
+    if type(graphics) is not int or type(items) is not int or not 0 <= graphics <= items < 2**64:
+        raise ValueError("invalid graphics count")
+    total = " Unchecked copper graphics %d." % graphics
+    if not ok:
+        return False, "Comparison incomplete." + total
     c = row["compare"]
     counts = (c["both"], c["missed"], c["extra"], c["severity_diff"], c["capped"], c["overlap"],
-              c["creepage_unchecked"], report["threads"], report["stats"]["pairs_tested"])
+              c["creepage_unchecked"], report["threads"], stats["pairs_tested"])
     times = (row["hyperdrc_s"], row["kicad_s"], report["seconds"])
     if (not all(type(n) is int and n >= 0 for n in counts) or report["threads"] == 0
             or not all(measurement(t) for t in times)):
         raise ValueError("invalid summary")
-    return ("Matched %d, missed %d, extra %d, severity differences %d, beyond limit %d, "
-            "overlaps %d, creepage findings excluded %d, threads %d, pairs tested %d. "
-            "HyperDRC %.3f s, KiCad %.3f s, check %.3f s." % (counts + times))
+    return True, ("Matched %d, missed %d, extra %d, severity differences %d, beyond limit %d, "
+                  "overlaps %d, creepage findings excluded %d, threads %d, pairs tested %d. "
+                  "HyperDRC %.3f s, KiCad %.3f s, check %.3f s." % (counts + times) + total)
 
 
 def creepage_result(label, model, board, args):
     """Return a success flag and a row. Never copy diagnostic text into the row."""
     result = creepage_summary.run("build/hyperdrc", str(board), args, timeout=900, max_mb=5000)
-    return creepage_summary.checked_row(label, model, *result, show_resources=True)
+    # The pinned snapshot has applicable rules and nearby pairs. Losing the
+    # rule file must not look like agreement with its zero-finding reference.
+    return creepage_summary.checked_row(label, model, *result, show_resources=True, require_search=label == "Pinned")
 
 
 def main(mode):
@@ -58,9 +73,9 @@ def main(mode):
                         failed |= not ok
                         print(line, file=output, flush=True)
                     continue
-                summary = comparison(board)
-                failed |= summary is None
-                lines = ["### " + label, summary or "Comparison incomplete."]
+                ok, summary = comparison(board)
+                failed |= not ok
+                lines = ["### " + label, summary]
         except Exception:
             # Exceptions can contain board paths, rule names and diagnostics.
             if mode == "creepage":

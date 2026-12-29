@@ -136,20 +136,24 @@ def unconfirmed_zone_rule(finding, rules):
             and isinstance(rule.get("name"), str) and rule["name"] == finding.get("rule"))
 
 
-def complete(report, code):
-    """Validate the full, unfiltered report requested by both summary commands."""
-    if type(code) is not int or code not in (0, 2):
-        return False
-    if not isinstance(report, dict) or report.get("complete") is not True or "custom_rules" not in report:
-        return False
+def unfiltered(report):
+    """A partial selection can skip reading whole kinds of items."""
     # Both summaries request every check and all findings, without a baseline or a limit.
     if any(k in report for k in ("baseline", "included_severities", "severity_counts", "max_per_type", "removed")):
         return False
     checks = report.get("checks")
-    if (not isinstance(checks, dict) or checks.get("not_checked") != []
-            or not isinstance(checks.get("checked"), list)
-            or not all(isinstance(t, str) for t in checks["checked"])
-            or sorted(checks["checked"]) != sorted(bench.TYPES)):
+    return (isinstance(checks, dict) and checks.get("not_checked") == []
+            and isinstance(checks.get("checked"), list)
+            and all(isinstance(t, str) for t in checks["checked"])
+            and sorted(checks["checked"]) == sorted(bench.TYPES))
+
+
+def complete(report, code):
+    """Validate the full, unfiltered report requested by both summary commands."""
+    if type(code) is not int or code not in (0, 2):
+        return False
+    if (not isinstance(report, dict) or report.get("complete") is not True
+            or "custom_rules" not in report or not unfiltered(report)):
         return False
     rules = report["custom_rules"]
     if rules is not None and (not isinstance(rules, dict) or rules.get("complete") is not True
@@ -163,7 +167,7 @@ def complete(report, code):
                    for k in ("zones_not_checked", "net_lengths_unchecked",
                              "pair_gaps_unchecked", "pair_lengths_unchecked",
                              "track_lengths_unchecked", "track_joints_unchecked",
-                             "annular_widths_unchecked", "items_not_checked",
+                             "annular_widths_unchecked", "items_not_checked", "copper_graphics_not_checked",
                              "text_thickness_unchecked", "courtyards_not_checked"))
             or type(stats.get("parity_unchecked", 0)) is not int or stats.get("parity_unchecked", 0) != 0
             or any(k not in bench.TYPES or type(n) is not int or n < 0 for k, n in counts.items())):
@@ -213,7 +217,7 @@ def complete(report, code):
             and (code == 2) == bool(active) and {k: n for k, n in counts.items() if n} == dict(active))
 
 
-def checked_row(label, mode, code, report, seconds, peak, *, show_resources=False):
+def checked_row(label, mode, code, report, seconds, peak, *, show_resources=False, require_search=False):
     """Return success and a row. Both entry points require the same complete report."""
     def failed(reason):
         return False, "| %s | %s | %s | | | | | | |" % (label, mode, reason)
@@ -247,9 +251,12 @@ def checked_row(label, mode, code, report, seconds, peak, *, show_resources=Fals
             return failed("check failed")
         rules = report["custom_rules"]
         applied = sum(r["status"] == "applied" for r in rules["rules"]) if rules else 0
-        return True, "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, 0 not applied |" % (
-            label, mode, report["counts"].get("creepage", 0), stats["creepage_pairs"], stats["creepage_searches"],
-            timing["creepage"], seconds, peak, applied)
+        if require_search and not (applied and stats["creepage_pairs"] and stats["creepage_searches"]):
+            reason = "incomplete (no creepage search confirmed)"
+        else:
+            return True, "| %s | %s | %d | %d | %d | %.2f | %.2f | %.0f | %d applied, 0 not applied |" % (
+                label, mode, report["counts"].get("creepage", 0), stats["creepage_pairs"], stats["creepage_searches"],
+                timing["creepage"], seconds, peak, applied)
     if not show_resources:
         return failed(reason)
     # Only show process measurements on failure. The wrapper can time out before it reads RSS.

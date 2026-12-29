@@ -379,17 +379,22 @@ struct Board {
     std::vector<std::string> notes;         // things read approximately or skipped
     bool incomplete_geometry = false;      // some geometry is not fully checked
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
-    // Visible text, barcodes, tables and dimensions on copper layers, on the board or in
-    // footprints, that are not read yet (docs/PLAN.md, items 11 and 12). They are copper all the
-    // same: a check that depends on all the copper being there (creepage) is not complete while
-    // any exist.
+    // Copper the reader skipped, including graphics, visible text, barcodes, tables,
+    // dimensions and targets. Creepage needs all of it.
     std::size_t unread_copper = 0;
+    std::size_t copper_graphics_not_checked = 0;  // subset of unread_copper (PLAN item 10)
     // The item kinds that were read. The others are empty here, whatever the file has.
     Reads read = reads::kAll;
     bool unread_connections = false;  // board graphics absent from the connectivity graph
     // All of unread_copper, the items of an unknown kind and the scaled footprints. A note names
     // each kind. A board that has any is not proven clean.
     std::size_t items_not_checked = 0;
+
+    // A board assembled or edited in memory can have an absent parent.
+    const Footprint* footprint_at(int index) const {
+        const auto i = static_cast<std::size_t>(index);
+        return i < footprints.size() ? &footprints[i] : nullptr;
+    }
 
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0

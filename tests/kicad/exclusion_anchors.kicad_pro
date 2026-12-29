@@ -1,0 +1,114 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0,
+        "min_text_height": 0.75
+      },
+      "rule_severities": {
+        "missing_courtyard": "warning",
+        "track_not_centered_on_via": "error",
+        "track_dangling": "ignore",
+        "via_dangling": "ignore"
+      },
+      "drc_exclusions": [
+        [
+          "items_not_allowed|11000000|8000000|5aeb21aa-09be-56de-9402-9d594d9f9b54|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "missing_courtyard|10000000|10000000|c6192bde-d948-53fd-afe0-2fbb18feca17|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "items_not_allowed|26000000|8000000|62a3d329-1913-5269-bc90-b423e53bc1ab|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "missing_courtyard|25000000|10000000|eec67fd4-14d5-5ba3-a5e8-a2da767eec59|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "items_not_allowed|41000000|8000000|c19bae5a-8dd7-5574-bdad-e4afa81239fe|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "missing_courtyard|40000000|10000000|fce4a39f-5871-5aaf-a2f2-57b3e4dd485c|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "malformed_courtyard|58000000|8025000|71a9dfab-e921-54da-9cf9-9fc987f794ed|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "pth_inside_courtyard|80000000|10000000|efd03943-f6c0-565e-b9de-251c94133fb7|e3f80e21-99a9-5918-a410-7f5194dd22f4",
+          "Exact anchor"
+        ],
+        [
+          "npth_inside_courtyard|95000000|10000000|a7050c6d-5708-50f5-92fa-b6257e596ac4|21084977-3381-5e75-84c5-b158a4bdb0d5",
+          "Exact anchor"
+        ],
+        [
+          "track_not_centered_on_via|10200000|25000000|f48a94a4-3e82-5064-b649-cbe668a22594|354492f3-d0ea-5231-80d0-edde6e1f9e3a",
+          "Exact anchor"
+        ],
+        [
+          "track_on_post_machined_layer|25000000|25000000|ed1e8eb0-faf9-5932-8f2e-85ae712a237d|789961a8-bac6-502b-932d-dfc035d92f85",
+          "Exact anchor"
+        ],
+        [
+          "track_on_post_machined_layer|39000000|25000000|71e68461-52b3-516e-ae8e-384cd2e46a93|4c7ec6ae-840f-5f47-b50c-15c53c92dd68",
+          "Exact anchor"
+        ],
+        [
+          "isolated_copper|55000000|22000000|f6de14df-432c-513c-ac7d-ed3f86c7f779|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "text_height|10000000|42000000|fa8b584b-ea97-5c1f-b578-5a0449274644|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "missing_courtyard|80000000|50000000|20e12c0e-6cae-5caa-9c7a-73345994a064|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "missing_courtyard|80000000|40000000|487da198-0df4-5473-97d5-04869b0137ce|00000000-0000-0000-0000-000000000000",
+          "Exact anchor"
+        ],
+        [
+          "unconnected_items|80000000|40000000|4c7ec6ae-840f-5f47-b50c-15c53c92dd68|fa8b584b-ea97-5c1f-b578-5a0449274644",
+          "Exact anchor"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "exclusion_anchors.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  }
+}

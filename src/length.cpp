@@ -250,14 +250,17 @@ std::optional<NetLength> measure_length(const Board& b, const Connectivity& c, c
         if (net != -1 && node.net != net) return std::nullopt;
         net = node.net;
         if (node.kind == CopperKind::Track) {
+            if (static_cast<std::size_t>(node.index) >= b.tracks.size()) return std::nullopt;
             const Track& t = b.tracks[node.index];
             if (!joint_in_reach(t) || t.layer < 0 || t.layer >= 64) return std::nullopt;
             if (t.arc && (!in_reach(t.mid) || t.width > 1e9 || ArcShape(t.a, t.mid, t.b, t.width).large()))
                 return std::nullopt;
             tracks.push_back(node.index);
         } else if (node.kind == CopperKind::Via) {
+            if (static_cast<std::size_t>(node.index) >= b.vias.size()) return std::nullopt;
             vias.push_back(node.index);
         } else if (node.kind == CopperKind::Pad) {
+            if (static_cast<std::size_t>(node.index) >= b.pads.size()) return std::nullopt;
             pads.push_back(node.index);
         }
     }
@@ -298,11 +301,15 @@ std::optional<NetLength> measure_length(const Board& b, const Connectivity& c, c
             for (Id id : g.neighbours(g.via(i))) {
                 const auto& node = g.nodes[id];
                 if (node.kind != CopperKind::Pad) continue;
+                if (static_cast<std::size_t>(node.index) >= b.pads.size()) return std::nullopt;
                 const Pad& pad = b.pads[node.index];
                 if (!pad.layers) return std::nullopt;
-                const int layer = pad.attr == PadAttr::SMD || pad.attr == PadAttr::Connector
-                                      ? std::countr_zero(pad.layers)
-                                      : (b.footprints[pad.footprint].back ? static_cast<int>(b.copper_layers.size()) - 1 : 0);
+                int layer = std::countr_zero(pad.layers);
+                if (pad.attr != PadAttr::SMD && pad.attr != PadAttr::Connector) {
+                    const auto* fp = b.footprint_at(pad.footprint);
+                    if (!fp) return std::nullopt;
+                    layer = fp->back ? static_cast<int>(b.copper_layers.size()) - 1 : 0;
+                }
                 if (layer < 0 || layer >= 64 || (side >= 0 && side != layer)) return std::nullopt;
                 side = layer;
             }

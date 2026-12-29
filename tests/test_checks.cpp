@@ -265,6 +265,35 @@ TEST_CASE("a quote inside a skipped atom does not hide the items after it", "[ch
         }
 }
 
+TEST_CASE("a quote inside a footprint graphic atom does not hide a later copper layer", "[checks]") {
+    // Regression for fuzz_board crash-3a395e2f: keep_in_footprint must match scan::starts_string
+    // so an unquoted atom containing '"' (like GND") does not swallow a later (layer "F.Cu").
+    Pcb p;
+    p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND", "t1");
+    p.raw(R"((footprint "L:U" (layer "F.Cu") (at 0 0)
+        (fp_line (start 0 0.25) (end 10 0.25) (stroke (width 0.2))
+            (layer "F.CrtYd" "" GND") (layer "F.Cu"))
+        (fp_line (start 0 2) (end 10 2) (stroke (width 0.2))
+            (layer "F.CrtYd") ("layer" "F.Cu"))))");
+    const std::string text = p.str();
+    const Board full = read_board(text);
+    REQUIRE(full.graphics.size() == 2);
+    const Board partial = read_board(text, nullptr, 0, reads::kNetItems | reads::kZoneFills);
+    CHECK(partial.graphics.size() == 2);
+    DrcOptions o;
+    o.threads = 1;
+    const DrcResult rf = run_drc(full, Rules{}, o);
+    o.checks = CheckSet::none();
+    o.checks.add(vt::kClearance);
+    const DrcResult rp = run_drc(partial, Rules{}, o);
+    std::vector<std::string> want, got;
+    for (const auto& v : rf.violations)
+        if (std::string_view(v.type) == vt::kClearance) want.push_back(describe(full, v));
+    for (const auto& v : rp.violations) got.push_back(describe(partial, v));
+    REQUIRE_FALSE(want.empty());
+    CHECK(got == want);
+}
+
 TEST_CASE("the checker refuses a board that was read without what a check needs", "[checks]") {
     DrcOptions o;
     o.threads = 1;

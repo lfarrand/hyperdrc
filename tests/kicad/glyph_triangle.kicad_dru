@@ -1,0 +1,2 @@
+(version 1)
+(rule glyph (layer "F.Fab") (constraint text_thickness (min 0.000002mm)))

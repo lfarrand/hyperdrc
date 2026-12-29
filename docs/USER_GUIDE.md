@@ -263,6 +263,19 @@ confirm the marker when one end of the track faces the arc and the track
 runs away from the circle. This includes arcs on rotated footprints. The
 marker can be on the track or on the arc.
 
+A custom disallow rule uses the position of the board or footprint graphic.
+Size and mirror checks use the anchor of the text, field, text box, dimension
+or table cell. A missing courtyard uses the footprint position. A hole in
+a courtyard uses the pad position. For a track on a post-machined layer,
+KiCad marks the first end that hits the original via or pad. If neither end
+hits, it marks the midpoint between the ends.
+
+For copper and hole clearance, HyperDRC can also confirm markers on
+straight-edged graphics and custom pads, chamfered pads, and a single
+rectangular fill less than 10 mm wide and high. Equal distances to two
+parts of a fill must give the same marker. In a rectangular keepout,
+HyperDRC can confirm a surface-mount pad with one shape across layers.
+
 **Limits.** HyperDRC must calculate the position of KiCad's marker to the nanometre. For some
 findings it cannot. If an exclusion in the project names the type and the items of such a finding,
 HyperDRC does not guess: the finding stays in the counts and in the exit code, it has
@@ -277,22 +290,21 @@ This applies to
   Paths of equal length can end at different points. If the project names a different
   pair of round pads with the same direct distance on the same nets and layer, HyperDRC
   also marks the exclusion as unconfirmed when the marker position and item order match.
-- other graphic collisions, dimensions and table cells. For a custom disallow rule,
-  HyperDRC checks the position of a board graphic, a footprint line, a footprint
-  polygon or a three-point footprint arc. A rotation can put the marker at
-  two adjacent nanometres on different systems. HyperDRC keeps the finding
-  active in this case. Other footprint graphics stay unconfirmed. Size and mirror checks use
-  the anchor of the text, field or text box, including boxes with saved glyphs.
-- missing connections. KiCad matches one exclusion at the source position, independent
-  of the item IDs. The source can change with the choice of connections.
+- graphic collisions on footprints turned by other than a multiple of 90 degrees,
+  apart from the arc case above. Even for a disallow rule, a rotation tie can
+  move the marker by 1 nm between systems.
+- missing connections unless each separate group is a single via or a pad
+  with one unoffset shape, the net has two groups and the source is unique.
+  KiCad consumes one exclusion at the source position, regardless of the item IDs.
 - length, skew, via count and uncoupled length findings when KiCad can choose
   different items for the marker.
-- courtyard findings (`courtyards_overlap`, `pth_inside_courtyard`, `npth_inside_courtyard`,
-  `malformed_courtyard`, `missing_courtyard`), tracks on post-machined layers, and
-  track ends not centred on a via.
-- other arc track collisions and collisions with a zone, a curved outline piece,
-  or a chamfered or custom pad.
-- pads, zones and footprints in a keepout, and arc tracks in a keepout.
+- tracks with several possible vias or post-machined neighbours, or an uncertain pad hit.
+- courtyard overlaps except at zero clearance on simple rectangles and circles
+  with a known triangle order. A malformed courtyard needs straight lines
+  placed at a multiple of 90 degrees.
+- other arc collisions, curved outlines, complex fills, custom pads with arcs,
+  and zones against each other.
+- other pads, zones, footprints and arc tracks in a keepout.
   For a zone, KiCad can test the outline or the fill first. If the order
   changes the marker, HyperDRC keeps the finding active. A rule with
   `(severity exclusion)` can also be uncertain, even if the project has
@@ -622,7 +634,8 @@ HyperDRC leaves it untouched and reports a write error.
   "stats": {"track_items": 22151, "vias": 3235, "track_joints_unchecked": 0,
             "track_lengths_unchecked": 0, "annular_widths_unchecked": 0,
             "outline_items": 6, "shapes": 34039,
-            "pairs_tested": 220935, "footprints": 1125, "pads": 4862, "zones": 131, "zones_not_checked": 0, "items_not_checked": 0},
+            "pairs_tested": 220935, "footprints": 1125, "pads": 4862, "zones": 131,
+            "zones_not_checked": 0, "items_not_checked": 0, "copper_graphics_not_checked": 0},
   "rules": {"clearance": 0.1, "min_clearance": 0.1, "...": 0},
   "custom_rules": {"file": "board.kicad_dru", "complete": true, "errors": [],
                    "rules": [{"name": "85_ohm_inner", "line": 4, "status": "applied", "why": []}]},
@@ -860,7 +873,10 @@ Read these limits before you use one of these reports as a sign-off:
 - Silkscreen overlap and clearance and solder mask bridges.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
-footprints and the items of an unknown kind.
+footprints and the items of an unknown kind. Of these, `copper_graphics_not_checked`
+counts individual board and footprint graphics the reader skipped on copper layers.
+It excludes copper text and graphics read for other checks but omitted from creepage.
+Use a run with all checks selected, since a filtered run may skip reading graphics.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
 order these are coming in. Beyond KiCad's bundled demos, `tools/corpus.py` also checks a weekly

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #include "item_shape.hpp"
 
@@ -77,11 +78,11 @@ private:
         const CoreShape start = disc(t.a, reach), end = disc(t.b, reach);
         shapes_.clear();
         switch (n.kind) {
-            case CopperKind::Graphic: graphic_shapes(b_.graphics[i], shapes_); break;
+            case CopperKind::Graphic: graphic_shapes(b_.graphics.at(i), shapes_); break;
             case CopperKind::Island: {
                 // Every island of the zone on the layer counts, not only the connected one.
                 Ends hit;
-                for (const ZoneFill& f : b_.zones[i].fills) {
+                for (const ZoneFill& f : b_.zones.at(i).fills) {
                     if (f.layer != t.layer || f.poly.empty()) continue;
                     CoreShape fill;
                     fill.poly = &f.poly;
@@ -91,7 +92,7 @@ private:
                 return hit;
             }
             case CopperKind::Track: {
-                const Track& o = b_.tracks[i];
+                const Track& o = b_.tracks.at(i);
                 if (o.curved) {
                     // SHAPE_ARC::Collide: a distance in whole nanometres, touching included.
                     const double r = reach + std::floor(o.width / 2);
@@ -103,12 +104,12 @@ private:
             }
             // A via or a plated pad without its pad on this layer is its bare hole.
             case CopperKind::Via: {
-                const Via& v = b_.vias[i];
+                const Via& v = b_.vias.at(i);
                 shapes_.push_back(v.bores.on(t.layer) ? bore_core(v) : via_shape(v, !(c_.via[i] >> t.layer & 1u), t.layer));
                 break;
             }
             case CopperKind::Pad: {
-                const Pad& p = b_.pads[i];
+                const Pad& p = b_.pads.at(i);
                 if (p.bores.on(t.layer)) {
                     shapes_.push_back(bore_core(p));
                     break;
@@ -129,6 +130,8 @@ private:
 }  // namespace
 
 std::vector<Dangling> find_dangling(const Board& b, const Connectivity& c) {
+    if (b.tracks.size() != c.graph.tracks || b.vias.size() != c.graph.vias)
+        throw std::invalid_argument("board and copper graph have different track or via counts");
     std::vector<Dangling> out;
     Finder f(b, c);
     Vec pos;

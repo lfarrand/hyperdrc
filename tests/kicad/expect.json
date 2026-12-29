@@ -36,6 +36,14 @@
         "track_dangling/warning": 14
       }
     },
+    "arc_chord_shorts": {
+      "why": "The middle point of each 0.5 mm arc is 1 nm off the chord. KiCad treats it as a segment. Tracks ending 0, 75 and 125 \u00b5m from the chord give two shorts and one clearance error.",
+      "kicad": {
+        "clearance/error": 1,
+        "shorting_items/error": 2,
+        "track_dangling/warning": 4
+      }
+    },
     "arc_rect_limits": {
       "why": "At a pad with straight sides, only the arc 1 nm below the effective clearance of 199500 nm fails. The arcs at the limit and 1 nm above it pass.",
       "kicad": {
@@ -265,6 +273,13 @@
         "tracks_crossing/error": 1
       }
     },
+    "courtyard_markers": {
+      "why": "KiCad shrinks each rectangle by 5 um. It marks the intersection of the first rectangle's right edge and the second rectangle's top edge. The front and back markers match. A circle against a rectangle uses the first triangle collision on the shrunk polygon. Where two edges cross the top of the first rectangle, the right crossing matches and the left one does not. A displacement of 1 nm on either axis or reversed UUIDs keeps the finding active.",
+      "kicad": {
+        "courtyards_overlap/error": 4,
+        "courtyards_overlap/error (excluded)": 4
+      }
+    },
     "courtyards": {
       "why": "courtyards are shrunk by 5 um and then overlap when they touch (10 um into each other as drawn, not 1 nm less); front ones meet front ones only, and a pair that overlaps on both sides is two findings; one inside the hole of a ring is apart from it; an open one gives a finding for each gap (two when a side is not there, and two for three lines apart) and takes no part in the other tests; one that crosses itself is not shrunk, gives a finding for each crossing (five for a star), and its middle counts against a courtyard but not against a hole; ends up to 20 um apart are joined; one that the shrink leaves nothing of is missing; allow_missing_courtyard exempts a footprint; a pad's hole in another footprint's courtyard on either side is one finding (none for a heat sink pad or a via); courtyard_clearance rules ask for more, and one below 0 or ignored turns off overlaps and holes; a malformed footprint is in no area; KiCad misses some crossings, and a bow tie with equal halves then keeps one of them, by the order of its lines; the overlap test uses triangles, so a courtyard that the shrink leaves 20 nm wide overlaps nothing, and one of 40 nm only if it is wide and not tall (by the order of its corners)",
       "kicad": {
@@ -322,6 +337,12 @@
         "track_dangling/warning": 4
       }
     },
+    "creep_bezier": {
+      "why": "Only the straight side of the first cutout supplies corners, giving a 3.4721 mm path. The other cutouts have two Bezier sides. KiCad rejects the direct path through the second by its midpoint and accepts the 5 mm step through the third.",
+      "kicad": {
+        "creepage/error": 2
+      }
+    },
     "creep_block": {
       "why": "a track of a third net blocks KiCad's paths (it can't cross a track's centre line, and bends only at edges and the two nets' copper): HV to LV unreported; HV to the track 4.4 mm",
       "kicad": {
@@ -373,7 +394,7 @@
       }
     },
     "creep_gap": {
-      "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported, 7.8 mm not",
+      "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported between DATA[0]/EN and DATA[0]/CLK, 7.8 mm not",
       "kicad": {
         "creepage/error": 1,
         "track_dangling/warning": 4
@@ -466,6 +487,12 @@
     },
     "creep_round": {
       "why": "a round board drawn as two arcs with a round cutout between the pads: the cutout is a hole, so round it, 5.1017 mm < 6 mm, not 5 mm straight (review of #16)",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_round_board": {
+      "why": "A circular board contains a cutout made from a line and a reversed Bezier curve. The path between two round pads just touches their common endpoint and measures 3 mm.",
       "kicad": {
         "creepage/error": 1
       }
@@ -585,6 +612,20 @@
         "creepage/error": 1,
         "track_dangling/warning": 1,
         "via_dangling/warning": 1
+      }
+    },
+    "creep_wall_paths": {
+      "why": "KiCad finds one front-face creepage violation around a circular cutout. The back pads also exercise blocked paths over the rim and copper extending over a cutout in the separate physical run.",
+      "kicad": {
+        "copper_edge_clearance/error": 3,
+        "creepage/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 2
+      }
+    },
+    "creep_wall_visibility": {
+      "why": "The pads are on opposite faces, so KiCad finds no creepage violation. In the physical model two staggered slots block straight paths from corners to the wall.",
+      "kicad": {
+        "nonmirrored_text_on_back_layer/warning": 1
       }
     },
     "creep_zero_tracks": {
@@ -722,6 +763,21 @@
         "unconnected_items/error": 49
       }
     },
+    "exclusion_anchors": {
+      "why": "Footprint shapes, dimension, courtyard faults, holes, post-machining, an off-centre via and an island use their own anchors. A missing connection between two pads matches by position with unrelated IDs.",
+      "kicad": {
+        "isolated_copper/warning (excluded)": 1,
+        "items_not_allowed/error (excluded)": 3,
+        "malformed_courtyard/error (excluded)": 1,
+        "missing_courtyard/warning (excluded)": 5,
+        "npth_inside_courtyard/error (excluded)": 1,
+        "pth_inside_courtyard/error (excluded)": 1,
+        "text_height/warning (excluded)": 1,
+        "track_not_centered_on_via/error (excluded)": 1,
+        "track_on_post_machined_layer/error (excluded)": 2,
+        "unconnected_items/error (excluded)": 1
+      }
+    },
     "exclusion_creepage_tie": {
       "why": "Two HV pads have the same 3 mm gap to the LV pad. KiCad can select either path. The project excludes both markers, so KiCad always excludes its one finding.",
       "kicad": {
@@ -741,6 +797,17 @@
         "copper_edge_clearance/error (excluded)": 5,
         "hole_to_hole/warning (excluded)": 3,
         "unconnected_items/error": 38
+      }
+    },
+    "exclusion_shapes": {
+      "why": "A stroke, polygon, Bezier curve, custom and chamfered pads, pad keepouts and a filled zone. The same via has separate copper and hole markers. A footprint line shorts a track.",
+      "kicad": {
+        "clearance/error (excluded)": 8,
+        "copper_edge_clearance/error (excluded)": 1,
+        "hole_clearance/error (excluded)": 2,
+        "isolated_copper/warning": 1,
+        "items_not_allowed/error (excluded)": 2,
+        "shorting_items/error (excluded)": 1
       }
     },
     "exclusions": {
@@ -853,10 +920,22 @@
         "unconnected_items/error": 2
       }
     },
+    "glyph_inscribed": {
+      "why": "At a 1 nm minimum KiCad offsets by zero. The first triangular hole has all vertices on its outline and becomes a separate outline in Clipper. The second touches at one corner and stays a hole.",
+      "kicad": {
+        "text_thickness/warning": 1
+      }
+    },
     "glyph_stroke": {
       "why": "The three crossbars of the saved letters H are 1, 10 and 12 nm wider than the 0.1 mm limit. After KiCad shrinks the outlines, it splits the first two crossbars and reports two thin strokes. The last letter stays in one piece.",
       "kicad": {
         "text_thickness/warning": 2
+      }
+    },
+    "glyph_triangle": {
+      "why": "The vertices of the triangular hole in a cached glyph are 2 nm from the square outline. At a minimum thickness of 2 nm the inset and expanded hole touch. KiCad reports one warning.",
+      "kicad": {
+        "text_thickness/warning": 1
       }
     },
     "graphic_bores": {
@@ -1085,6 +1164,12 @@
         "track_width/error": 2,
         "track_dangling/warning": 2,
         "via_dangling/warning": 6
+      }
+    },
+    "netclass_braces": {
+      "why": "Escaped opening braces make the closing brace a literal that can repeat. Compare a range, a count and a letter, a bus index with lookahead and a backreference to the eighth capture. Six of the nine via pairs take the larger clearance on both layers.",
+      "kicad": {
+        "clearance/error": 12
       }
     },
     "netclass_patterns": {

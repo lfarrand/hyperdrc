@@ -44,6 +44,7 @@ struct Run {
     Vec a, b;
     Vec c;
     double r = 0, from = 0, turn = 0;
+    bool bezier = false;
 };
 
 Run run_of(const EdgeSeg& e, bool reversed) {
@@ -77,11 +78,16 @@ std::vector<Vec> rough_loop(const std::vector<Run>& runs) {
 
 // The loop's corners, arcs chorded: outside the circle (corners where tangents meet) when
 // `outside`, else on it. The last point is not repeated.
-std::vector<Vec> chord_loop(const std::vector<Run>& runs, bool outer) {
+std::vector<Vec> chord_loop(const std::vector<Run>& runs, bool outer, std::vector<bool>& beziers) {
+    beziers.clear();
     // Orientation first, from a fine sampling.
     const bool ccw = signed_area(rough_loop(runs)) > 0;
     std::vector<Vec> out;
     for (const Run& r : runs) {
+        if (r.bezier) {
+            beziers.resize(out.size(), false);
+            beziers.push_back(true);
+        }
         out.push_back(r.a);
         if (!r.arc) continue;
         // The material is left of travel on a counter-clockwise outer loop and right of it on a
@@ -99,6 +105,7 @@ std::vector<Vec> chord_loop(const std::vector<Run>& runs, bool outer) {
             for (int k = 1; k < n; ++k) out.push_back(polar(r.c, r.r, r.from + d * k));
         }
     }
+    if (!beziers.empty()) beziers.resize(out.size(), false);
     return out;
 }
 
@@ -111,6 +118,7 @@ CreepBody creep_body(const Board& b, double max_error) {
     std::vector<bool> used(n, false);
     struct Loop {
         std::vector<Run> runs;
+        std::vector<bool> beziers;
         bool circle = false;
         Vec c;
         double r = 0;
@@ -121,7 +129,7 @@ CreepBody creep_body(const Board& b, double max_error) {
         const EdgeSeg& e = b.edges[i];
         used[i] = true;
         if (e.curved && std::abs(e.geom.sweep) >= 2 * kPi - 1e-9) {
-            loops.push_back({{}, true, e.geom.c, e.geom.r});
+            loops.push_back({{}, {}, true, e.geom.c, e.geom.r});
             continue;
         }
         Loop l;
@@ -132,7 +140,7 @@ CreepBody creep_body(const Board& b, double max_error) {
             }
             auto pts = bezier_points(edge.a, edge.controls->first, edge.controls->second, edge.b, max_error);
             if (reverse) std::reverse(pts.begin(), pts.end());
-            for (std::size_t k = 1; k < pts.size(); ++k) l.runs.push_back({false, pts[k - 1], pts[k], {}});
+            for (std::size_t k = 1; k < pts.size(); ++k) l.runs.push_back({false, pts[k - 1], pts[k], {}, 0, 0, 0, true});
         };
         append(e, false);
         const Vec start = l.runs.front().a;
@@ -180,7 +188,7 @@ CreepBody creep_body(const Board& b, double max_error) {
     // curved edge outside the board).
     std::vector<std::vector<Vec>> fine(loops.size());
     for (std::size_t i = 0; i < loops.size(); ++i)
-        if (!loops[i].circle) fine[i] = chord_loop(loops[i].runs, true);
+        if (!loops[i].circle) fine[i] = chord_loop(loops[i].runs, true, loops[i].beziers);
     auto holds = [&](std::size_t j, Vec p) {
         if (loops[j].circle) return length(p - loops[j].c) < loops[j].r;
         return fine[j].size() >= 3 && inside(fine[j], p);
@@ -199,16 +207,21 @@ CreepBody creep_body(const Board& b, double max_error) {
                 full.r = loops[i].r;
                 full.a = full.b = polar(full.c, full.r, 0);
                 full.turn = 2 * kPi;
-                body.outlines.push_back(chord_loop({full}, true));
+                body.outlines.push_back(chord_loop({full}, true, body.outline_beziers.emplace_back()));
             } else {
                 body.holes.push_back({loops[i].c, loops[i].c, loops[i].r, {}, creep::kicad::cutout_polygon(loops[i].c, loops[i].r, max_error), max_error});
             }
             continue;
         }
-        std::vector<Vec> poly = outer ? fine[i] : chord_loop(loops[i].runs, false);  // fine[i] is still needed for later loops
+        std::vector<Vec> poly = outer ? fine[i] : chord_loop(loops[i].runs, false, loops[i].beziers);  // fine[i] is still needed for later loops
         if (poly.size() < 3) continue;
-        if (outer) body.outlines.push_back(std::move(poly));
-        else body.holes.push_back({{}, {}, 0, std::move(poly)});
+        if (outer) {
+            body.outlines.push_back(std::move(poly));
+            body.outline_beziers.push_back(std::move(loops[i].beziers));
+        } else {
+            body.holes.push_back({{}, {}, 0, std::move(poly)});
+            body.holes.back().beziers = std::move(loops[i].beziers);
+        }
     }
     // Unplated holes go through the board.
     for (const Pad& p : b.pads)

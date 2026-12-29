@@ -82,6 +82,9 @@ struct Obstacle {
     // round cutout with a radius below half its maximum error: then only the crossings count.
     std::vector<Vec> kicad_poly{};
     double kicad_error = 0;  // nm, KiCad's maximum error for that polygon. 0: tested exactly
+    // When present, entry i marks the side from poly[i] to the next vertex
+    // as a Bezier chord. KiCad uses these only for the midpoint test.
+    std::vector<bool> beziers{};
 };
 
 struct Surface {
@@ -100,6 +103,7 @@ struct Surface {
     // circles and arc tracks), so overlapping or crossing copper is measured as KiCad measures
     // it, not as 0.
     bool kicad = false;
+    std::vector<bool> outline_beziers{};  // as Obstacle::beziers, for outline
 };
 
 constexpr int kWall = -1;       // Step::face of a step across a wall

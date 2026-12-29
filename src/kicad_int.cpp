@@ -381,11 +381,14 @@ I arc_distance(const Ring& a, const Ring& b, double ar, double br) {
 }  // namespace
 
 std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segment, I limit, double actual) {
-    if (!arc.curved || arc.arc.line || segment.curved || !(arc.arc.r > 0 && arc.arc.r <= 1e9) ||
+    if (!arc.curved || arc.arc.line || segment.curved || !(arc.arc.r > 0 && !kicad_large_circle(arc.arc.r)) ||
         !(limit > 0 && arc.r >= 1 && segment.r >= 1 && static_cast<double>(limit) + arc.r + segment.r <= 1e9))
         return std::nullopt;
-    for (Vec v : {arc.arc.c, arc.arc.s, arc.arc.e, arc.arc.mid, segment.a, segment.b})
-        if (!(std::abs(v.x) <= 1e9 && std::abs(v.y) <= 1e9)) return std::nullopt;
+    // A shallow arc can have its centre outside the board. Bound the
+    // differences used in the integer products, including those to the centre.
+    for (Vec v : {arc.arc.s, arc.arc.e, arc.arc.mid, segment.a, segment.b})
+        if (!(std::abs(v.x) <= 1e9 && std::abs(v.y) <= 1e9 &&
+              std::abs(v.x - arc.arc.c.x) <= 2e9 && std::abs(v.y - arc.arc.c.y) <= 2e9)) return std::nullopt;
 
     const Ring a(arc);
     if (a.r != static_cast<I>(kicad_norm(vec(sub(a.s, a.c))))) return std::nullopt;
@@ -397,7 +400,9 @@ std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segme
     if (dot(sub(q, p), sub(p, a.c)) <= 0 || d <= sq(a.r + half + a.width)) return std::nullopt;
     if (a.disc(clearance)) {
         // SHAPE_CIRCLE puts the marker on the segment, without the arc width.
-        if (a.r < clearance || !collides(d, clearance, a.r, 0) || static_cast<double>(isqrt(d) - a.r - half) != actual)
+        // The inner radius test squares the difference even when negative.
+        const I inner = static_cast<I>(arc.arc.r - static_cast<double>(clearance));
+        if (norm2(sub(q, a.c)) < sq(inner) || !collides(d, clearance, a.r, 0) || static_cast<double>(isqrt(d) - a.r - half) != actual)
             return std::nullopt;
         return p;
     }

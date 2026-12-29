@@ -231,6 +231,10 @@ nanometres with square joins and simplifies it. A change in the number of outlin
 or holes is a finding. Otherwise it expands the result by the same distance and
 unites the paths with positive winding. For nonzero original area, a change of
 more than 10% is a finding. The first failing glyph gives one finding for the box.
+For this check KiCad uses Clipper's polygon tree exactly as returned. When every
+vertex of a hole lies on the outline, Clipper can put that hole at the top level.
+KiCad then sees a change in topology even at a 1 nm minimum, where the offset is
+zero (`glyph_inscribed`). Other polygon operations still repair misplaced holes.
 
 `parsePCB_TEXT` calls `SetVisible` on plain board text. Footprint placement sets the
 text angle. Both operations clear the saved glyphs. In a test with KiCad 10.0.9,
@@ -729,9 +733,24 @@ One finding here can be two or more markers in KiCad (a pair on two layers, a co
 finding): it is excluded if each of them is. KiCad stops at the first outline piece that is too
 near an item, in the order of its search tree, thus each of those must be excluded. If HyperDRC
 cannot know a position, or which of two outline pieces KiCad takes, the finding keeps its place in
-the count (`Violation::kUnconfirmed`): zone fills, arcs, chamfered and custom pads, keepouts for
-other items than tracks and vias, items more than 1 m from the origin, and creepage paths that
-HyperDRC cannot confirm.
+the count (`Violation::kUnconfirmed`). The [user guide](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad)
+lists the limits.
+
+For `unconnected_items` KiCad consumes a marker by source position alone.
+For two single anchors, `RN_NET::compute` starts with the smaller X, then Y.
+`ExclusionPass` checks that no other anchor or duplicate marker competes
+for that source. For tracks on post-machined layers, KiCad tests both
+ends against the original item in order and otherwise marks the midpoint.
+A second possible neighbour can change the item ID in memory order.
+
+For a courtyard gap between lines, `Gaps::middle` applies the two half
+widths to the nearest points in sequence before rounding their midpoint.
+For a zero-clearance courtyard overlap, `courtyard_marker` needs KiCad's
+first triangle collision. Only this calculation uses Clipper2 to shrink
+and simplify the contours in order. A rectangular pad keepout also needs
+the triangle order after simplification. A small rectangular fill uses
+the saved vertices. HyperDRC checks the gap and rejects a tie at different
+points because the zone search tree can visit either triangle first.
 
 KiCad places a custom disallow marker at the position of a copper graphic on the board.
 When rotating a footprint, first divide π by 180. Then multiply the angle
@@ -745,7 +764,8 @@ double for placement. If the adjacent value on the other side of the
 series result can move the marker, HyperDRC keeps the finding active.
 A three-point footprint arc uses the placed centre for the disallow marker.
 KiCad places a size or mirror marker at the anchor
-of plain board text. HyperDRC checks these positions to 1 nm.
+of the text. A dimension uses its first point and the nested text ID.
+A table cell uses its own ID and its box anchor.
 
 For clearance between a straight track and a routed or drawn three-point arc,
 `arc_segment_marker` uses the copper geometry. The track must run away from
@@ -754,8 +774,13 @@ arc test, the projections of the centre and both arc ends must all give
 that track end. The far end must miss. KiCad then marks the point on the
 arc and truncates the board coordinates to whole nm. HyperDRC also checks
 the gap. If a tie can move an arc end, the clearance stays active.
-The disallow marker still uses the centre. Other graphic collisions
-stay active.
+The disallow marker still uses the centre. A shallow arc can have a centre
+more than 1 m away. The integer products are bounded by coordinate differences.
+For a nearly closed arc the disc test squares the inner radius even if negative.
+For graphics and custom pads, `MarkerFinder::parts` keeps the order of
+the effective shapes, including the filled area before its strokes and the
+pad anchor before its primitives. Chamfered pads use `pad_polygon` with the
+project tolerance.
 
 A copper graphic is outside the creepage search. On a board with one, HyperDRC
 keeps a creepage finding active. For a direct path between two round pads on
@@ -1064,7 +1089,9 @@ is never built: cores further than the limit from every other conductor's box, a
 lower bound (to the source or a bridge, and to the target or a bridge) is over it, wall pieces
 no path can reach. Cores sit on a grid as wide as the limit, so every query sees only those
 that can matter; big polygons get a banded point-in-polygon index. Barriers, outline edges
-and obstacles sit on a grid too, so testing a straight step looks only at those near it. A
+and obstacles sit on a grid too. For up to 16 entries in the physical model, the engine
+tests their boxes directly. Both faces share the same obstacles, so each wall piece reuses
+the ranges visible from a corner at the same position over the same interval. A
 wall crossing whose end is a conductor sees only the conductor's cores that can be nearest to
 that wall piece, and is skipped when the conductor's nearest core (from the grid) is out of
 reach. Barriers (zero-width lines
@@ -1107,6 +1134,12 @@ items (so the two faces can be asked different amounts), each outer face by itse
 Copper with no net is one more net in KiCad's model; in the physical one each such item is a
 conductor of its own (a floating pad bridges where it is, and joins the faces only if it is
 on both), and a net is measured to the nearest floating item it can reach.
+
+KiCad 10.0.9 includes Bezier edges in the board polygon for the midpoint test
+with its 100 nm tolerance. Neither `TransformEdgeToCreepShapes` nor
+`SegmentIntersectsBoard` uses a Bezier. Only its neighbours can supply corners
+at its ends. A step can therefore cross the curve if its midpoint is on the
+board (`creep_bezier`). The physical model follows the curve's chords.
 
 In KiCad's model, `VECTOR2I::EuclideanNorm` gives a length in whole nm. For
 example, two circles use the rounded distance between their centres. A track
@@ -1172,6 +1205,13 @@ gives a note, and the board is not fully checked (exit 3):
 
 ## Robustness
 
+- Code that edits a `Board` in memory can remove a parent footprint or group.
+  An out-of-range parent supplies no inherited properties. A length that needs
+  the missing footprint's side stays unchecked. Invalid net indices, pad ranges,
+  pad shape indices, outline indices and enabled layer counts stop `run_drc`
+  with `std::invalid_argument`. Rebuild connectivity and findings after edits.
+  An index still in range can refer to a different item.
+
 - The input files are never written. The report is written to a temporary file and renamed
   into place; `--report` may not name the board or its project.
 - Coordinates beyond ±1 km and negative sizes are rejected as corrupt input.
@@ -1235,7 +1275,8 @@ gives a note, and the board is not fully checked (exit 3):
   coordinates), and the length, angle and second finding of a track that was cut.
 - The unit tests mutate a valid board and rule file thousands of times; CI runs libFuzzer
   harnesses over the board reader and checker, the rule reader and evaluator, the polygon
-  kernel, polygon sets and area tests, the creepage engine (determinism, the limit, continuous paths whose
+  kernel, polygon sets and area tests, courtyard contours, distances and overlaps,
+  the creepage engine (determinism, the limit, continuous paths whose
   steps add up, the straight-gap lower bound, on both faces with walls), the ports of KiCad's
   integer, arc and pad geometry, the scan and the parallel reader of large files, and the whole
   suite under ASan/UBSan and TSan.

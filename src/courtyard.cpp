@@ -15,6 +15,8 @@
 #include <utility>
 
 #include "core_shape.hpp"
+#include "hd/polyset.hpp"
+#include "kicad_collide.hpp"
 #include "kicad_creep.hpp"
 
 namespace hd {
@@ -59,6 +61,7 @@ constexpr int64_t kMaxLimit = 3'000'000'000;  // its square still fits
 
 struct Shape {
     enum class Kind : std::uint8_t { Line, Arc, Closed } kind = Kind::Line;
+    int64_t half_width = -1;  // nonnegative for a line with an exact gap marker
     P start, end, mid;     // as KiCad keeps them (an arc runs by increasing angle)
     std::vector<P> pts;    // Closed: its contour
 };
@@ -71,6 +74,7 @@ std::vector<Shape> shapes_of(const std::vector<FpGraphic>& graphics) {
     std::vector<Shape> out;
     for (const FpGraphic& g : graphics) {
         Shape s;
+        s.half_width = courtyard_marker_line(g) ? std::llround(g.width) / 2 : -1;
         if (g.kind == "fp_rect" || g.kind == "fp_poly") {
             if (g.pts.empty()) continue;
             s.kind = Shape::Kind::Closed;
@@ -315,7 +319,8 @@ public:
         const auto other = std::find_if(near.begin(), near.end(), [&](std::size_t i) { return i != a; });
         const std::size_t b = other == near.end() ? a : *other;  // a shape alone pairs with itself
         if (!listed_.insert(std::minmax(a, b)).second) return;
-        out.push_back({CourtyardFault::Open, a == b ? at : middle(shapes_[a], shapes_[b])});
+        const bool lone = a == b && shapes_[a].half_width < 0;
+        out.push_back({CourtyardFault::Open, lone ? at : middle(shapes_[a], shapes_[b])});
     }
 
 private:
@@ -329,6 +334,15 @@ private:
 
     // The middle of the gap between two shapes.
     static P middle(const Shape& a, const Shape& b) {
+        // report_gap calls SHAPE::NearestPoints even for a lone line.
+        // Move the second point towards the already adjusted first point.
+        if (a.half_width >= 0 && b.half_width >= 0) {
+            P x = kicad_int::nearest_point(a.start, a.end, b.start, b.end);
+            P y = kicad_int::nearest_point(b.start, b.end, x);
+            x = x - kicad_int::resize(x - y, a.half_width);
+            y = y - kicad_int::resize(y - x, b.half_width);
+            return to_p((to_v(x) + to_v(y)) * 0.5);
+        }
         const std::vector<P> p = path(a), q = path(b);
         Vec at = to_v(p[0]);
         double best = std::numeric_limits<double>::max();
@@ -403,7 +417,7 @@ bool chain_from(const std::vector<Shape>& shapes, std::size_t seed, const Ends& 
 }
 
 // SHAPE_LINE_CHAIN_BASE::PointInside.
-bool point_inside(const std::vector<P>& c, P p) {
+bool point_inside(const auto& c, P p) {
     if (c.size() < 3) return false;
     bool inside = false;
     for (std::size_t i = 0; i < c.size(); ++i) {
@@ -939,6 +953,60 @@ int64_t distance_squared(Vec a, Vec b, Vec c, Vec d, int64_t limit) {
     return std::llround(dist * dist);
 }
 
+// A circle uses SHAPE_ARC::ConvertToPolyline. Reject ties in the
+// segment count, radius correction or vertex rounding. With r <= 100 mm,
+// 0.00001 nm covers the error in the double products and sums. KiCad
+// handles the cardinal directions exactly, including a half-nm radius.
+bool stable_circle(const FpGraphic& g, std::size_t vertices) {
+    const Vec c = g.geom.c;
+    const double r = g.geom.r;
+    if (!g.mid || (g.mid->x != c.x && g.mid->y != c.y) || r < 100000 || r > 1e8) return false;
+    const auto tie = [](double x) { return std::abs(x - std::round(x)) >= 0.5 - 1e-5; };
+    const double count = std::numbers::pi / std::acos(1 - kCourtyardShrink / r);
+    const int n = static_cast<int>(std::lround(count));
+    if (tie(count) || vertices != static_cast<std::size_t>(n + 1)) return false;
+    const double correction = r * (1 / std::cos(std::numbers::pi / n) - 1);
+    if (tie(correction)) return false;
+    const double draw = r + std::round(correction) / 2;
+    for (int i = 1; i < 2 * n; i += 2) {
+        const double angle = 180.0 * i / n;
+        if (std::fmod(angle, 90.0) == 0) continue;
+        if (tie(c.x + draw * cos_deg(angle)) || tie(c.y + draw * sin_deg(angle))) return false;
+    }
+    return true;
+}
+
+// Only simple contours with exact placement and known triangle order.
+// For a marker we need Clipper2's original vertex order after the shrink.
+std::vector<Triangle> marker_triangles(const Footprint& fp, int side) {
+    const auto& g = fp.courtyard[side];
+    if (fp.courtyard_unread[side] || std::fmod(fp.angle, 90.0) != 0) return {};
+    const bool circle = g.size() == 1 && g.front().kind == "fp_circle";
+    const bool lines = g.size() == 4 && std::all_of(g.begin(), g.end(), [](const FpGraphic& x) { return x.kind == "fp_line"; });
+    if (!circle && !lines && !(g.size() == 1 && g.front().kind == "fp_rect")) return {};
+    const auto c = courtyard_contours(g);
+    if (c.unknown || c.fault != CourtyardFault::None || c.contours.size() != 1) return {};
+    const auto& pts = c.contours.front().pts;
+    if (circle ? !stable_circle(g.front(), pts.size()) : !plain_rectangle(pts)) return {};
+    polyset::Region shape;
+    for (P p : pts) {
+        if (std::abs(p.x) > kMaxExtent || std::abs(p.y) > kMaxExtent) return {};
+        shape.outline.push_back({static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
+    }
+    // cacheTriangulation(false) calls Fracture(), including Simplify().
+    // The second union can change which corner starts the first triangle.
+    const auto shrunk = polyset::simplify(polyset::offset({shape}, -kCourtyardShrink, polyset::Join::Miter));
+    if (shrunk.size() != 1 || !shrunk.front().holes.empty()) return {};
+    std::vector<P> ring;
+    for (const auto p : shrunk.front().outline) ring.push_back({p.x, p.y});
+    if (ring.size() < 3) return {};
+    for (std::size_t i = 0; i < ring.size(); ++i)
+        if (square(ring[i] - ring[(i + 1) % ring.size()]) <= kNearCorner * kNearCorner) return {};
+    std::vector<Triangle> triangles;
+    if (!add_triangles(ring, triangles)) return {};
+    return triangles;
+}
+
 }  // namespace
 
 std::vector<P> arc_polyline(P s, P m, P e, int max_error) {
@@ -973,6 +1041,11 @@ std::vector<P> arc_polyline(P s, P m, P e, int max_error) {
     }
     append(out, e);
     return out;
+}
+
+bool courtyard_marker_line(const FpGraphic& g) {
+    auto near = [](Vec p) { return std::abs(p.x) <= kMaxExtent && std::abs(p.y) <= kMaxExtent; };
+    return g.kind == "fp_line" && near(g.a) && near(g.b) && g.width >= 0 && g.width <= kMaxIntegerLimit;
 }
 
 CourtyardContours courtyard_contours(const std::vector<FpGraphic>& graphics) {
@@ -1070,6 +1143,57 @@ CourtyardContours courtyard_contours(const std::vector<FpGraphic>& graphics) {
             out.messages.push_back({CourtyardFault::Crossing, at});
         }
     return out;
+}
+
+std::vector<Triangle> rectangle_triangles(const std::vector<Vec>& pts, bool simplify) {
+    std::vector<P> ring;
+    for (Vec v : pts) {
+        if (std::abs(v.x) > kMaxExtent || std::abs(v.y) > kMaxExtent) return {};
+        append(ring, to_p(v));
+    }
+    if (ring.size() > 1 && ring.front() == ring.back()) ring.pop_back();
+    if (!plain_rectangle(ring)) return {};
+    if (simplify) {
+        polyset::Region rect;
+        for (P p : ring) rect.outline.push_back({static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
+        const auto result = polyset::simplify({rect});
+        if (result.size() != 1) return {};
+        ring.clear();
+        for (auto p : result.front().outline) ring.push_back({p.x, p.y});
+    }
+    std::vector<Triangle> out;
+    if (!add_triangles(ring, out) || out.size() != 2) return {};
+    return out;
+}
+
+std::optional<P> courtyard_marker(const Footprint& a, const Footprint& b, int side) {
+    if (side != 0 && side != 1) return std::nullopt;
+    const auto first = marker_triangles(a, side), second = marker_triangles(b, side);
+    // SHAPE_POLY_SET::Collide keeps the first equal minimum. A calls B
+    // with a triangle, then B calls that triangle with its own triangle.
+    auto segments = [](const Triangle& t) {
+        std::array<std::pair<P, P>, 3> edges{{{t[0], t[1]}, {t[1], t[2]}, {t[2], t[0]}}};
+        std::sort(edges.begin(), edges.end(), [](const auto& x, const auto& y) { return before(x.first, y.first); });
+        return edges;
+    };
+    for (const auto& x : first) {
+        for (const auto& y : second) {
+            // Collide(SHAPE_LINE_CHAIN_BASE, SHAPE_LINE_CHAIN_BASE)
+            if (point_inside(y, x[0])) return x[0];
+            if (point_inside(x, y[0])) return y[0];
+            for (auto [p, q] : segments(x)) {
+                for (auto [r, s] : segments(y)) {
+                    if (const auto hit = kicad_int::intersection(p, q, r, s)) return hit;
+                    // SEG::Collide can also round a near miss to zero.
+                    // SEG::NearestPoint then uses a different calculation.
+                    if (!kicad_int::squared_distance(p, q, r) || !kicad_int::squared_distance(p, q, s) ||
+                        !kicad_int::squared_distance(r, s, p) || !kicad_int::squared_distance(r, s, q))
+                        return std::nullopt;
+                }
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 CourtyardRegion::CourtyardRegion(const CourtyardContours& c) {

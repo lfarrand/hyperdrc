@@ -46,6 +46,7 @@ std::vector<hd::FpGraphic> graphics(Bytes& b, double step) {
             case 2:
                 g.kind = "fp_circle";
                 g.geom = hd::full_circle(next(), std::abs(b.coord(step)));
+                g.mid = hd::Vec{g.geom.c.x + g.geom.r, g.geom.c.y};
                 g.curved = true;
                 break;
             case 3:
@@ -76,13 +77,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     Bytes b{data, size};
     const double step = std::pow(10, 2 + b.small(5));
     hd::CourtyardRegion r[2];
-    for (auto& region : r) {
-        const hd::CourtyardContours c = hd::courtyard_contours(graphics(b, step));
+    hd::Footprint fp[2];
+    for (int i = 0; i < 2; ++i) {
+        auto& region = r[i];
+        fp[i].courtyard[0] = graphics(b, step);
+        const hd::CourtyardContours c = hd::courtyard_contours(fp[i].courtyard[0]);
         if (c.fault == hd::CourtyardFault::Open && !c.contours.empty()) std::abort();
         if (c.fault != hd::CourtyardFault::None && c.messages.empty()) std::abort();
         region = hd::CourtyardRegion(c);
         if ((c.unknown || c.contours.empty()) && !region.empty()) std::abort();
     }
+    if (hd::courtyard_marker(fp[0], fp[1], 0) && !r[0].squared_distance(r[1], 0)) std::abort();
     const std::int64_t wide = std::llround(8 * step), limit = b.small(200) * wide / 200;
     hd::Vec at;
     within(r[0].squared_distance(r[1], wide, &at), r[0].squared_distance(r[1], limit), limit);
