@@ -614,3 +614,19 @@ TEST_CASE("unicode regex matching keeps \\w, \\d, \\s ASCII-only across platform
     CHECK(r.clearance_for("U\xc3\xa9") == 390000);       // Ué: octal range preserves code-point order
     CHECK(r.clearance_for("W\xc3\xa9") == 390000);       // Wé: non-ASCII letter matches \W
 }
+
+TEST_CASE("literal closing braces in netclass regex patterns match across stdlib implementations", "[rules][regex]") {
+    Rules r;
+    r.clearance = 200000;
+    r.set_class_clearance("Strong", 390000);
+    r.add_pattern(R"([A]\{2,3}+)", "Strong");
+    r.add_pattern(R"([B]\{4}+)", "Strong");
+    r.add_pattern(R"([C]\{x}+)", "Strong");
+    r.add_pattern(R"((?:D)(?=P)P[[]1\])", "Strong");
+    CHECK(r.clearance_for("A{2,3}") == 390000);
+    CHECK(r.clearance_for("A{2,3}}") == 390000);
+    CHECK(r.clearance_for("B{4}") == 390000);
+    CHECK(r.clearance_for("C{x}") == 390000);
+    CHECK(r.clearance_for("DP[1]") == 390000);
+    CHECK(r.clearance_for("A{2,3") == 200000);
+}
