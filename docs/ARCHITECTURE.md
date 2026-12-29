@@ -555,7 +555,8 @@ If the point goes past the side, the distance can be positive. See
 **Net-tie pad groups.** `check_net_tie` follows KiCad's `FOOTPRINT::CheckNetTies`. In a net-tie
 footprint, the footprint's graphics that touch are one piece, and all pads that one piece joins
 must be in one group. If not, the finding is a `shorting_items`. This check looks on the front,
-the first inner and the back layer only.
+the first inner and the back layer only. It includes `In1.Cu` even on two-layer boards,
+where a through-hole pad can still have its inner annulus for this check.
 The reader decodes quoted strings before it splits pad groups. KiCad accepts up to
 two hexadecimal or three octal digits for one byte. Both readers reject a string
 that is invalid UTF-8, from raw bytes or from numeric escapes: KiCad reads such a name as an
@@ -752,7 +753,9 @@ after those of the enabled layers (`Board::disabled_layers`). KiCad gives one
 such an end, and for each graphic, text, field, dimension, target, table, table cell and board
 barcode (`Board::disabled_items`). It gives none for a pad, a zone, or the tables and barcodes of
 a footprint. In the other checks:
-- Copper there meets no other copper. A track is still tested against the outline, the size rules
+- Assertions visit board and footprint copper graphics there. Both assertions and disabled-layer
+  findings use the centre of a routed arc. Net-tie checks still see drawings on `In1.Cu`.
+- Ordinary clearance checks find no other copper there. A track is still tested against the outline, the size rules
   and the rule areas, and so is a zone that is on no enabled layer.
 - Tracks and vias on disabled layers still have ratsnest anchors. A board zone
   fill on a disabled layer is outside the graph. KiCad reports each island as
@@ -789,6 +792,12 @@ when no findings are reported; 12 missed KiCad findings on the temporary `legacy
 board, distinct from the `F.Cu` `rule_arc_legacy` fixture). Supporting pre-KiCad-6 `Edge.Cuts`
 arcs in edge checks is a separate legacy follow-up.
 
+When no outline exists, KiCad centres its marker on the board bounding box. The reader
+then collects non-copper drawing extents, revisiting footprint graphics omitted by the
+fast parser. `board_centre` combines them with copper, footprints, zones and text using
+the CLI's default layer visibility. `check_kicad.py --clusters` checks the result against
+`pcbnew` because the CLI's JSON gives only the board origin.
+
 **Pad definitions, net ties and footprints** (`padstack.cpp`, `drc.cpp`). Each pad is checked
 layer by layer against KiCad's `PAD::CheckPad` rules (`padstack`, `padstack_invalid`,
 `through_hole_pad_without_hole`), using KiCad's polygons (`kicad_poly.cpp`) for hole-in-copper
@@ -796,7 +805,10 @@ and custom-pad single-polygon checks. An island with all its vertices on the bou
 hole does not add an outline. For a complex pad with no overlapping pad of the same number, the
 checker measures the annular ring in board coordinates. It uses KiCad's integer distances
 between the copper polygon and the drill or slot. If the calculation exceeds the size or work
-limit, the checker counts the pad as unchecked.
+limit, the checker counts the pad as unchecked. KiCad skips `CheckPads` entirely when
+both `padstack` and `through_hole_pad_without_hole` are ignored. Its project settings
+omit `padstack_invalid`, `assertion_failure`, `via_diameter`, `generic_error` and
+`generic_warning` from the list of editable severities.
 
 The checker joins the copper graphics of a net tie to find shorts across ungrouped pads.
 It truncates the intersections of sloping sides to whole nm before it projects the midpoint

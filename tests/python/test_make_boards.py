@@ -376,6 +376,9 @@ class CommittedBoardTests(Folder):
                                 if b.name == "via_drill_order" and node[0] == "via" and ["net", "3"] in node:
                                     self.assertEqual(part, ["layers", '"F.Cu"', '"In3.Cu"'])
                                     self.assertNotIn('"In3.Cu"', layers)
+                                elif b.name == "arc_markers" and node[0] == "arc":
+                                    self.assertEqual(part, ["layer", '"In1.Cu"'])
+                                    self.assertEqual(b.copper(), ["F.Cu", "B.Cu"])
                                 elif b.name == "disabled_copper_checks":
                                     self.assertLessEqual(set(part[1:]), layers | {'"In3.Cu"', '"In5.Cu"'})
                                     self.assertNotIn('"In3.Cu"', layers)

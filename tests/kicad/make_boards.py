@@ -4870,8 +4870,8 @@ def schematic_parity():
 def schematic_parity_old():
     """A board file from before KiCad 6 (its last format that has every item's uuid): texts
     instead of fields, %R for the reference, overbars as ~RST~, "virtual" for a footprint that is
-    not in the bill of materials. R1 agrees, R2 differs in that attribute only, and R3 has its
-    nets the other way round."""
+    not in the bill of materials. R1 agrees, R2 differs in that attribute only (A~~B becomes
+    A~B once), and R3 has its nets the other way round."""
     b = Board("schematic_parity_old")
 
     def footprint(ref, x, value, attr, pads):
@@ -4883,7 +4883,7 @@ def schematic_parity_old():
         lines += ['    (pad "%d" smd rect (at %g 0) (size 1 1) (layers "F.Cu" "F.Mask") (net %d "%s") (tstamp "%s"))' % (
             i + 1, 3 * i, b.net(net), net, b.uuid()) for i, net in enumerate(pads)]
         return "\n".join(lines + ["  )\n"])
-    footprints = (footprint("R1", 5, "1k", "", ["~RST~", "GND"]) + footprint("R2", 15, "~V~1", "virtual", ["~RST~A", "GND"]) +
+    footprints = (footprint("R1", 5, "1k", "", ["~RST~", "GND"]) + footprint("R2", 15, "~V~1", "virtual", ["A~~B", "GND"]) +
                   footprint("R3", 25, "%R x", "", ["GND", "~RST~"]))
     nets = "".join('  (net %d "%s")\n' % (i, n) for i, n in enumerate(b.nets))
     b.text = ('(kicad_pcb (version 20210108) (generator pcbnew)\n  (general (thickness 1.6))\n  (paper "A4")\n'
@@ -4893,7 +4893,7 @@ def schematic_parity_old():
                   nets, footprints, b.uuid())
     sym = {"value": "1k", "footprint": "hyperdrc:R"}
     b.symbols = [dict(sym, reference="R1", pins=[("1", "~{RST}"), ("2", "GND")]),
-                 dict(sym, reference="R2", value="~{V}1", pins=[("1", "~{RST}A"), ("2", "GND")]),
+                 dict(sym, reference="R2", value="~{V}1", pins=[("1", "A~B"), ("2", "GND")]),
                  dict(sym, reference="R3", value="${REFERENCE} x", pins=[("1", "~{RST}"), ("2", "GND")])]
     return b
 
@@ -7229,7 +7229,73 @@ def disabled_layer():
     return b
 
 
-BOARDS += [assertions, disabled_layer]
+def disabled_drawings():
+    """Both the board line and the footprint line fail the assertion. The latter
+    reaches the plated annuli without reaching the holes on a two-layer board."""
+    b = Board("disabled_drawings", severities={"item_on_disabled_layer": "ignore", "assertion_failure": "ignore"},
+              dru="""(version 1)
+(rule inner (condition "A.Type == 'Graphic' && A.existsOnLayer('In1.Cu')") (constraint assertion "1 == 2"))
+""")
+    b.outline(0, 0, 40, 30)
+    b.raw('\t(gr_line (start 5 5) (end 10 5) (stroke (width 0.2) (type default)) (layer "In1.Cu") (uuid "%s"))' % b.uuid())
+    pads = [(str(i), "thru_hole", "circle", (5 * (i - 1), 0), 0,
+             '(size 2 2) (drill 0.8) (layers "*.Cu" "*.Mask") (net %d "%s")' % (b.net(net), net))
+            for i, net in enumerate(("A", "B"), 1)]
+    return b.footprint("NT1", 10, 15, 0, pads, extra='(net_tie_pad_groups "1" "2")\n'
+                       '\t\t(fp_line (start 0 0.75) (end 5 0.75) (stroke (width 0.2) (type default)) '
+                       '(layer "In1.Cu") (uuid "%s"))' % b.uuid())
+
+
+def arc_markers():
+    b = Board("arc_markers", dru="""(version 1)
+(rule arc (condition "A.Type == 'Track'") (constraint assertion "1 == 2"))
+(rule also (severity exclusion) (condition "A.Type == 'Track'") (constraint assertion "1 == 2"))
+""")
+    uid = b.uuid()
+    b.exclusions = [["item_on_disabled_layer|35000000|20000000|%s|%s" % (uid, str(uuid.UUID(int=0))), "arc centre"]]
+    return b.outline(0, 0, 50, 40).arc((30, 20), (35, 15), (40, 20), 0.2, "In1.Cu", "C", uid=uid)
+
+
+def pad_overrides():
+    b = Board("pad_overrides", severities={"padstack_invalid": "ignore", "via_diameter": "ignore"},
+              rules={"min_via_diameter": 0.8})
+    b.outline(0, 0, 50, 40)
+    for x in (10, 20):
+        pad = b.uuid()
+        b.raw('\t(footprint "hyperdrc:P" (layer "F.Cu") (uuid "%s") (at %d 10)\n'
+              '\t\t(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.000004) '
+              '(layers "*.Cu" "*.Mask") (uuid "%s")))' % (b.uuid(), x, pad))
+    b.exclusions = [["padstack_invalid|20000000|10000000|%s|%s" % (pad, str(uuid.UUID(int=0))), "tiny drill"]]
+    return b.via(30, 20, 0.6, 0.3, "A")
+
+
+def pad_gate():
+    b = Board("pad_gate", severities={"padstack": "ignore", "through_hole_pad_without_hole": "ignore"})
+    return b.outline(0, 0, 40, 30).footprint("P", 10, 10, 0, [
+        ("1", "thru_hole", "circle", (0, 0), 0, '(size 1 1) (drill 0.000004) (layers "*.Cu" "*.Mask")')])
+
+
+def outline_drawings():
+    b = Board("outline_drawings")
+    return b.raw('\t(gr_line (start 10 20) (end 50 40) (stroke (width 0.2) (type default)) '
+                 '(layer "F.SilkS") (uuid "%s"))' % b.uuid())
+
+
+def outline_extents():
+    """The footprint circle and copper rectangle set the horizontal bounds.
+    A zone and the top of an arc set the vertical bounds."""
+    b = Board("outline_extents")
+    b.raw('\t(gr_rect (start 10 20) (end 20 40) (stroke (width 0.2) (type default)) (fill no) '
+          '(layer "F.Cu") (uuid "%s"))' % b.uuid())
+    b.footprint("P", 40, 30, 0, [("1", "smd", "rect", (0, 0), 0, SMD)],
+                extra='(fp_circle (center 5 0) (end 10 0) (stroke (width 0.2) (type default)) '
+                      '(fill no) (layer "F.Fab") (uuid "%s"))' % b.uuid())
+    b.arc((23, 15), (28, 10), (33, 15), 0.2, "F.Cu", "A").via(23, 15, 0.6, 0.3, "A")
+    rule_area(b, "lower", ["B.Cu"], box(25, 45, 35, 50))
+    return b
+
+
+BOARDS += [assertions, disabled_layer, disabled_drawings, arc_markers, pad_overrides, pad_gate, outline_drawings, outline_extents]
 
 
 def creep_zones_board(folder=HERE):

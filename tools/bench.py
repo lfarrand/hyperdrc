@@ -907,7 +907,12 @@ def assertion_keys(report, scope=None):
     (those whose items are all in it), else hyperdrc's. The rule is part of the key, because two
     rules can fail for one item. A repeated key (two rules of one name) is numbered. Raises
     RuntimeError for a KiCad finding whose description doesn't give its rule."""
-    out, seen = {}, {}
+    return {key: severity_label(v) for key, v in keyed_assertions(report, scope)}
+
+
+def keyed_assertions(report, scope=None):
+    """Keep the original finding alongside its numbered rule key for exclusion matching."""
+    seen = {}
     for v in report.get("violations", []):
         if v.get("type") != "assertion_failure":
             continue
@@ -922,8 +927,8 @@ def assertion_keys(report, scope=None):
                 raise RuntimeError("KiCad assertion finding not understood: %r" % v.get("description", ""))
             rule = m.group(1)
         n = seen[uu, rule] = seen.get((uu, rule), 0) + 1
-        out["assertion_failure", uu + ("rule " + rule if n == 1 else "rule %s #%d" % (rule, n),)] = severity_label(v)
-    return out
+        label = "rule " + rule if n == 1 else "rule %s #%d" % (rule, n)
+        yield ("assertion_failure", uu + (label,)), v
 
 
 KICAD_LAYER = re.compile(r"\(layer (.+)\)$")
@@ -1518,7 +1523,8 @@ def match_exclusions(kicad, ours, ksev, osev, uncertain_paths, edge_roles=None):
     that KiCad excludes and hyperdrc reports as not confirmed (a known limit: the finding stays
     visible and in the count). Creepage keys identify paths by net pair, rule and distance.
     Every other difference stays, and compare() counts it as a severity difference."""
-    unconfirmed = {_finding_key(v, edge_roles=edge_roles) for v in ours.get("violations", []) if v.get("exclusion_unconfirmed")}
+    unconfirmed = {key for key, v in keyed(ours, edge_roles=edge_roles) if v.get("exclusion_unconfirmed")}
+    unconfirmed.update(key for key, v in keyed_assertions(ours) if v.get("exclusion_unconfirmed"))
     for key, status in parity_keys(
             [(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"])), v.get("message", ""),
               "unconfirmed" if v.get("exclusion_unconfirmed") else "")

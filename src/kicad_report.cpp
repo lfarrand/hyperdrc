@@ -180,7 +180,7 @@ public:
                                    : g.geom.shape == GraphicShape::Poly ? "Polygon" : "Curve";
                 std::string label = std::string(name) + " " + net_text(net);
                 if (g.footprint >= 0) label += " of " + at(b_.footprints, g.footprint).reference;
-                return label + " on " + layer(g.layer);
+                return label + " on " + (g.layer < 0 ? g.disabled_layer : layer(g.layer));
             }
             case ItemKind::Text: {
                 const auto& t = at(b_.texts, r.index);

@@ -303,6 +303,12 @@ TEST_CASE("footprints of older files", "[parity]") {
     CHECK(parity(old("20200101", texts), netlist({s})).empty());
     CHECK(read_board(old("20200101", texts)).footprints.at(0).reference == "R1");
 
+    std::string escaped = old("20210108", texts);
+    for (auto pos = escaped.find("~RST~"); pos != std::string::npos; pos = escaped.find("~RST~"))
+        escaped.replace(pos, 5, "A~~B");
+    s.pins = {{"1", "A~B"}};
+    CHECK(parity(escaped, netlist({s})).empty());
+
     // From KiCad 8 those properties are fields like any other. ki_fp_filters and Footprint never are.
     const Board b = read_board(old("20241229", "(property \"Reference\" \"R1\") (property \"Sheetname\" \"x\") (property \"ki_fp_filters\" \"f\")"
                                                "(property \"Footprint\" \"f\") (property \"MPN\" \"1\") (property \"MPN\" \"2\")"),

@@ -9,7 +9,7 @@
 #include <unordered_set>
 #include <utility>
 
-#include "hd/sexpr.hpp"
+#include "hd/kicad_text.hpp"
 
 namespace hd {
 
@@ -61,11 +61,7 @@ private:
 
 class Parity {
 public:
-    Parity(const Board& b, const Netlist& n, std::vector<Violation>& out) : b_(b), n_(n), out_(out) {
-        // Files before 2021-06-06 have the old notation for overbars, which KiCad converts.
-        double version = 0;
-        old_overbars_ = !parse_number(b.version, version) || version < 20210606;
-    }
+    Parity(const Board& b, const Netlist& n, std::vector<Violation>& out) : b_(b), n_(n), out_(out) {}
 
     std::size_t run() {
         duplicates();
@@ -97,7 +93,6 @@ private:
     const Board& b_;
     const Netlist& n_;
     std::vector<Violation>& out_;
-    bool old_overbars_ = false;
     std::size_t unchecked_ = 0;
 
     Violation& add(const char* type, std::size_t footprint, std::string message) {
@@ -182,9 +177,8 @@ private:
             const Pad& p = b_.pads[static_cast<std::size_t>(k)];
             numbers.insert(p.number);
             if (!p.can_have_number) continue;
-            // Board::nets is empty when nothing on the board has a net.
-            const std::string file_net = p.net > 0 ? b_.nets[static_cast<std::size_t>(p.net)] : std::string();
-            const std::string net = old_overbars_ ? new_overbar_notation(file_net) : file_net;
+            // The board reader has already converted legacy overbars in the net table.
+            const std::string net = p.net > 0 ? b_.nets[static_cast<std::size_t>(p.net)] : std::string();
             const NetlistPin* pin = pins.find(p.number);
             const std::string want = pin ? pin->net : std::string();
             std::string message;

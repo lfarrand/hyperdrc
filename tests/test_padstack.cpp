@@ -270,6 +270,40 @@ TEST_CASE("padstack: findings, their severity and the report", "[padstack]") {
     CHECK(less.violations[0].severity == "warning");
 }
 
+TEST_CASE("only editable project severities control CheckPads", "[padstack]") {
+    const Board b = board_with(pth("circle", "(drill 0.000004)"));
+    Rules rules;
+    std::vector<std::string> notes;
+    apply_project(parse_json(R"({"board":{"design_settings":{"rule_severities":{
+        "padstack_invalid":"ignore","assertion_failure":"ignore","via_diameter":"warning",
+        "generic_warning":"error","generic_error":"ignore","padstack":"ignore"}}}})"), rules, notes);
+    CHECK(rules.severities.size() == 1);
+    CHECK(rules.severity(vt::kPadstack) == "ignore");
+    CHECK(count(run_drc(b, rules), vt::kPadstackInvalid) == 1);
+    rules.severities[vt::kPadWithoutHole] = "ignore";
+    CHECK(count(run_drc(b, rules), vt::kPadstackInvalid) == 0);
+    rules.severities[vt::kPadstack] = "warning";
+    CHECK(count(run_drc(b, rules), vt::kPadstackInvalid) == 1);
+}
+
+TEST_CASE("net ties check the disabled first inner layer, including the plated annulus", "[padstack]") {
+    const std::string pads = R"(
+        (pad 1 thru_hole circle (at 0 0) (size 2 2) (drill 0.8) (layers *.Cu *.Mask) (net 1 GND))
+        (pad 2 thru_hole circle (at 5 0) (size 2 2) (drill 0.8) (layers *.Cu *.Mask) (net 2 +5V))
+    )";
+    auto shorts = [&](const std::string& layer, const std::string& groups, const std::string& body) {
+        const Board b = board_with(body, "(net_tie_pad_groups " + groups + ") (fp_line (start 0 0.75) (end 5 0.75)"
+                                  " (stroke (width 0.2)) (layer " + layer + "))", 0);
+        return count(run_drc(b, Rules{}), vt::kShorting);
+    };
+    CHECK(shorts("In1.Cu", "1 2", pads) == 1);
+    CHECK(shorts("In2.Cu", "1 2", pads) == 0);
+    CHECK(shorts("In1.Cu", "1,2", pads) == 0);
+    std::string smaller = pads;
+    smaller.insert(smaller.find("(net 1"), "(padstack (mode custom) (layer In1.Cu (shape circle) (size 1 1))) ");
+    CHECK(shorts("In1.Cu", "1 2", smaller) == 0);
+}
+
 TEST_CASE("padstack: a shape too large for the check is counted, not passed over", "[padstack]") {
     const Board b = board_with(pth("rect", "(drill 1100)", "", "1200 1200") +
                                custom("(gr_line (start 0 0) (end 2000 0) (width 0.2))"));
@@ -280,7 +314,7 @@ TEST_CASE("padstack: a shape too large for the check is counted, not passed over
     std::ostringstream os;
     write_json(os, b, Rules{}, r, "x");
     CHECK_THAT(os.str(), ContainsSubstring("\"pads_not_checked\": 2, \"net_ties_not_checked\": 0"));
-    // With the three types ignored nothing is checked, so nothing is left undecided.
+    // With both editable types ignored nothing is checked, so nothing is left undecided.
     Rules off;
     for (const char* t : {vt::kPadstack, vt::kPadstackInvalid}) off.severities[t] = "ignore";
     CHECK(run_drc(b, off).pads_unchecked == 2);

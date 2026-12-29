@@ -364,8 +364,8 @@ TieShorts check_net_tie(const Board& board, const Footprint& f, const std::vecto
         }
 
     for (const char* name : {"F.Cu", "In1.Cu", "B.Cu"}) {  // KiCad looks at these three layers only
-        const int layer = board.copper_index(name);
-        if (layer < 0) continue;
+        const int layer = board.layer_index(name);
+        if (layer < 0 || layer >= 64) continue;
         const std::uint64_t on = std::uint64_t{1} << layer;
         Rings rings;
         bool usable = true;
@@ -390,7 +390,10 @@ TieShorts check_net_tie(const Board& board, const Footprint& f, const std::vecto
             int first = -1, group = -1;
             for (int i = f.first_pad; i < f.first_pad + f.pad_count; ++i) {
                 const Pad& p = board.pads[static_cast<std::size_t>(i)];
-                const bool has_copper = i < static_cast<int>(pad_copper.size()) && (pad_copper[static_cast<std::size_t>(i)] & on);
+                // The connectivity pass only flashes enabled layers. On a disabled
+                // inner layer PAD::FlashLayer still keeps an unconditional annulus.
+                const bool has_copper = board.disabled(layer) ? (p.disabled & on) && p.unused == UnusedLayers::KeepAll
+                        : i < static_cast<int>(pad_copper.size()) && (pad_copper[static_cast<std::size_t>(i)] & on);
                 if (!meets(p, layer, has_copper, outline)) continue;
                 const int g = f.net_tie_group(p.number);
                 if (first < 0) {

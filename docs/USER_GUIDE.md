@@ -543,10 +543,16 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - Copper keeps its edge clearance from the lines of a graphic on `Edge.Cuts`, and from the
   whole area of a solid graphic (`fill yes`, or a zero-width rectangle or circle with no fill
   flag in older files). Missing, open, too-small, or self-crossing outlines give
-  `invalid_outline`. Text on `Edge.Cuts` gives `text_on_edge_cuts`.
+  `invalid_outline`. Text on `Edge.Cuts` gives `text_on_edge_cuts`. The missing-outline
+  marker includes drawings visible with the CLI defaults. Text bounds support plain,
+  single-line ASCII in KiCad's regular stroke font. Unsupported text makes that marker
+  position uncertain and the report incomplete.
 - Pad definitions are checked layer by layer (`padstack`, `padstack_invalid`,
   `through_hole_pad_without_hole`), and net-tie drawn copper is checked for shorts between
-  ungrouped pads. Footprints are checked for unknown net-tie pad numbers (`footprint`) and,
+  ungrouped pads, including on `In1.Cu` on a two-layer board. Ignoring both `padstack`
+  and `through_hole_pad_without_hole` skips pad definition checks, including `padstack_invalid`.
+  Project severity overrides for `padstack_invalid`, `via_diameter` and `assertion_failure`
+  have no effect. Footprints are checked for unknown net-tie pad numbers (`footprint`) and,
   when enabled in project severities, for SMD vs through-hole type mismatches
   (`footprint_type_mismatch`).
 - Items on disabled copper layers (tracks, non-through via ends, graphics, text, fields,
@@ -660,7 +666,8 @@ an `assertion_failure` with the rule and the item. The results are the same as K
 - The severity `exclusion` gives an error, as in KiCad's report.
 
 KiCad also applies assertions to text, text boxes, tables, dimensions, targets, barcodes and
-graphics. HyperDRC checks assertions on copper drawings and outline graphics.
+graphics. HyperDRC checks assertions on outline graphics and copper drawings, including
+board and footprint drawings on disabled copper layers.
 For an outline rectangle, assertions use the original shape, width and stroke.
 A footprint rectangle can have a signed width of −1 nm. The arc start
 and end follow KiCad's order, which can differ from the file order.

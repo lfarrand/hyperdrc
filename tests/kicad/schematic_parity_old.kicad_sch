@@ -61,7 +61,7 @@
 		(pin "2" (uuid "67455c39-d8aa-5729-b1e5-54f825cba88a"))
 		(instances (project "schematic_parity_old" (path "/a0568c59-d1cb-5604-a93a-bfba219b3e78" (reference "R2") (unit 1))))
 	)
-	(global_label "~{RST}A" (shape input) (at 25.4 35.56 180) (effects (font (size 1.27 1.27))) (uuid "f202a9d7-100c-5fe7-bf35-e047f6f86e34"))
+	(global_label "A~B" (shape input) (at 25.4 35.56 180) (effects (font (size 1.27 1.27))) (uuid "f202a9d7-100c-5fe7-bf35-e047f6f86e34"))
 	(global_label "GND" (shape input) (at 25.4 38.1 180) (effects (font (size 1.27 1.27))) (uuid "47c89ffc-498e-588d-a6ba-fe9368700067"))
 	(symbol (lib_id "parity:S3") (at 25.4 45.72 0) (unit 1) (exclude_from_sim no) (in_bom yes) (on_board yes) (dnp no) (uuid "01acab0f-bdb8-51d9-ab3e-988b96d66699")
 		(property "Reference" "R3" (at 25.4 45.72 0) (effects (font (size 1.27 1.27))))

@@ -28,7 +28,8 @@ malformed and missing courtyards, holes inside courtyards, tracks on machined la
 track ends off a via centre (when enabled), and creepage
 (exact shortest paths over the board's surface: the physical one by default, KiCad's with
 `--creepage-kicad`). It also reports each item on a copper layer that the board does not use
-(`item_on_disabled_layer`), text and graphics included. Like KiCad, it
+(`item_on_disabled_layer`), text and graphics included. Assertions still check copper
+drawings on disabled layers when that finding is ignored. Like KiCad, it
 first gives tracks, vias and board graphics the net of the pads they touch. It determines where vias and pads
 have copper. For a net with separate copper clusters, it reports one missing
 connection for each link needed to join the clusters. Board graphics connect
@@ -232,8 +233,10 @@ touches: hyperdrc says 0 there, KiCad some small number). `--no-creepage` runs b
 a copy of the board whose custom rules have their creepage constraints taken out, for boards
 where KiCad's creepage check runs out of memory; any creepage findings of hyperdrc's are then
 counted apart, not compared. Outline findings (`invalid_outline`, `text_on_edge_cuts`) are
-compared with their positions through KiCad exclusions in a copy of the project. For a board
-with a schematic, `bench.py` exports the netlist, passes `--schematic-parity` to KiCad and
+compared with their positions through KiCad exclusions in a copy of the project. For a missing
+outline, KiCad reports the board origin, so `check_kicad.py --clusters` checks the marker
+against the centre of KiCad's board bounding box. For a board with a schematic,
+`bench.py` exports the netlist, passes `--schematic-parity` to KiCad and
 `--netlist` to hyperdrc, and compares those findings by type, items and message. Reports are deleted
 before each run, so a failed checker can never leave an old report standing in. The same job
 fails when the installed KiCad is not the release `tests/kicad/expect.json` holds the answers

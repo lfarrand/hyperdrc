@@ -176,8 +176,8 @@ struct Pad {
     Vec at;                       // board position: the hole's centre
     double angle = 0;             // degrees, board frame (as in the file)
     std::uint64_t layers = 0;     // copper layers: bit i is Board::copper_layers[i]
-    std::uint64_t disabled = 0;   // disabled copper layers it names ("*.Cu" names them all): only
-                                  // existsOnLayer() sees these
+    std::uint64_t disabled = 0;   // disabled copper layers it names ("*.Cu" names them all),
+                                  // for existsOnLayer() and net-tie checks
     std::uint32_t absent_inner = 0;  // see Zone::absent_inner
     std::vector<PadCopper> copper;            // copper[0] unless layer_shape says otherwise
     std::vector<std::uint8_t> layer_shape;    // per copper layer, an index into copper (empty: 0)
@@ -488,6 +488,7 @@ struct Board {
     std::size_t edge_items = 0;             // source outline graphics (board and footprints)
     std::vector<EdgeArea> edge_areas;       // the solid ones among them
     std::vector<OutlineGraphic> outline;    // the same graphics for the outline check, in KiCad's order
+    std::optional<BBox> drawing_bounds;     // non-copper drawings, only needed if there is no outline
     std::vector<EdgeText> edge_texts;       // text on Edge.Cuts
     std::vector<Footprint> footprints;
     std::vector<Pad> pads;

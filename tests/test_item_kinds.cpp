@@ -354,13 +354,9 @@ TEST_CASE("graphics select the last copper layer in KiCad order before checking 
             item += "(start 0 0) (end 1 0) " + fields + ")";
             if (fp) item = "(footprint \"L:F\" (layer F.Cu) (at 0 0) " + item + ")";
             const Board b = read_board(Pcb(false, inner).raw(item).str());
-            if (fp && expected < 0) {
-                CHECK(b.graphics.empty());
-            } else {
-                REQUIRE(b.graphics.size() == 1);
-                CHECK(b.graphics[0].layer == expected);
-                CHECK(b.graphics[0].disabled_layer.empty() == (expected >= 0));
-            }
+            REQUIRE(b.graphics.size() == 1);
+            CHECK(b.graphics[0].layer == expected);
+            CHECK(b.graphics[0].disabled_layer.empty() == (expected >= 0));
         };
         for (const char* fields : {"(layers *.Cu)", "(layers *In.Cu)", "(layers *In.Cu B.Cu F.Cu)"}) {
             check_layer(0, fields, -1);
@@ -386,11 +382,10 @@ TEST_CASE("copper graphics and text: the forms of the layer", "[item_kinds]") {
     for (const char* l : {"(layers \"F.Cu\" \"F.Mask\")", "(layers \"F.Mask\" \"B.Cu\")", "(layers \"*.Cu\")", "(layers \"F&B.Cu\")",
                           "(layers F.Cu F.Mask)", "(layer F.Cu)", "(layer \"F.Cu\" knockout)"}) {
         INFO(l);
-        const std::size_t count = std::string(l) == "(layers \"*.Cu\")" ? 0 : 1;
         CHECK(read_board(in_board(std::string("(gr_rect (start 0 0) (end 1 1) ") + l + ")")).graphics.size() == 1);
         CHECK(on_board(std::string("(gr_text \"x\" (at 0 0) ") + l + ")") == 1);
         CHECK(on_board(std::string("(barcode (at 0 0) ") + l + ")") == 1);
-        CHECK(read_board(in_footprint(std::string("(fp_rect (start 0 0) (end 1 1) ") + l + ")")).graphics.size() == count);
+        CHECK(read_board(in_footprint(std::string("(fp_rect (start 0 0) (end 1 1) ") + l + ")")).graphics.size() == 1);
         CHECK(in_fp(std::string("(fp_text user \"x\" (at 0 0) ") + l + ")") == 1);
         CHECK(in_fp(std::string("(property \"Reference\" \"R1\" (at 0 0) ") + l + ")") == 1);
     }

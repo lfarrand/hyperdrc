@@ -812,8 +812,8 @@ struct Checker {
         it.connected = g.footprint < 0;
         it.net_props = true;
         it.net = flash.graphic_net[i];
-        it.layer = g.layer;
-        it.layers = span_mask(g.layer, g.layer);
+        it.layer = g.layer < 0 ? board.layer_index(g.disabled_layer) : g.layer;
+        it.layers = span_mask(it.layer, it.layer);
         it.footprint = g.footprint;
         it.group = group_of(g.group, g.footprint);
         it.width = g.geom.shape == GraphicShape::Rect ? g.geom.pts[1].x - g.geom.pts[0].x : 0;
@@ -1474,7 +1474,7 @@ struct Checker {
         graphic_ties.assign(board.graphics.size(), {});
         for (std::size_t i = 0; i < board.graphics.size(); ++i) {
             const CopperGraphic& g = board.graphics[i];
-            if (g.footprint < 0) continue;
+            if (g.footprint < 0 || g.layer < 0) continue;
             const Footprint& f = board.footprints[static_cast<std::size_t>(g.footprint)];
             if (!f.is_net_tie()) continue;
             for (int p = f.first_pad; p < f.first_pad + f.pad_count; ++p) {
@@ -5363,7 +5363,8 @@ struct Checker {
             out.push_back(std::move(v));
         };
         for (std::size_t i = 0; i < board.tracks.size(); ++i)
-            if (board.disabled(board.tracks[i].layer)) report(ItemKind::Track, i, board.tracks[i].layer, board.tracks[i].a);
+            if (const Track& t = board.tracks[i]; board.disabled(t.layer))
+                report(ItemKind::Track, i, t.layer, t.arc ? kicad_arc_center(t.a, t.mid, t.b) : t.a);
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
             const Via& v = board.vias[i];
             if (v.type == ViaType::Through) continue;
@@ -5404,9 +5405,9 @@ struct Checker {
             v.part = part;
             res.violations.push_back(std::move(v));
         };
-        // KiCad does not run a check whose findings are all ignored.
+        // KiCad gates CheckPads on its two editable types, even for padstack_invalid.
         auto wanted = [&](const char* type) { return rules.severity(type) != "ignore"; };
-        const bool pads = wanted(vt::kPadstack) || wanted(vt::kPadstackInvalid) || wanted(vt::kPadWithoutHole);
+        const bool pads = wanted(vt::kPadstack) || wanted(vt::kPadWithoutHole);
         for (std::size_t i = 0; i < board.pads.size(); ++i) {
             const Pad& p = board.pads[i];
             const PadFaults f = pads ? check_pad(p, rules.max_error) : PadFaults{};
@@ -6199,7 +6200,8 @@ struct Checker {
         };
         for (std::size_t i = 0; i < board.tracks.size(); ++i) {
             const Track& t = board.tracks[i];
-            check(classed(track_item(i), track_key[i]), t.layer, {ItemKind::Track, static_cast<int>(i)}, t.a, t.layer);
+            check(classed(track_item(i), track_key[i]), t.layer, {ItemKind::Track, static_cast<int>(i)},
+                  t.arc ? kicad_arc_center(t.a, t.mid, t.b) : t.a, t.layer);
         }
         for (std::size_t i = 0; i < board.vias.size(); ++i) {
             const Via& v = board.vias[i];
@@ -6224,10 +6226,8 @@ struct Checker {
             check(it, it.layer, {ItemKind::Footprint, it.footprint}, board.footprints[i].at, it.layer);
         }
         for (std::size_t i = 0; i < board.graphics.size(); ++i) {
-            const auto& g = board.graphics[i];
-            if (g.layer < 0) continue;
-            check(classed(graphic_item(i), graphic_key[i]), g.layer, {ItemKind::Graphic, static_cast<int>(i)},
-                  graphic_position(g.geom), g.layer);
+            const RuleItem it = classed(graphic_item(i), graphic_key[i]);
+            check(it, it.layer, {ItemKind::Graphic, static_cast<int>(i)}, graphic_position(board.graphics[i].geom), it.layer);
         }
         for (int e : first_edge) {  // one item each, whatever its number of pieces
             if (e < 0) continue;
@@ -6267,6 +6267,64 @@ auto violation_key(const Violation& v) {
                            v.type == vt::kAssertion ? v.rule : -1, v.part);
 }
 
+// Single-line KiCad stroke text (STROKE_FONT::GetTextAsGlyphs,
+// FONT::StringBoundaryLimits and EDA_TEXT::GetTextBox). Advances in
+// 1/21 of the character width, measured with KiCad 10.0.9.
+std::optional<BBox> drawing_text_box(const Text& t) {
+    static constexpr int advance[] = {
+        16, 10, 16, 21, 20, 24, 26, 10, 14, 14, 16, 26, 10, 26, 10, 22,
+        20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 10, 10, 26, 26, 26, 18,
+        27, 18, 21, 21, 21, 19, 18, 21, 22, 10, 16, 21, 17, 24, 22, 22,
+        21, 22, 21, 20, 16, 22, 18, 24, 20, 18, 20, 14, 14, 14, 12, 16,
+        8, 19, 19, 18, 19, 18, 12, 19, 19, 10, 10, 17, 11, 28, 19, 19,
+        19, 19, 13, 17, 12, 19, 16, 22, 17, 16, 17, 14, 20, 14, 15};
+    if (t.kind != Text::Plain || t.outline || t.italic || t.value.find('{') != std::string::npos) return std::nullopt;
+    const double pen = 2 * std::round(1.5 * t.thickness);
+    double width = pen - std::round(0.2 * t.width);
+    for (char c : t.value) {
+        if (c < ' ' || c > '~') return std::nullopt;
+        width += std::round(t.width * advance[c - ' '] / 21);
+    }
+    const double extra = std::round((t.height + pen) * 0.17);
+    const double height = t.height + pen + extra;
+    const double x = t.horizontal == "Center" ? -std::floor(width / 2) : (t.horizontal == "Right") != t.mirrored ? -width : 0;
+    const double y = t.vertical == "Center" ? -std::floor(height / 2) : t.vertical == "Top" ? -extra : extra - height;
+    BBox box = Checker::empty_box();
+    for (Vec corner : {Vec{x, y}, Vec{x + width, y}, Vec{x, y + height}, Vec{x + width, y + height}}) {
+        const Vec p = t.at + kicad_rotate(corner, t.angle);
+        Checker::grow(box, segment_box(p, p, 0));
+    }
+    return box;
+}
+
+// BOARD::ComputeBoundingBox(false, false) with the CLI's default visible layers.
+Vec board_centre(const Board& board, std::vector<std::string>& not_checked) {
+    BBox box = board.drawing_bounds.value_or(Checker::empty_box());
+    for (const auto& g : board.graphics) Checker::grow(box, g.copper.box);
+    for (const auto& t : board.tracks) Checker::grow(box, board_track_box(t));
+    for (const auto& v : board.vias) {
+        BBox b = segment_box(v.at, v.at, std::ceil(v.widest() / 2));
+        ++b.maxx;
+        ++b.maxy;
+        Checker::grow(box, b);
+    }
+    for (const auto& f : board.footprints) Checker::grow(box, segment_box(f.at, f.at, 250000));
+    for (const auto& p : board.pads)
+        if (!p.copper.empty()) Checker::grow(box, Checker::pad_box(p));
+    for (const auto& z : board.zones)
+        for (const auto& ring : z.outline)
+            for (Vec p : ring) Checker::grow(box, segment_box(p, p, 0));
+    bool uncertain = false;
+    for (const auto& t : board.texts) {
+        const auto bounds = drawing_text_box(t);
+        if (!bounds) uncertain = true;
+        Checker::grow(box, bounds.value_or(segment_box(t.at, t.at, 0)));
+    }
+    if (uncertain) not_checked.push_back("missing outline marker: some text bounds could not be determined");
+    if (box.minx > box.maxx) return {};
+    return {box.minx + std::floor((box.maxx - box.minx) / 2), box.miny + std::floor((box.maxy - box.miny) / 2)};
+}
+
 // invalid_outline and text_on_edge_cuts. Apart from the other findings until those are sorted:
 // KiCad can report two graphics more than once, and all of its findings are kept.
 void outline_checks(const Board& board, const Rules& rules, std::vector<Violation>& out, std::vector<std::string>& not_checked) {
@@ -6293,19 +6351,7 @@ void outline_checks(const Board& board, const Rules& rules, std::vector<Violatio
             add(vt::kInvalidOutline, std::move(f.what), f.pos, std::move(items));
         }
         if (r.no_outline) {
-            // About the middle of the board's items (KiCad: of their whole drawn extent).
-            constexpr double kFar = std::numeric_limits<double>::infinity();
-            BBox box{kFar, kFar, -kFar, -kFar};
-            const auto grow = [&](Vec p) {
-                box.minx = std::min(box.minx, p.x);
-                box.miny = std::min(box.miny, p.y);
-                box.maxx = std::max(box.maxx, p.x);
-                box.maxy = std::max(box.maxy, p.y);
-            };
-            for (const auto& t : board.tracks) grow(t.a), grow(t.b);
-            for (const auto& v : board.vias) grow(v.at);
-            for (const auto& p : board.pads) grow(p.at);
-            const Vec at = box.minx <= box.maxx ? Vec{(box.minx + box.maxx) / 2, (box.miny + box.maxy) / 2} : Vec{};
+            const Vec at = board_centre(board, not_checked);
             add(vt::kInvalidOutline, "(no edges found on Edge.Cuts layer)", at, {{ItemKind::Board, 0}});
         }
     }

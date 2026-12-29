@@ -206,21 +206,10 @@ private:
         return id;
     }
 
-    // CN_ITEM::BBox uses the board item box on both sides, without a clearance.
-    static BBox track_box(const Track& t) {
-        if (!t.curved || t.geom.line || chord_track(t)) return chord_track_box(t, true);
-        // For other arcs KiCad rounds the radius before it tests the extrema.
-        Arc arc = t.geom;
-        arc.r = std::round(arc.r);
-        const double grow = t.width > 0 ? 2 * std::ceil(t.width / 2) + 1 : 0;
-        const BBox box = arc_box(arc, grow);
-        return {std::round(box.minx), std::round(box.miny), std::round(box.maxx) + 1, std::round(box.maxy) + 1};
-    }
-
     void index() {
         for (std::size_t i = 0; i < b_.tracks.size(); ++i) {
             const Track& t = b_.tracks[i];
-            add(Kind::Track, static_cast<int>(i), track_box(t), bit(t.layer), bit(t.layer), t.net);
+            add(Kind::Track, static_cast<int>(i), board_track_box(t), bit(t.layer), bit(t.layer), t.net);
         }
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];

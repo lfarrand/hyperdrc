@@ -1,5 +1,16 @@
 # Benchmarks
 
+## Batch 4 review fixes, 2026-12-29
+
+The Release build with the review fixes on `c352493` matched 7,511 findings
+from KiCad 10.0.9 on 13 demos and 244 fixtures in Linux x86-64 Docker.
+There were no missed, extra or severity differences. KiCad's limits left
+233 further findings beyond comparison. HyperDRC confirmed 71 exclusions
+and kept ten findings active with unconfirmed exclusions. These include the
+new assertion and pad definition cases. The run checked 15 schematics,
+1,486 split-net clusters, 6,182 report findings and 14 severity runs.
+The run did not measure a speed change against the base commit.
+
 ## Batch 4 after PR #58, 2026-12-29
 
 We tested `10f45f9` on top of `e53e08c` with GCC 13.3.0 in Release mode on

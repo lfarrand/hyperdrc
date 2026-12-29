@@ -507,6 +507,7 @@ public:
             b_.notes.push_back(std::to_string(unfilled) + " zones not filled: not checked (fill them in KiCad, then check again)");
         // KiCad's order: every footprint's graphics, then the board's.
         b_.outline.insert(b_.outline.end(), std::make_move_iterator(board_outline_.begin()), std::make_move_iterator(board_outline_.end()));
+        if ((b_.read & reads::kOutline) && b_.outline.empty()) read_drawing_bounds(root);
         notes_.flush(b_.notes);
         return std::move(polygons_);
     }
@@ -1490,6 +1491,45 @@ private:
             arc({x0, y0}, {lo.x, y0}, {x0, lo.y}, {-h, -h});
         }
         if (solid) b_.edge_areas.push_back({item, Polygon({std::move(ring)}), {}, 0});
+    }
+
+    // Only a missing outline needs the extents of silkscreen, fabrication and
+    // other drawings. Some footprint graphics normally skip parsing altogether.
+    void read_drawing_bounds(const SNode& root) {
+        auto graphic = [](std::string_view h) {
+            if (!h.starts_with("gr_") && !h.starts_with("fp_")) return false;
+            const auto shape = h.substr(3);
+            return shape == "line" || shape == "rect" || shape == "circle" || shape == "arc" || shape == "poly" || shape == "curve";
+        };
+        auto add = [&](const SNode& n, int fp, const Placement& place) {
+            if (b_.layer_index(graphic_layer(n)) >= 0) return;  // already in graphics
+            const auto drawing = build_graphic_copper(graphic_shape(n, fp, place, false));
+            if (drawing.parts.empty()) return;
+            const auto& box = drawing.box;
+            auto& bounds = b_.drawing_bounds;
+            if (!bounds) bounds = box;
+            else bounds = BBox{std::min(bounds->minx, box.minx), std::min(bounds->miny, box.miny),
+                               std::max(bounds->maxx, box.maxx), std::max(bounds->maxy, box.maxy)};
+        };
+        for (const auto& n : root.items)
+            if (n.is_list && !n.skipped && graphic(n.head())) add(n, -1, {});
+        if (b_.footprints.empty()) return;
+        // The fast parser omits even the placeholder for a skipped footprint
+        // drawing. Revisit only footprints and only keep their graphics.
+        ParseFilter filter;
+        filter.top = [](std::string_view h) { return h == "footprint" || h == "module"; };
+        filter.parents[0] = "footprint";
+        filter.parents[1] = "module";
+        filter.nested = [&](std::string_view, std::string_view h, std::string_view) { return graphic(h); };
+        const auto drawings = parse_sexpr(text_, filter);
+        int index = 0;
+        for (const auto& n : drawings.items) {
+            if (!n.is_list || n.skipped) continue;
+            const auto& fp = b_.footprints.at(static_cast<std::size_t>(index));
+            for (const auto& c : n.items)
+                if (c.is_list && !c.skipped && graphic(c.head())) add(c, index, {fp.at, fp.angle});
+            ++index;
+        }
     }
 
     void read_graphic(const SNode& n) {
@@ -2725,6 +2765,12 @@ private:
             const int key = stack_key(b_.copper_layers[static_cast<std::size_t>(l)]);
             pad.layer_shape[static_cast<std::size_t>(l)] = shape_of(fib && key > 1 ? kInnerEntry : key);
         }
+        // CheckNetTies also asks for the inner shape on a two-layer board.
+        const int inner = b_.layer_index("In1.Cu");
+        if (b_.disabled(inner) && shape_of(kInnerEntry) != 0) {
+            pad.layer_shape.resize(static_cast<std::size_t>(inner) + 1);
+            pad.layer_shape.back() = shape_of(kInnerEntry);
+        }
         auto check = [&](int key) {
             int layer = Pad::kNotOnBoard;
             for (int l = 0; l < n; ++l)
@@ -3320,14 +3366,15 @@ private:
             } else if (h.rfind("fp_", 0) == 0) {
                 const auto layer = graphic_layer(c);
                 const int copper = b_.layer_index(layer);
-                if (b_.disabled(copper)) {
-                    disabled_here(c, copper);
-                } else if (!usable) {
+                if (b_.disabled(copper)) disabled_here(c, copper);
+                if (!usable) {
                     if ((b_.read & reads::kCopperGraphics) && copper >= 0) ++copper_graphics;
                 } else if (copper >= 0) {
                     if (b_.read & reads::kCopperGraphics) {
                         const auto before = b_.graphics.size();
-                        add_copper_graphic(c, copper, index, place);
+                        // Assertions and CheckNetTies still see disabled drawings. Keep
+                        // them out of ordinary copper checks, like disabled board graphics.
+                        add_copper_graphic(c, b_.disabled(copper) ? -1 : copper, index, place);
                         if ((fp.net_tie || old_net_tie) &&
                             (before == b_.graphics.size() || !read_net_tie_copper(c, std::uint64_t{1} << copper, place)))
                             fp.tie_unread = true;

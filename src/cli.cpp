@@ -78,7 +78,8 @@ it cannot evaluate, and for parts of a file older than KiCad 6 that it does not 
 (some arcs, zone fills and layer names, and the rules in the board file). Edge.Cuts
 polygons and Bezier curves use KiCad's chords. The project sets the tolerance for Bezier curves.
 A rounded rectangle on Edge.Cuts makes the check incomplete if it has a fill or if its
-footprint angle is not a multiple of 90 degrees.
+footprint angle is not a multiple of 90 degrees. With no outline, the check is incomplete
+if text bounds needed for the marker cannot be determined.
 
 Rules come from the project file next to the board (board.kicad_pro), like KiCad, and the
 custom rules from board.kicad_dru. If no project file exists, KiCad's default board setup

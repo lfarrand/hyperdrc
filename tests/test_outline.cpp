@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
-// invalid_outline and text_on_edge_cuts. Every expected finding here (its items, text and
-// position) is kicad-cli 10.0.9's own answer on the same board; the positions were confirmed
-// with the findings as exclusions (tools/bench.py, exclude()).
+// invalid_outline and text_on_edge_cuts. KiCad 10.0.9 confirms positions through
+// exclusions (tools/bench.py) or, for a missing outline, the board bounding box
+// (tests/kicad/check_kicad.py).
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
@@ -190,7 +190,18 @@ TEST_CASE("outline: no outline is a finding about the board", "[outline]") {
           Found{"(no edges found on Edge.Cuts layer) @15.000,12.000 board"});
     // Text on the layer is no outline.
     CHECK(found("(gr_text \"x\" (at 1 2) (layer \"Edge.Cuts\") (uuid \"t\"))") ==
-          Found{"(no edges found on Edge.Cuts layer) @0.000,0.000 board", "text on Edge.Cuts @1.000,2.000 t"});
+          Found{"(no edges found on Edge.Cuts layer) @1.000,2.000 board", "text on Edge.Cuts @1.000,2.000 t"});
+    CHECK(found(R"((gr_line (start 10 20) (end 50 40) (stroke (width 0.2)) (layer F.SilkS)))") ==
+          Found{"(no edges found on Edge.Cuts layer) @30.000,30.000 board"});
+    CHECK(found(R"((gr_rect (start 10 20) (end 20 40) (width 0.2) (layer F.Cu))
+                   (footprint T (layer F.Cu) (at 40 30)
+                     (fp_circle (center 5 0) (end 10 0) (width 0.2) (layer F.Fab))))") ==
+          Found{"(no edges found on Edge.Cuts layer) @30.000,30.000 board"});
+    CHECK(found(R"((segment (start 10 10) (end 30 10) (width 0.25) (layer F.Cu))
+                   (gr_text "t" (at 20 20) (layer F.SilkS) (effects (font (size 1 1) (thickness 0.15)))))") ==
+          Found{"(no edges found on Edge.Cuts layer) @20.000,15.362 board"});
+    CHECK(found(R"((gr_text "x" (at 1 2) (layer F.SilkS) (effects (font (face "Other")))))", {}, 1) ==
+          Found{"(no edges found on Edge.Cuts layer) @1.000,2.000 board"});
 }
 
 TEST_CASE("outline: a lone circle needs no intersections", "[outline]") {

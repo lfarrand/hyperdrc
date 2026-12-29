@@ -970,6 +970,27 @@ class CompareTests(unittest.TestCase):
             bench.compare_reports(bad, {}, scope)
         self.assertEqual(bench.compare_reports(bad, {}, set())["missed"], 0)
 
+    def test_unconfirmed_exclusions_keep_rule_message_and_occurrence(self):
+        for kind in ("assertion_failure", "padstack_invalid"):
+            def finding(name):
+                fields = (dict(rule=name, description="Assertion failure (rule '%s')" % name)
+                          if kind == "assertion_failure" else dict(message="(%s)" % name, description="Invalid (%s)" % name))
+                return dict(type=kind, severity="error", items=[dict(uuid="a")], **fields)
+
+            first, other = finding("first"), finding("other")
+            theirs = {"violations": [first, other, dict(first, excluded=True)]}
+
+            def compare(index):
+                ours = [first.copy(), other.copy(), first.copy()]
+                ours[index]["exclusion_unconfirmed"] = True
+                c = bench.compare_reports(theirs, {"violations": ours}, {"a"})
+                self.assertEqual((c["both"], c["missed"], c["extra"]), (3, 0, 0))
+                return c["severity_diff"], c["exclusion_unconfirmed"]
+
+            self.assertEqual(compare(2), (0, 1))
+            self.assertEqual(compare(0), (1, 0))
+            self.assertEqual(compare(1), (1, 0))
+
     def test_compare_reports_bored_ends(self):
         # A track with several bored ends is one finding: hyperdrc names every via and pad, KiCad
         # one of them, not always the same.
@@ -1253,6 +1274,23 @@ class CheckKicadTests(unittest.TestCase):
             graph.GetUnconnectedCount.return_value = 2
             graph.GetConnectedItems.side_effect = lambda item: [a, b]
             self.assertEqual(len(check_kicad.check_clusters(tmp, summary)), 3)
+
+    def test_missing_outline_marker_uses_board_bounds(self):
+        sys.path.insert(0, os.path.join(ROOT, "tests", "kicad"))
+        import check_kicad
+        pcb = mock.Mock()
+        centre = pcb.LoadBoard.return_value.GetBoundingBox.return_value.Centre.return_value
+        centre.x, centre.y = 20000000, 15361625
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"pcbnew": pcb}):
+            summary = os.path.join(tmp, "bench.json")
+            with open(summary, "w") as f:
+                json.dump({"rows": [{"board": "example", "path": "example.kicad_pcb"}]}, f)
+            marker = {"type": "invalid_outline", "items": [{"kind": "board"}], "pos": [20, 15.361625]}
+            with open(os.path.join(tmp, "example.hyperdrc.json"), "w") as f:
+                json.dump({"violations": [marker]}, f)
+            self.assertEqual(check_kicad.check_clusters(tmp, summary), [])
+            centre.y += 1
+            self.assertEqual(len(check_kicad.check_clusters(tmp, summary)), 1)
 
     def test_from_to_fixture(self):
         folder = os.path.join(ROOT, "tests", "kicad")

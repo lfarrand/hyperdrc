@@ -2001,7 +2001,7 @@
       }
     },
     "schematic_parity_old": {
-      "why": "a board file from before KiCad 6 against its schematic: overbars written ~RST~ are converted, \"virtual\" is \"not in the bill of materials\" (1), %R in a value is the variable, which the netlist has replaced (1), and two pads have each other's net (2)",
+      "why": "a board file from before KiCad 6 against its schematic: overbars written ~RST~ are converted and A~~B becomes A~B once, \"virtual\" is \"not in the bill of materials\" (1), %R in a value is the variable, which the netlist has replaced (1), and two pads have each other's net (2)",
       "kicad": {
         "footprint_symbol_mismatch/warning": 2,
         "net_conflict/warning": 2,
@@ -2029,6 +2029,49 @@
         "via_dangling/warning": 3,
         "track_dangling/warning": 2,
         "unconnected_items/error": 6
+      }
+    },
+    "disabled_drawings": {
+      "why": "On two layers the board and footprint lines on In1.Cu both fail the assertion even with both project severities set to ignore. The footprint line touches two annuli in separate net-tie groups outside the holes.",
+      "kicad": {
+        "assertion_failure/error": 2,
+        "shorting_items/error": 1
+      }
+    },
+    "arc_markers": {
+      "why": "The disabled arc's centre at (35, 20) mm matches the layer exclusion. Two assertions on that arc have distinct rule keys and only one excludes its finding.",
+      "kicad": {
+        "assertion_failure/error": 1,
+        "track_dangling/warning": 1,
+        "item_on_disabled_layer/error (excluded)": 1,
+        "assertion_failure/error (excluded)": 1
+      }
+    },
+    "pad_gate": {
+      "why": "Ignoring both padstack and through_hole_pad_without_hole skips the pad checks, including the 4 nm drill error.",
+      "kicad": {}
+    },
+    "pad_overrides": {
+      "why": "The project cannot suppress via_diameter or padstack_invalid. One of two 4 nm drills has a matching exclusion, keyed by pad and message.",
+      "kicad": {
+        "via_diameter/error": 1,
+        "padstack_invalid/error": 1,
+        "via_dangling/warning": 1,
+        "padstack_invalid/error (excluded)": 1
+      }
+    },
+    "outline_drawings": {
+      "why": "A silkscreen line alone gives a missing outline. Its bounding box puts the marker at (30, 30) mm. The PCB item in the JSON report stays at the origin.",
+      "kicad": {
+        "invalid_outline/error": 1
+      }
+    },
+    "outline_extents": {
+      "why": "A copper rectangle and a footprint circle on F.Fab set the horizontal bounds. A routed arc and a rule area set the vertical bounds. With no Edge.Cuts the marker is at (30, 29.899999) mm.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "track_dangling/warning": 1,
+        "via_dangling/warning": 1
       }
     },
     "outline_none": {

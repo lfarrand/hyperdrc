@@ -225,9 +225,13 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         if (double err = 0; mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
     }
     if (const Json* sv = ds ? ds->get("rule_severities") : nullptr; sv && sv->is_object()) {
-        for (const auto& [type, v] : sv->object)
+        for (const auto& [type, v] : sv->object) {
+            // KiCad 10.0.9 omits these from DRC_ITEM::GetItemsWithSeverities.
+            if (type == "assertion_failure" || type == "via_diameter" || type == "padstack_invalid" ||
+                type == "generic_error" || type == "generic_warning") continue;
             if (v.is_string() && (v.string == "error" || v.string == "warning" || v.string == "ignore"))
                 rules.severities[type] = v.string;
+        }
         // KiCad 6's name for hole_to_hole; the current name wins when both are present.
         if (const Json* legacy = sv->get("hole_near_hole"); legacy && legacy->is_string() && !sv->get("hole_to_hole") &&
                                                             (legacy->string == "error" || legacy->string == "warning" || legacy->string == "ignore"))

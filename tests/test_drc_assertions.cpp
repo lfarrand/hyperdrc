@@ -312,6 +312,27 @@ TEST_CASE("pads and zones keep the inner layers that the board does not have", "
     CHECK(fails(b, "A.Type == 'Zone'", "A.Layer == 'F.Cu'") == Names{"fpzone", "zall", "zinner"});
 }
 
+TEST_CASE("assertions see board and footprint drawings on disabled copper", "[drc][assertion]") {
+    const Board b = read_board(Pcb().raw(R"(
+        (gr_line (start 5 5) (end 10 5) (layer In1.Cu) (uuid board))
+        (footprint T (layer F.Cu) (at 10 15) (fp_line (start 0 0) (end 5 0) (layer In1.Cu) (uuid fp)))
+    )").str());
+    CHECK(fails(b, "A.Type == 'Graphic' && A.existsOnLayer('In1.Cu')", "1 == 2") == Names{"board", "fp"});
+    CHECK(fails(b, "A.Type == 'Graphic' && A.Layer == 'In1.Cu'", "A.existsOnLayer('F.Cu')") == Names{"board", "fp"});
+}
+
+TEST_CASE("disabled and assertion markers share the routed arc centre", "[drc][assertion]") {
+    const Board b = read_board(Pcb().arc(30, 20, 35, 15, 40, 20, 0.2, "In1.Cu", "GND").str());
+    const auto result = check_text(b, R"((rule arc (condition "A.Type == 'Track'") (constraint assertion "1 == 2")))");
+    REQUIRE(result.violations.size() == 2);
+    CHECK(result.violations[0].type == vt::kAssertion);
+    CHECK(result.violations[1].type == vt::kDisabledLayer);
+    for (const auto& v : result.violations) {
+        CHECK(v.pos.x == 35000000);
+        CHECK(v.pos.y == 20000000);
+    }
+}
+
 TEST_CASE("an outline graphic is one item, with its footprint", "[drc][assertion]") {
     Pcb p(false);
     p.edge_rect(0, 0, 40, 40);
