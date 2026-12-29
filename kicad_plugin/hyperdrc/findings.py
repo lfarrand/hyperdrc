@@ -183,8 +183,105 @@ def _is_elf64_x86_64_executable(head, reader=None, file_size=None):
     return has_interp or has_pie_flag
 
 
-def _binary_header_platform(head, reader=None, file_size=None):
-    """Classify a native executable header into a platform-arch key, 'other', or None."""
+MACHO_CPUS = {0x0100000C: "macos-arm64", 0x01000007: "macos-x86_64"}
+MACHO_64 = b"\xcf\xfa\xed\xfe"
+FAT_ARCH = {
+    b"\xca\xfe\xba\xbe": struct.Struct(">IIIII"),
+    b"\xbe\xba\xfe\xca": struct.Struct("<IIIII"),
+    b"\xca\xfe\xba\xbf": struct.Struct(">IIQQII"),
+    b"\xbf\xba\xfe\xca": struct.Struct("<IIQQII"),
+}
+MACHO_MAGICS = (*FAT_ARCH, MACHO_64, b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce")
+
+
+def _macho_cpu(read, base, size):
+    """Check a mach_header_64 and its load commands. All offsets are slice-relative."""
+    if size < 32:
+        return None
+    header = read(base, 32)
+    if len(header) != 32 or header[:4] != MACHO_64:
+        return None
+    cpu, _, filetype, count, cmd_bytes = struct.unpack_from("<5I", header, 4)
+    end = 32 + cmd_bytes
+    if filetype != 2 or not count or count * 8 > cmd_bytes or end > size:
+        return None
+
+    pos = 32
+    has_payload = False
+    for _ in range(count):
+        if pos + 8 > end:
+            return None
+        command = read(base + pos, 8)
+        if len(command) != 8:
+            return None
+        cmd, length = struct.unpack("<II", command)
+        if length < 8 or length % 8 or pos + length > end:
+            return None
+        if cmd == 0x19:  # LC_SEGMENT_64, followed by nsects section_64 records
+            if length < 72:
+                return None
+            segment = read(base + pos + 40, 28)
+            if len(segment) != 28:
+                return None
+            offset, nbytes, _, _, nsects = struct.unpack("<QQIII", segment)
+            if length != 72 + 80 * nsects or offset + nbytes > size:
+                return None
+            if nbytes and offset + nbytes > end:
+                has_payload = True
+        elif cmd == 0x80000028:  # LC_MAIN
+            if length != 24:
+                return None
+            entry = read(base + pos + 8, 8)
+            if len(entry) != 8 or not end <= struct.unpack("<Q", entry)[0] < size:
+                return None
+            has_payload = True
+        pos += length
+    return cpu if pos == end and has_payload else None
+
+
+def macho_platforms(head, reader=None, file_size=None):
+    """Return supported targets only if the entire thin or universal executable is valid."""
+    def read(offset, size):
+        return _read_slice(head, offset, size, reader)
+
+    size = len(head) if file_size is None else file_size
+    if reader is None and size > len(head):
+        return set()
+    arch = FAT_ARCH.get(bytes(head[:4]))
+    if arch is None:
+        cpu = _macho_cpu(read, 0, size)
+        return {MACHO_CPUS[cpu]} if cpu in MACHO_CPUS else set()
+
+    if len(head) < 8:
+        return set()
+    count = struct.unpack_from(arch.format[0] + "I", head, 4)[0]
+    table_end = 8 + count * arch.size
+    if not count or table_end > size:
+        return set()
+    slices = []
+    for i in range(count):
+        record = read(8 + i * arch.size, arch.size)
+        if len(record) != arch.size:
+            return set()
+        cpu, _, offset, length, align, *reserved = arch.unpack(record)
+        if any(reserved) or offset + length > size or align > 63 or offset % (1 << align):
+            return set()
+        slices.append((offset, length, cpu))
+
+    # Reject overlap with the table or another slice. Scan in file order for ZIP streams.
+    previous_end = table_end
+    targets = set()
+    for offset, length, cpu in sorted(slices):
+        if offset < previous_end or _macho_cpu(read, offset, length) != cpu:
+            return set()
+        if cpu in MACHO_CPUS:
+            targets.add(MACHO_CPUS[cpu])
+        previous_end = offset + length
+    return targets
+
+
+def _binary_header_platforms(head, reader=None, file_size=None):
+    """Return matching platforms, an empty set for invalid binaries, or None for wrappers."""
     if len(head) >= 2 and head[:2] == b"MZ":
         if len(head) >= 64:
             pe_off = struct.unpack_from("<I", head, 0x3C)[0]
@@ -193,25 +290,15 @@ def _binary_header_platform(head, reader=None, file_size=None):
                 chars = struct.unpack_from("<H", head, pe_off + 22)[0]
                 opt_magic = struct.unpack_from("<H", head, pe_off + 24)[0]
                 if mach == 0x8664 and (chars & 0x0002) and not (chars & 0x2000) and opt_magic == 0x020B:
-                    return "windows-x86_64"
-        return "other"
+                    return {"windows-x86_64"}
+        return set()
     if len(head) >= 4 and head[:4] == b"\x7fELF":
         if _is_elf64_x86_64_executable(head, reader=reader, file_size=file_size):
-            return "linux-x86_64"
-        return "other"
-    if len(head) >= 4 and head[:4] in (
-        b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
-        b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
-        b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
-    ):
-        if len(head) >= 16 and head[:4] == b"\xcf\xfa\xed\xfe":
-            cpu, _sub, ftype = struct.unpack_from("<III", head, 4)
-            if ftype == 2:
-                if cpu == 0x0100000C:
-                    return "macos-arm64"
-                if cpu == 0x01000007:
-                    return "macos-x86_64"
-        return "other"
+            return {"linux-x86_64"}
+        return set()
+    # A truncated magic must not fall through as a non-native wrapper.
+    if any(magic.startswith(head[:4]) for magic in MACHO_MAGICS):
+        return macho_platforms(head, reader, file_size)
     return None
 
 
@@ -233,13 +320,13 @@ def binary_matches_host(path, sys_platform=None, machine=None):
                 f.seek(off)
                 return f.read(sz)
 
-            detected = _binary_header_platform(head, reader=_reader, file_size=file_size)
+            detected = _binary_header_platforms(head, reader=_reader, file_size=file_size)
     except OSError:
         return False
     if detected is None:
         return True
     want = host_platform_dir(sys_platform=sys_platform, machine=machine)
-    return want is not None and detected == want
+    return want in detected
 
 
 def find_checker(env=None, here=HERE, which=shutil.which, sys_platform=None, machine=None):

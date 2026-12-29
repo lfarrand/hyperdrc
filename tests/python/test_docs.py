@@ -173,6 +173,12 @@ class ParserTests(unittest.TestCase):
 
 
 class BriefTests(unittest.TestCase):
+    def test_release_notes_explain_alternate_kicad_results(self):
+        notes = " ".join(read("docs/RELEASE_NOTES_v0.2.0.md").split())
+        self.assertIn("tools/parity_fuzz_ignore.json", notes)
+        self.assertIn("kicad_varies", notes)
+        self.assertIn("matches the original HyperDRC report", notes)
+
     def test_briefs_exist(self):
         for rel in BRIEFS + [".pre-commit-hooks.yaml"]:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, *rel.split("/"))), rel)

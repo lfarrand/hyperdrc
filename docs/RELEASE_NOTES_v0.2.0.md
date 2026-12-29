@@ -15,10 +15,13 @@ checks after each layout edit, and use KiCad's DRC for final sign-off.
 
 ## Highlights since v0.1
 
-- **KiCad 10.0.9 parity and randomized testing:** CI compares HyperDRC against KiCad 10.0.9
-  on 13 demo boards, 253 fixture boards, 200 fixed randomized seeds, and all seeds in
-  `tools/parity_seeds.json` with zero missed findings, zero extra findings, and zero severity
-  differences in its checked scope.
+- **KiCad 10.0.9 parity and randomized testing.** CI checks 13 demo boards, 253 fixture
+  boards, 200 fixed randomized seeds, and all seeds in `tools/parity_seeds.json`. It fails
+  on missed or extra findings and severity differences in the checked scope. KiCad can give
+  different answers for the same board when choosing a net for touching copper without a
+  pad or choosing between equal creepage paths. For this nondeterminism, the fuzzer reruns
+  KiCad on the same files and reports a seed as `kicad_varies` without failing only if an
+  alternate KiCad result matches the original HyperDRC report. See `tools/parity_fuzz_ignore.json`.
 - **Exact surface creepage:** HyperDRC computes exact shortest paths over both outer faces
   and through slots, cutouts, and unplated holes (physical model by default, or KiCad 10.0.9's
   model with `--creepage-kicad`).
@@ -133,10 +136,12 @@ plugin**, copy the `kicad_plugin/` folder (`plugin.json`, `toolbar.py`, `require
 
 Before publication, the release workflow runs `tools/check_release_zip.py` and
 `tools/check_pcm.py` on every archive to verify archive integrity, reject unsafe paths, check
-POSIX execute permissions and strict OS/architecture binary headers, import the extracted
-plugin package and verify host binary selection, and run the extracted binary on
-`tests/kicad/pad_rules.kicad_pcb` (failing closed on unsupported hosts unless `--inspect-only`
-is passed). You can run the same checks locally:
+POSIX execute permissions and OS/architecture headers, and verify plugin imports and binary
+selection. For universal macOS binaries, both tools check each slice and require one for
+the target CPU. The release ZIP checker also verifies the layout against the archive name.
+Unless `--inspect-only` is passed, the tools require a matching host, run the extracted
+binary on `tests/kicad/pad_rules.kicad_pcb` and compare its version with the numeric release
+tag in the ZIP filename or the version in PCM metadata. You can run the same checks locally:
 
 ```bash
 python3 tools/check_release_zip.py --board tests/kicad/pad_rules.kicad_pcb \

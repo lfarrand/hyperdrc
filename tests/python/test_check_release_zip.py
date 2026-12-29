@@ -16,6 +16,8 @@ import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
+from macho_fixtures import ARM, X64, fake_macho, invalid_images, universal
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import check_release_zip as crz  # noqa: E402
@@ -103,15 +105,11 @@ def fake_pe_x86_64(machine=0x8664, chars=0x0022, opt_magic=0x020B):
     return bytes(head)
 
 
-def fake_macho(cpu, filetype=2):
-    return b"\xcf\xfa\xed\xfe" + struct.pack("<III", cpu, 0, filetype) + b"\0" * 16
-
-
 HEADERS = {
     "linux-x86_64": fake_elf_x86_64(),
     "windows-x86_64": fake_pe_x86_64(),
-    "macos-arm64": fake_macho(0x0100000C),
-    "macos-x86_64": fake_macho(0x01000007),
+    "macos-arm64": fake_macho(ARM),
+    "macos-x86_64": fake_macho(X64),
 }
 
 
@@ -209,7 +207,7 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(crz.validate_binary_header("macos-x86_64", HEADERS["macos-arm64"]))
         self.assertTrue(crz.validate_binary_header("linux-x86_64", fake_elf_x86_64(e_type=1)))
         self.assertTrue(crz.validate_binary_header("windows-x86_64", fake_pe_x86_64(chars=0x2002)))
-        self.assertTrue(crz.validate_binary_header("macos-arm64", fake_macho(0x0100000C, filetype=1)))
+        self.assertTrue(crz.validate_binary_header("macos-arm64", fake_macho(ARM, filetype=1)))
         self.assertTrue(crz.validate_binary_header("unknown", b"\0" * 64))
 
 
@@ -278,6 +276,61 @@ class ZipCheckTests(unittest.TestCase):
         res = crz.check_zip(cand_cli, host="linux-x86_64", board=PAD_RULES, expect_exit=2, min_violations=1, run=runner)
         self.assertTrue(res["ok"], res["errors"])
         self.assertEqual((res["kind"], res["platform"]), ("cli", "linux-x86_64"))
+
+    def test_macho_slice_validation(self):
+        for label, image in invalid_images():
+            with self.subTest(label=label):
+                archive = self._make_cli_zip("macos-arm64", bin_bytes=image)
+                result = crz.check_zip(archive, inspect_only=True)
+                self.assertFalse(result["ok"])
+                self.assertIn("Mach-O", str(result["errors"]))
+        for target in ("macos-arm64", "macos-x86_64"):
+            archive = self._make_plugin_zip(target, bin_bytes=universal())
+            result = crz.check_zip(archive, inspect_only=True)
+            self.assertTrue(result["ok"], result["errors"])
+
+    def test_plugin_directories_and_lookup(self):
+        archive = self._make_plugin_zip("macos-arm64", bin_bytes=universal())
+        with zipfile.ZipFile(archive, "a") as zf:
+            zf.writestr("hyperdrc/", b"")
+            zf.writestr("hyperdrc/bin/", b"")
+        self.assertTrue(crz.check_zip(archive, inspect_only=True)["ok"])
+        with zipfile.ZipFile(archive, "a") as zf:
+            zf.writestr("hyperdrc/__pycache__/", b"")
+        self.assertIn("junk directory", str(crz.check_zip(archive, inspect_only=True)["errors"]))
+
+        with open(os.path.join(PLUGIN_SRC, "findings.py"), "rb") as source:
+            broken = source.read() + b"\ndef find_checker(**kwargs): return None\n"
+        archive = self._make_plugin_zip("macos-arm64", override_files={"hyperdrc/findings.py": broken})
+        self.assertIn("find_checker selected", str(crz.check_zip(archive, inspect_only=True)["errors"]))
+
+    def test_renamed_archives_and_version_labels(self):
+        target = "linux-x86_64"
+        runner = make_fake_runner(valid_report_dict())
+        for make, actual, wrong in ((self._make_cli_zip, "cli", "hyperdrc-kicad-plugin"),
+                                    (self._make_plugin_zip, "plugin", "hyperdrc")):
+            renamed = self._path("%s-v0.2.0-%s.zip" % (wrong, target))
+            os.replace(make(target), renamed)
+            for kind in ("auto", actual):
+                result = crz.check_zip(renamed, kind=kind, inspect_only=True)
+                self.assertFalse(result["ok"])
+                self.assertIn("missing required file", str(result["errors"]))
+            os.remove(renamed)
+
+            original = make(target)
+            for tag in ("v0.1.0", "0.1.0-rc1", "v0.1.0-linux-rc"):
+                renamed = original.replace("v0.2.0", tag)
+                os.replace(original, renamed)
+                result = crz.check_zip(renamed, host=target, run=runner)
+                self.assertFalse(result["ok"])
+                self.assertIn("checker version (0.2.0) does not match archive version (0.1.0)",
+                              result["errors"])
+                os.replace(renamed, original)
+        for name in ("hyperdrc-0.2.0-rc1-linux.zip", "custom-linux.zip"):
+            archive = self._make_cli_zip(target, name=name)
+            self.assertTrue(crz.check_zip(archive, host=target, run=runner)["ok"])
+        malformed = self._make_cli_zip(target, name="hyperdrc-v0.1.0oops-linux.zip")
+        self.assertFalse(crz.check_zip(malformed, inspect_only=True)["ok"])
 
     def test_wrong_arch_binary_rejected_even_in_inspect_only(self):
         # macos-x86_64 binary inside macos-arm64 archive must be rejected!

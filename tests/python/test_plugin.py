@@ -16,6 +16,8 @@ import types
 import unittest
 from unittest import mock
 
+from macho_fixtures import ARM, X64, fake_macho, invalid_images, universal
+
 ROOT = Path(__file__).resolve().parent.parent.parent
 PLUGIN = str(ROOT / "kicad_plugin")
 sys.path.insert(0, PLUGIN)
@@ -1620,6 +1622,39 @@ class HostBinaryLookupTests(unittest.TestCase):
         os.chmod(p, 0o755)
         return os.path.abspath(p)
 
+    def test_universal_binary_lookup(self):
+        f = self.findings
+        for wide in (False, True):
+            for endian in ("<", ">"):
+                image = universal(endian=endian, wide=wide)
+                path = self._write("bin/hyperdrc", image)
+                for machine in ("arm64", "x86_64"):
+                    self.assertEqual(f.find_checker({}, here=self.tmp, which=lambda _: None,
+                                                    sys_platform="darwin", machine=machine), path)
+                self.assertFalse(f.binary_matches_host(path, "linux", "x86_64"))
+                self.assertFalse(f.binary_matches_host(path, "darwin", "ppc"))
+                for prefix in (image[:7], image[:27], image[:-1]):
+                    self.assertFalse(f.binary_matches_host(self._write("short", prefix), "darwin", "x86_64"))
+        intel = self._write("intel", universal((X64,)))
+        self.assertTrue(f.binary_matches_host(intel, "darwin", "x86_64"))
+        self.assertFalse(f.binary_matches_host(intel, "darwin", "arm64"))
+        self.assertEqual(f.find_checker({}, here=os.path.join(self.tmp, "empty"), which=lambda _: intel,
+                                        sys_platform="darwin", machine="x86_64"), intel)
+        for label, image in invalid_images():
+            self.assertFalse(f.binary_matches_host(self._write("bad", image), "darwin", "arm64"), label)
+
+    def test_macho_stream_short_reads(self):
+        platforms = self.findings.macho_platforms
+        image = universal()
+        for limit in (8, 4096, 4128, 4168, 4208, 8192):
+            def read(offset, length):
+                return image[offset:min(limit, offset + length)]
+
+            self.assertFalse(platforms(image[:8], read, len(image)), limit)
+        self.assertFalse(platforms(image[:8], file_size=len(image)))
+        self.assertFalse(platforms(image[:8], mock.Mock(side_effect=OSError), len(image)))
+        self.assertEqual(platforms(universal((0x01000012, ARM))), {"macos-arm64"})
+
     def test_host_platform_dir_and_pcm_lookup(self):
         import struct
         f = self.findings
@@ -1638,6 +1673,12 @@ class HostBinaryLookupTests(unittest.TestCase):
         struct.pack_into("<H", pe, pe_off + 4, 0x8664)
         struct.pack_into("<H", pe, pe_off + 22, 0x0022)
         struct.pack_into("<H", pe, pe_off + 24, 0x020B)
+        # Invalid native headers must not fall through as wrappers on other hosts.
+        for invalid in (pe[:pe_off], pe[:pe_off + 4] + bytes(32)):
+            path = self._write("invalid.exe", invalid)
+            self.assertFalse(f.binary_matches_host(path, "win32", "AMD64"))
+            self.assertFalse(f.binary_matches_host(path, "darwin", "arm64"))
+
         def make_elf(e_type=3, has_interp=True, has_soname=False, has_pie_flag=False,
                      dyn_offset=None, has_exec_load=True, load_filesz=64,
                      interp=b"/lib64/ld-linux-x86-64.so.2\0"):
@@ -1678,9 +1719,8 @@ class HostBinaryLookupTests(unittest.TestCase):
             return bytes(buf)
 
         elf = make_elf(e_type=3, has_interp=True)
-        arm = b"\xcf\xfa\xed\xfe" + struct.pack("<III", 0x0100000C, 0, 2) + b"\0" * 16
-        x64 = b"\xcf\xfa\xed\xfe" + struct.pack("<III", 0x01000007, 0, 2) + b"\0" * 16
-
+        arm = fake_macho(ARM)
+        x64 = fake_macho(X64)
         p_win = self._write("bin/windows-x86_64/hyperdrc.exe", bytes(pe))
         p_lin = self._write("bin/linux-x86_64/hyperdrc", elf)
         p_arm = self._write("bin/macos-arm64/hyperdrc", arm)

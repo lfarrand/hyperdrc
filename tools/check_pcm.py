@@ -33,6 +33,9 @@ import zipfile
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "kicad_plugin"))
+from hyperdrc.findings import macho_platforms  # noqa: E402
+
 DEFAULT_BOARD = os.path.join(ROOT, "tests", "kicad", "pad_rules.kicad_pcb")
 PCM_TEMPLATE = os.path.join(ROOT, "kicad_plugin", "pcm", "metadata.json")
 PCM_ICON = os.path.join(ROOT, "kicad_plugin", "pcm", "resources", "icon.png")
@@ -167,21 +170,46 @@ def is_junk_path(norm_name):
 
 
 def validate_png_64x64(data):
-    """Return a list of errors if data is not a valid 64x64 PNG image."""
+    """Check the icon's PNG framing, chunk order, dimensions and CRCs."""
     if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
         return ["resources/icon.png is not a valid PNG file"]
-    length = struct.unpack_from(">I", data, 8)[0]
-    tag = data[12:16]
-    if tag != b"IHDR" or length != 13 or len(data) < 33:
-        return ["resources/icon.png has invalid IHDR chunk"]
-    ihdr = data[16:29]
-    stored_crc = struct.unpack_from(">I", data, 29)[0]
-    if (zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF) != stored_crc:
-        return ["resources/icon.png has bad IHDR CRC"]
-    width, height = struct.unpack_from(">II", ihdr, 0)
-    if (width, height) != (64, 64):
-        return ["resources/icon.png must be 64x64 (got %dx%d)" % (width, height)]
-    return []
+    pos = 8
+    image_bytes = 0
+    seen_palette = seen_idat = ended_idat = False
+    while pos + 12 <= len(data):
+        length, tag = struct.unpack_from(">I4s", data, pos)
+        end = pos + 8 + length
+        if length > 0x7FFFFFFF or end + 4 > len(data):
+            return ["resources/icon.png has invalid chunk length"]
+        if not tag.isalpha() or not tag[2:3].isupper():
+            return ["resources/icon.png has invalid chunk type"]
+        if zlib.crc32(data[pos + 4:end]) != struct.unpack_from(">I", data, end)[0]:
+            return ["resources/icon.png has bad %s CRC" % tag.decode("ascii")]
+        if pos == 8:
+            if tag != b"IHDR" or length != 13:
+                return ["resources/icon.png has invalid IHDR chunk"]
+            width, height = struct.unpack_from(">II", data, pos + 8)
+            if (width, height) != (64, 64):
+                return ["resources/icon.png must be 64x64 (got %dx%d)" % (width, height)]
+        elif tag == b"IDAT":
+            if ended_idat:
+                return ["resources/icon.png has nonconsecutive IDAT chunks"]
+            seen_idat = True
+            image_bytes += length
+        elif tag == b"IEND":
+            if not image_bytes or length or end + 4 != len(data):
+                return ["resources/icon.png lacks image data or has invalid IEND"]
+            return []
+        elif tag == b"PLTE":
+            if seen_palette or seen_idat or not 0 < length <= 768 or length % 3:
+                return ["resources/icon.png has invalid PLTE chunk"]
+            seen_palette = True
+        elif tag[:1].isupper():
+            return ["resources/icon.png has unexpected %s chunk" % tag.decode("ascii")]
+        else:
+            ended_idat = seen_idat
+        pos = end + 4
+    return ["resources/icon.png has missing or truncated IEND"]
 
 
 ELF_PT_LOAD = 1
@@ -350,11 +378,8 @@ def validate_binary_header(plat, head, reader=None, file_size=None):
             return []
         return ["linux-x86_64 binary is not a valid 64-bit ELF x86-64 executable"]
     if plat in ("macos-arm64", "macos-x86_64"):
-        want_cpu = 0x0100000C if plat == "macos-arm64" else 0x01000007
-        if len(head) >= 16 and head[:4] == b"\xcf\xfa\xed\xfe":
-            cpu, _sub, ftype = struct.unpack_from("<III", head, 4)
-            if cpu == want_cpu and ftype == 2:
-                return []
+        if plat in macho_platforms(head, reader, file_size):
+            return []
         return ["%s binary is not a valid 64-bit Mach-O executable for %s" % (plat, plat)]
     return ["unknown platform: %s" % plat]
 
@@ -657,8 +682,11 @@ def verify_sha256_file(archive_path, sha_path):
     """Verify archive_path matches the SHA-256 digest and optional filename in sha_path."""
     if not os.path.isfile(sha_path):
         return ["SHA-256 file not found: %s" % sha_path]
-    with open(sha_path, encoding="utf-8") as f:
-        text = f.read().strip()
+    try:
+        with open(sha_path, encoding="utf-8") as f:
+            text = f.read().strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        return ["cannot read SHA-256 file %s: %s" % (sha_path, exc)]
     parts = text.split(None, 1)
     if not parts or not RE_SHA256.match(parts[0].lower()):
         return ["invalid SHA-256 file format: %s" % sha_path]

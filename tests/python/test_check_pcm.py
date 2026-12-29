@@ -17,6 +17,8 @@ import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
+from macho_fixtures import ARM, X64, fake_macho, invalid_images, universal
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.join(ROOT, "kicad_plugin"))
@@ -104,26 +106,25 @@ def fake_pe_x86_64(machine=0x8664, chars=0x0022, opt_magic=0x020B):
     return bytes(head)
 
 
-def fake_macho(cpu, filetype=2, magic=b"\xcf\xfa\xed\xfe"):
-    return magic + struct.pack("<III", cpu, 0, filetype) + b"\0" * 16
-
-
 FAKE_HEADERS = {
     "windows-x86_64": fake_pe_x86_64(),
     "linux-x86_64": fake_elf_x86_64(),
-    "macos-arm64": fake_macho(0x0100000C),
-    "macos-x86_64": fake_macho(0x01000007),
+    "macos-arm64": fake_macho(ARM),
+    "macos-x86_64": fake_macho(X64),
 }
+
+
+def png_chunk(tag, data=b""):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
 
 def make_png(width, height, bad_crc=False):
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    crc = zlib.crc32(b"IHDR" + ihdr) & 0xFFFFFFFF
+    header = png_chunk(b"IHDR", ihdr)
     if bad_crc:
-        crc ^= 0xFF
-    ihdr_chunk = struct.pack(">I", len(ihdr)) + b"IHDR" + ihdr + struct.pack(">I", crc)
-    iend_chunk = struct.pack(">I", 0) + b"IEND" + struct.pack(">I", zlib.crc32(b"IEND") & 0xFFFFFFFF)
-    return b"\x89PNG\r\n\x1a\n" + ihdr_chunk + iend_chunk
+        header = header[:-1] + bytes([header[-1] ^ 1])
+    pixels = zlib.compress(bytes((width * 4 + 1) * height))
+    return b"\x89PNG\r\n\x1a\n" + header + png_chunk(b"IDAT", pixels) + png_chunk(b"IEND")
 
 
 def valid_meta():
@@ -205,6 +206,30 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(cp.validate_png_64x64(make_png(64, 64, bad_crc=True)))
         self.assertTrue(cp.validate_png_64x64(make_png(32, 32)))
 
+    def test_png_chunk_order_length_and_crc(self):
+        png = make_png(64, 64)
+        header, data, end = png[:33], png[33:-12], png[-12:]
+        text = png_chunk(b"tEXt", b"key\0value")
+        palette = png_chunk(b"PLTE", bytes(3))
+        split = png_chunk(b"IDAT", data[8:12]) + png_chunk(b"IDAT", data[12:-4])
+        self.assertEqual(cp.validate_png_64x64(header + text + split + text + end), [])
+        self.assertEqual(cp.validate_png_64x64(header + palette + data + end), [])
+        for n in range(len(png)):
+            self.assertTrue(cp.validate_png_64x64(png[:n]), n)
+        for bad in (header + end, header + png_chunk(b"IDAT") + end, png + b"x",
+                    header + data + png_chunk(b"IEND", b"x"),
+                    header + data + text + data + end,
+                    header + data + palette + end, header + palette * 2 + data + end,
+                    header + png_chunk(b"PLTE", bytes(4)) + data + end,
+                    header + data[:-1] + bytes([data[-1] ^ 1]) + end,
+                    png[:-1] + bytes([png[-1] ^ 1]),
+                    header + b"\xff" * 4 + data[4:] + end,
+                    header[:8] + data + end, header + png[8:],
+                    header + png_chunk(b"BAD!") + data + end,
+                    header + png_chunk(b"abcd") + data + end,
+                    header + png_chunk(b"ABCD") + data + end):
+            self.assertTrue(cp.validate_png_64x64(bad), bad)
+
     def test_validate_binary_header_strict(self):
         for plat, head in FAKE_HEADERS.items():
             self.assertEqual(cp.validate_binary_header(plat, head), [], plat)
@@ -281,10 +306,10 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(cp.validate_binary_header("linux-x86_64", fake_elf_x86_64(ei_data=2)))
         self.assertTrue(cp.validate_binary_header("linux-x86_64", fake_elf_x86_64(e_type=1)))
         self.assertTrue(cp.validate_binary_header("linux-x86_64", fake_elf_x86_64(e_machine=183)))
-        # Reject Mach-O object (.o, filetype=1), dylib (filetype=6), fat binary (0xcafebabe).
-        self.assertTrue(cp.validate_binary_header("macos-arm64", fake_macho(0x0100000C, filetype=1)))
-        self.assertTrue(cp.validate_binary_header("macos-arm64", fake_macho(0x0100000C, filetype=6)))
-        self.assertTrue(cp.validate_binary_header("macos-arm64", fake_macho(0x0100000C, magic=b"\xca\xfe\xba\xbe")))
+        # Reject Mach-O objects, dylibs and malformed universal binaries.
+        self.assertTrue(cp.validate_binary_header("macos-arm64", fake_macho(ARM, filetype=1)))
+        self.assertTrue(cp.validate_binary_header("macos-arm64", fake_macho(ARM, filetype=6)))
+        self.assertTrue(cp.validate_binary_header("macos-arm64", fake_macho(ARM, magic=b"\xca\xfe\xba\xbe")))
         # Reject PE DLL, PE32 (32-bit), non-executable PE, x86 machine.
         self.assertTrue(cp.validate_binary_header("windows-x86_64", fake_pe_x86_64(chars=0x2002)))
         self.assertTrue(cp.validate_binary_header("windows-x86_64", fake_pe_x86_64(chars=0x0000)))
@@ -594,6 +619,55 @@ class PcmArchiveTests(unittest.TestCase):
         res = cp.check_pcm(bad_e, inspect_only=True)
         self.assertFalse(res["ok"])
         self.assertTrue(any("entrypoint missing" in e for e in res["errors"]))
+
+    def test_macho_build_and_inspection(self):
+        for label, image in invalid_images():
+            self.assertTrue(cp.validate_binary_header("macos-arm64", image), label)
+        out = self._path("universal.zip")
+        for wide in (False, True):
+            image = universal(wide=wide, endian="<")
+            bins = self._write_fake_bins({"macos-arm64": image, "macos-x86_64": image})
+            cp.build_pcm_archive(out, bins, version="0.2.0")
+            res = cp.check_pcm(out, inspect_only=True)
+            self.assertTrue(res["ok"], res["errors"])
+        truncated = fake_macho(ARM)[:16]
+        bins = self._write_fake_bins({"macos-arm64": truncated})
+        with self.assertRaisesRegex(ValueError, "Mach-O"):
+            cp.build_pcm_archive(self._path("bad.zip"), bins, version="0.2.0")
+        with zipfile.ZipFile(out) as zin:
+            entries = [(i.filename, truncated if i.filename == cp.REQUIRED_BINARIES["macos-arm64"]
+                        else zin.read(i), (i.external_attr >> 16) & 0o777) for i in zin.infolist()]
+        write_zip_entries(out, self._fix_install_size(entries))
+        self.assertIn("Mach-O", str(cp.check_pcm(out, inspect_only=True)["errors"]))
+
+    def test_unreadable_checksum(self):
+        out, _, sha = self._build_default()
+        with open(sha, "wb") as f:
+            f.write(b"\xff\xfe")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(cp.main(["--inspect-only", "--sha256", sha, out]), 1)
+        self.assertIn("cannot read SHA-256 file", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        with mock.patch("builtins.open", side_effect=PermissionError("denied")):
+            self.assertIn("denied", str(cp.verify_sha256_file(out, sha)))
+
+    def test_pcm_icon_and_metadata_required(self):
+        archive = self._path("missing.zip")
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("plugins/", b"")
+        errors = str(cp.check_pcm(archive, inspect_only=True)["errors"])
+        self.assertIn("resources/icon.png", errors)
+        self.assertIn("metadata.json", errors)
+        with zipfile.ZipFile(archive, "a") as zf:
+            zf.writestr("metadata.json", b"\xff")
+            zf.writestr("resources/icon.png", make_png(64, 64)[:33])
+        errors = str(cp.check_pcm(archive, inspect_only=True)["errors"])
+        self.assertIn("invalid metadata.json", errors)
+        self.assertIn("IEND", errors)
+        with zipfile.ZipFile(archive, "a") as zf:
+            zf.writestr("plugins/__pycache__/", b"")
+        self.assertIn("junk directory", str(cp.check_pcm(archive, inspect_only=True)["errors"]))
 
     def test_defect4_wrong_arch_binaries_rejected_in_build_and_check(self):
         # build_pcm_archive rejects swapped macOS architectures.

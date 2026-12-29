@@ -10,7 +10,8 @@ files), required files (including all SWIG plugin modules), POSIX executable per
 and strict OS/architecture executable headers. Extracts each archive to a temporary
 directory, imports plugin packages to verify syntax and binary lookup, and runs the
 extracted `hyperdrc` binary on a fixture board when the archive matches the host OS and
-architecture. Fails closed on unsupported hosts or platform-arch mismatches unless
+architecture. Checks release labels against the layout and the running checker's version.
+Fails closed on unsupported hosts or platform-arch mismatches unless
 `--inspect-only` is given. Exit codes: 0 when all archives pass, 1 on failure, 2 on bad args.
 """
 import argparse
@@ -19,6 +20,7 @@ import importlib.util
 import json
 import os
 import platform as py_platform
+import re
 import stat
 import struct
 import subprocess
@@ -27,6 +29,9 @@ import tempfile
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "kicad_plugin"))
+from hyperdrc.findings import macho_platforms  # noqa: E402
+
 DEFAULT_BOARD = os.path.join(ROOT, "tests", "kicad", "pad_rules.kicad_pcb")
 
 JUNK_NAMES = frozenset({"__MACOSX", "__pycache__", ".DS_Store", "Thumbs.db"})
@@ -95,14 +100,19 @@ PLATFORM_SUFFIXES = (
 )
 
 
+RELEASE_VERSION = re.compile(r"^hyperdrc-(?:kicad-plugin-)?v?([0-9]+\.[0-9]+\.[0-9]+)(?:-|\.zip$)")
+
+
 def detect_kind(zip_path, names, kind="auto"):
-    """Return 'cli' or 'plugin' from the option, file name prefix, or archive entries."""
+    """Release names declare the layout. Only infer it for unlabelled archives."""
+    base = os.path.basename(zip_path).lower()
+    if base.startswith("hyperdrc-kicad-plugin-"):
+        return "plugin"
+    if base.startswith("hyperdrc-"):
+        return "cli"
     if kind != "auto":
         return kind
-    base = os.path.basename(zip_path).lower()
-    if base.startswith("hyperdrc-kicad-plugin-") or "hyperdrc/action.py" in names:
-        return "plugin"
-    return "cli"
+    return "plugin" if "hyperdrc/action.py" in names else "cli"
 
 
 def detect_platform(zip_path, names, platform="auto"):
@@ -292,11 +302,8 @@ def validate_binary_header(target, head, reader=None, file_size=None):
             return []
         return ["linux-x86_64 binary is not a valid 64-bit ELF x86-64 executable"]
     if target in ("macos-arm64", "macos-x86_64"):
-        want_cpu = 0x0100000C if target == "macos-arm64" else 0x01000007
-        if len(head) >= 16 and head[:4] == b"\xcf\xfa\xed\xfe":
-            cpu, _sub, ftype = struct.unpack_from("<III", head, 4)
-            if cpu == want_cpu and ftype == 2:
-                return []
+        if target in macho_platforms(head, reader, file_size):
+            return []
         return ["%s binary is not a valid 64-bit Mach-O executable for %s" % (target, target)]
     return ["unknown or ambiguous target platform: %r" % (target,)]
 
@@ -637,6 +644,12 @@ def check_zip(zip_path, *, kind="auto", platform="auto", board=DEFAULT_BOARD,
         det_platform = detect_platform(zip_path, files_by_name, platform)
         result["kind"] = det_kind
         result["platform"] = det_platform
+        if kind != "auto" and kind != det_kind:
+            result["errors"].append("archive name declares %s, expected %s" % (det_kind, kind))
+        base = os.path.basename(zip_path).lower()
+        label = RELEASE_VERSION.match(base)
+        if base.startswith("hyperdrc-") and not label:
+            result["errors"].append("invalid release version in archive name: %s" % base)
         if det_platform not in SUPPORTED_TARGETS:
             result["errors"].append(
                 "cannot determine target platform-arch for %s (specify --platform)" % os.path.basename(zip_path)
@@ -691,6 +704,9 @@ def check_zip(zip_path, *, kind="auto", platform="auto", board=DEFAULT_BOARD,
             )
             result["ran"] = True
             result["errors"].extend(run_errors)
+            if not run_errors and label and data["hyperdrc_version"] != label[1]:
+                result["errors"].append("checker version (%s) does not match archive version (%s)" % (
+                    data["hyperdrc_version"], label[1]))
             if not result["errors"]:
                 result["ok"] = True
                 active_n = sum(1 for v in data["violations"] if not _is_excluded_violation(v))
@@ -711,7 +727,7 @@ def parse_args(argv):
     ap.add_argument("--zip", dest="extra_zips", action="append", default=[],
                     help="release ZIP archive path (repeatable)")
     ap.add_argument("--kind", choices=("auto", "cli", "plugin"), default="auto",
-                    help="archive kind (default: auto)")
+                    help="required archive kind (default: infer from release name, then contents)")
     ap.add_argument("--platform", choices=("auto", "linux", "windows",
                                            "linux-x86_64", "windows-x86_64",
                                            "macos-arm64", "macos-x86_64"),
