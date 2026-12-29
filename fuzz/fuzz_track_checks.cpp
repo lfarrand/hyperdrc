@@ -115,10 +115,13 @@ void pads(Bytes& b) {
         for (P p : hd::pad_polygon(pad.copper.front(), pad.at, turn, max_error))
             if (std::hypot(p.x - pad.at.x, p.y - pad.at.y) > *diameter / 2 + 1) std::abort();
     }
-    if (g.shape == hd::PadShapeKind::Circle) {
+    // Use the inner and outer polygons of every generated pad shape.
+    // A drill can cut through the edge or remove the ring entirely.
+    {
         hd::Pad a = pad, other = pad;
-        a.drill = other.drill = {shorter / 2, shorter / 2};
         other.at = a.at + Vec{b.coord(20), b.coord(20)};
+        a.oblong = other.oblong = b.small(2) != 0;
+        a.drill = other.drill = {shorter / 2, a.oblong ? shorter / 3 : shorter / 2};
         const auto ring = hd::combined_pad_annulus(a, 0, {&other}, max_error);
         if (!ring || !std::isfinite(*ring) || *ring < 0) std::abort();
     }

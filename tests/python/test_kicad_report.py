@@ -70,7 +70,7 @@ class SchemaTests(unittest.TestCase):
             rows = re.findall(r'^(?:    |constexpr TypeInfo \w+ = )\{"(\w+)", "[^"]*"(?:, (true|false))?(?:, List::\w+)?\}', f.read(), re.M)
         with open(os.path.join(ROOT, "tools", "kicad_types.json"), encoding="utf-8") as f:
             types = json.load(f)["types"]
-        for general in ("generic_error", "generic_warning", "assertion_failure"):   # not checks: never in ignored_checks
+        for general in ("generic_error", "generic_warning"):   # not checks: never in ignored_checks
             self.assertNotEqual(types.pop(general)["status"], "checked")
         self.assertEqual({k for k, _ in rows}, set(types))
         self.assertEqual({k for k, checked in rows if checked == "true"}, {k for k, v in types.items() if v["status"] == "checked"})
@@ -141,6 +141,17 @@ class CheckReportTests(unittest.TestCase):
         b["severity"] = "warning"
         self.assertEqual(len(self.same([a], [b])[1]), 1)
 
+    def test_schematic_parity_differences(self):
+        mf = {"type": "missing_footprint", "severity": "error", "description": "Missing footprint R3 (3k3)", "items": []}
+        nc = finding("net_conflict", (1,), "Pad net (B) doesn't match net given by schematic (A)", severity="warning")
+        kr = dict(report(), schematic_parity=[mf, nc])
+        hr = dict(report(), schematic_parity=[mf, nc])
+        self.assertEqual(check_report.differences(kr, hr), (2, []))
+        wrapped = dict(report(), schematic_parity=[dict(mf, description="Missing footprint (Missing footprint R3 (3k3))"), nc])
+        n, diffs = check_report.differences(kr, wrapped)
+        self.assertEqual((n, len(diffs)), (2, 1))
+        self.assertIn("missing_footprint:", diffs[0])
+
     def test_creepage_compares_the_whole_net(self):
         a = finding("creepage", (1, 2), "Creepage violation (rule 'c' creepage 3.0000 mm; actual 1.0000 mm)")
         a["items"][0]["description"] = "Track [DATA[0]/EN] on F.Cu"
@@ -154,13 +165,19 @@ class CheckReportTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("net not understood", error)
 
-    def run_main(self, kicad, ours, code=2):
+    def run_main(self, kicad, ours, code=2, netlist=None):
         with tempfile.TemporaryDirectory() as tmp:
             if kicad is not None:
                 with open(os.path.join(tmp, "b.kicad.json"), "w", encoding="utf-8") as f:
                     json.dump(kicad, f)
+            if netlist is not None:
+                with open(os.path.join(tmp, "b.net"), "w", encoding="utf-8") as f:
+                    f.write(netlist)
+
+            seen_cmd = []
 
             def runner(cmd, **_):
+                seen_cmd[:] = cmd
                 self.assertIn("--severity-all", cmd)
                 if ours is not None:
                     with open(cmd[cmd.index("--report") + 1], "w", encoding="utf-8") as f:
@@ -169,6 +186,7 @@ class CheckReportTests(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 rc = check_report.main(["--hyperdrc", "hd", tmp, os.path.join(tmp, "b.kicad_pcb")], runner=runner)
+            self._last_cmd = seen_cmd
             return rc, out.getvalue(), err.getvalue()
 
     def test_main(self):
@@ -193,6 +211,15 @@ class CheckReportTests(unittest.TestCase):
         self.assertEqual(self.run_main(dict(good, kicad_version="10.0.8"), good)[0], 2)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             check_report.main(["--hyperdrc", "hd", "reports"])
+        # Schematic parity reports forward the companion .net file and fail closed if it is missing.
+        mf = {"type": "missing_footprint", "severity": "error", "description": "Missing footprint R3 (3k3)", "items": []}
+        parity = dict(report(), schematic_parity=[mf])
+        rc, out, _ = self.run_main(parity, parity, netlist="(export)")
+        self.assertEqual((rc, out), (0, "check_report: 1 findings on 1 boards, 0 differences\n"))
+        self.assertIn("--netlist", self._last_cmd)
+        rc, _, err = self.run_main(parity, parity, netlist=None)
+        self.assertEqual(rc, 2)
+        self.assertIn("missing netlist", err)
 
 
 @unittest.skipUnless(HD_BIN, "HD_BIN not set")

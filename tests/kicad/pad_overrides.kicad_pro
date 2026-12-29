@@ -1,0 +1,47 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.8
+      },
+      "rule_severities": {
+        "padstack_invalid": "ignore",
+        "via_diameter": "ignore"
+      },
+      "drc_exclusions": [
+        [
+          "padstack_invalid|20000000|10000000|d3700fd3-c003-5f08-8a63-84011f3c3133|00000000-0000-0000-0000-000000000000",
+          "tiny drill"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "pad_overrides.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  }
+}

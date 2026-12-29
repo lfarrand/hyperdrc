@@ -535,6 +535,81 @@
     "cause": "KiCad's connectivity R-tree indexes a rounded rectangle using its rectangle corners plus half stroke width before CalcArcCenter shifts corner arcs."
   },
   {
+    "seed": 104060567,
+    "date": "2026-12-25",
+    "cause": "On a blind via KiCad reports a short on the inner layers and a clearance error on B.Cu."
+  },
+  {
+    "seed": 104060704,
+    "date": "2026-12-25",
+    "cause": "KiCad truncates the intersections of the polygon sides before it finds the nearest point on net-tie copper."
+  },
+  {
+    "seed": 104060753,
+    "date": "2026-12-25",
+    "cause": "KiCad can report a self-intersection with no item in the invalid_outline finding."
+  },
+  {
+    "seed": 104061684,
+    "date": "2026-12-25",
+    "cause": "The nearest point misses the front polygon by 1 nm. KiCad names the back polygon in the net-tie short."
+  },
+  {
+    "seed": 104061978,
+    "date": "2026-12-25",
+    "cause": "KiCad reports the first of two nearby arcs of one footprint, even when the other arc is closer."
+  },
+  {
+    "seed": 104062232,
+    "date": "2026-12-25",
+    "cause": "KiCad measures the annular ring of a turned custom pad in board coordinates. The width is 99,999 nm."
+  },
+  {
+    "seed": 104062360,
+    "date": "2026-12-25",
+    "cause": "The midpoint of the pads rounds up by half a nanometre. The net-tie short names the two pads."
+  },
+  {
+    "seed": 104062478,
+    "date": "2026-12-25",
+    "cause": "All vertices of an island lie on the boundary of a hole in a custom pad. KiCad counts one outline."
+  },
+  {
+    "seed": 104062543,
+    "date": "2026-12-25",
+    "cause": "Two shorts on one unfilled net-tie polygon have different witnesses. Only one names the polygon."
+  },
+  {
+    "seed": 104062579,
+    "date": "2026-12-25",
+    "cause": "KiCad rounds each vertex of a turned net-tie polygon before it makes the copper outline."
+  },
+  {
+    "seed": 104062984,
+    "date": "2026-12-25",
+    "cause": "KiCad projects the rounded midpoint onto a whole side of the net-tie outline."
+  },
+  {
+    "seed": 104063258,
+    "date": "2026-12-25",
+    "cause": "KiCad uses the integer distance to a sloping back-layer polygon when it selects the items in a net-tie short."
+  },
+  {
+    "seed": 104063947,
+    "date": "2026-12-25",
+    "cause": "A buried via shorts on an inner layer. Its exposed hole also fails clearance on another layer."
+  },
+  {
+    "seed": 104064263,
+    "date": "2026-12-25",
+    "cause": "KiCad checks the position of a finding with no item when the outline exclusion has two null UUIDs."
+  },
+  {
+    "seed": 104064958,
+    "date": "2026-12-25",
+    "cause": "KiCad measures the annular ring of a turned trapezoid in board coordinates. The width is 249,999 nm."
+  },
+  {
     "seed": 104075687,
     "date": "2026-12-28",
     "cause": "KiCad keeps the arcs of a turned filled polygon for segment clearance. See graphic_chain_limits."
@@ -553,5 +628,65 @@
     "seed": 104078831,
     "date": "2026-12-28",
     "cause": "The pad check compares even an unflashed NPTH pad with a via drill on each shared layer. See npth_via_clearance."
+  },
+  {
+    "seed": 104080082,
+    "date": "2026-12-29",
+    "cause": "Compound net-tie graphics and round-rect pads resolve collision position in KiCad's subshape order. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080166,
+    "date": "2026-12-29",
+    "cause": "Overlapping net-tie compound subshapes stop at actual zero before testing IsNetTieExclusion. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080182,
+    "date": "2026-12-29",
+    "cause": "Negative solder mask clearance on a custom pad uses KiCad's swapped arc bounding box without including the origin. See padstacks."
+  },
+  {
+    "seed": 104080269,
+    "date": "2026-12-29",
+    "cause": "Turned rect net-tie pad vs filled polygon puts KiCad's collision point on the lower-UUID polygon. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080294,
+    "date": "2026-12-29",
+    "cause": "Turned rect net-tie pad vs footprint segment puts KiCad's collision point on the polygon. See graphic_tie_positions."
+  },
+  {
+    "seed": 104080755,
+    "date": "2026-12-29",
+    "cause": "PTH pad copper within 1 nm of an oval hole boundary uses Clipper2 difference to match KiCad's BooleanSubtract. See padstacks."
+  },
+  {
+    "seed": 104080850,
+    "date": "2026-12-29",
+    "cause": "Missing-outline marker bounds text boxes and tables directly and ignores dimensions inside the board box."
+  },
+  {
+    "seed": 104080900,
+    "date": "2026-12-29",
+    "cause": "Axis-aligned round-rect net-tie pad vs footprint arc tests the expanded stroke subshape against the arc. See graphic_tie_positions."
+  },
+  {
+    "seed": 104082474,
+    "date": "2026-12-29",
+    "cause": "Custom pad arc primitive bbox excludes the unset origin midpoint for negative solder mask margin. See padstacks."
+  },
+  {
+    "seed": 104084135,
+    "date": "2026-12-29",
+    "cause": "Rotated zero-height stroked fp_rect still emits its stroke segments as copper geometry. See graphic_tie_positions."
+  },
+  {
+    "seed": 104084320,
+    "date": "2026-12-29",
+    "cause": "Partial arc track near a round cutout produces no KiCad BE_SHAPE_CIRCLE creepage path when outer circle and end caps yield none. See creep_kicad_arcs."
+  },
+  {
+    "seed": 104083274,
+    "date": "2026-12-29",
+    "cause": "SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins, shifting the net-tie test point outside the pad. See graphic_tie_positions."
   }
 ]

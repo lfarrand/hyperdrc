@@ -1,0 +1,3 @@
+(version 1)
+(rule arc (condition "A.Type == 'Track'") (constraint assertion "1 == 2"))
+(rule also (severity exclusion) (condition "A.Type == 'Track'") (constraint assertion "1 == 2"))

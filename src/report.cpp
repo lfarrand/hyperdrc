@@ -6,6 +6,7 @@
 #include "hd/json.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -58,18 +59,16 @@ std::string value(const Violation& v, double x, int decimals = 6) {
 std::string layer_name(const Board& b, int layer) {
     if (layer == kFrontCourtyard) return "F.CrtYd";
     if (layer == kBackCourtyard) return "B.CrtYd";
-    if (layer < 0) return "";
-    if (static_cast<std::size_t>(layer) >= b.copper_layers.size()) {
-        const auto i = static_cast<std::size_t>(layer) - b.copper_layers.size();
-        return i < b.other_layers.size() ? b.other_layers[i].first : "";
-    }
-    return b.copper_layers[static_cast<std::size_t>(layer)];
+    if (layer >= kTechLayer && static_cast<std::size_t>(layer - kTechLayer) < b.tech_layers.size())
+        return b.tech_layers[static_cast<std::size_t>(layer - kTechLayer)].first;
+    return std::string(b.layer_name(layer));
 }
 
 struct ItemInfo {
     std::string kind, net, uuid, layer;
     int line = 0;
     std::string label;  // pads: "R7 pad 1"
+    bool kicad_unnamed = false;
 };
 
 // `checked`: the item's net as the checker used it (Violation::nets), or -1 for the file's.
@@ -110,6 +109,9 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             std::string layers;
             for (std::size_t l = 0; l < b.copper_layers.size(); ++l)
                 if (l < 64 && (z.layers >> l & 1u)) layers += (layers.empty() ? "" : ",") + b.copper_layers[l];
+            for (int l : z.tech_layers) layers += (layers.empty() ? "" : ",") + b.tech_layers[static_cast<std::size_t>(l)].first;
+            if (layers.empty())  // only on disabled layers
+                for (std::uint64_t m = z.layers; m; m &= m - 1) layers += (layers.empty() ? "" : ",") + layer_name(b, std::countr_zero(m));
             i = {"zone", net(z.net), z.uuid, layers, z.line, z.teardrop ? "teardrop" : (z.name.empty() ? "zone" : "zone " + z.name)};
             break;
         }
@@ -119,6 +121,24 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             i = {"footprint", "", f.uuid, side, f.line, f.reference.empty() ? "footprint" : "footprint " + f.reference};
             break;
         }
+        case ItemKind::Disabled: {
+            const DisabledItem& d = b.disabled_items[static_cast<std::size_t>(r.index)];
+            i = {d.kind, "", d.uuid, layer_name(b, d.layer), d.line, d.label, d.kicad_unnamed};
+            break;
+        }
+        case ItemKind::Outline: {
+            const OutlineGraphic& g = b.outline[static_cast<std::size_t>(r.index)];
+            i = {"edge", "", g.uuid, "Edge.Cuts", g.line, g.kind_name};
+            break;
+        }
+        case ItemKind::EdgeText: {
+            const EdgeText& t = b.edge_texts[static_cast<std::size_t>(r.index)];
+            i = {"text", "", t.uuid, "Edge.Cuts", t.line, t.kind};
+            break;
+        }
+        case ItemKind::Board:
+            i.kind = "board";
+            break;
         case ItemKind::Text: {
             const Text& t = b.texts.at(r.index);
             i = {"text", "", t.uuid, layer_name(b, t.layer), t.line, ""};
@@ -128,7 +148,7 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             const CopperGraphic& g = b.graphics.at(r.index);
             std::string label = "graphic";
             if (const auto* fp = b.footprint_at(g.footprint)) {
-                label = (fp->reference.empty() ? std::string("?") : fp->reference) + " graphic";
+                label = (fp->reference.empty() ? std::string("?") : fp->reference) + " graphic " + g.kind;
             }
             i = {"graphic", net(g.net), g.uuid, g.layer < 0 ? g.disabled_layer : layer_name(b, g.layer), g.line, label};
             break;
@@ -165,19 +185,20 @@ std::string rule_name(const Rules& rules, const Violation& v) {
     return rules.custom->rules[static_cast<std::size_t>(v.rule)].name;
 }
 
-bool custom_rules_complete(const Rules& rules) {
+bool custom_rules_complete(const Rules& rules, const DrcResult* result) {
     if (!rules.custom) return true;
+    if (result && !result->partial_rules.empty()) return false;
     if (!rules.custom->errors.empty()) return false;
     for (const auto& r : rules.custom->rules)
         if (r.incomplete()) return false;
     return true;
 }
 
-std::string custom_rules_json(const Rules& rules) {
+std::string custom_rules_json(const Rules& rules, const DrcResult* result) {
     if (!rules.custom) return "null";
     const RuleFile& f = *rules.custom;
     std::ostringstream o;
-    o << "{\"file\": " << json_string(rules.custom_source) << ", \"complete\": " << (custom_rules_complete(rules) ? "true" : "false")
+    o << "{\"file\": " << json_string(rules.custom_source) << ", \"complete\": " << (custom_rules_complete(rules, result) ? "true" : "false")
       << ", \"errors\": [";
     for (std::size_t i = 0; i < f.errors.size(); ++i) o << (i ? ", " : "") << json_string(f.errors[i]);
     o << "], \"rules\": [";
@@ -186,12 +207,19 @@ std::string custom_rules_json(const Rules& rules) {
         const char* status = "not checked";
         if (r.applied() && f.errors.empty()) status = "applied";
         else if (r.checked() || r.incomplete()) status = "not applied";
+        std::vector<std::string> why = r.not_applied;
+        if (result)
+            for (const auto& [rule, reason] : result->partial_rules)
+                if (static_cast<std::size_t>(rule) == i) {
+                    status = "partly applied";
+                    why.push_back(reason);
+                }
         o << (i ? ", " : "") << "{\"name\": " << json_string(r.name) << ", \"line\": " << r.line << ", \"status\": \"" << status
           << "\"";
         if (r.severity == "exclusion") o << ", \"severity\": \"exclusion\"";
         if (r.condition && !r.condition->path_calls.empty()) o << ", \"from_to\": true";
         o << ", \"why\": [";
-        for (std::size_t k = 0; k < r.not_applied.size(); ++k) o << (k ? ", " : "") << json_string(r.not_applied[k]);
+        for (std::size_t k = 0; k < why.size(); ++k) o << (k ? ", " : "") << json_string(why[k]);
         o << "]}";
     }
     o << "]}";
@@ -263,8 +291,11 @@ Baseline read_baseline(std::string_view json, const std::string& file) {
             throw JsonError(file + ": not a HyperDRC report: " + where + "\"pos\" is not two numbers");
         f.pos = {pos[0].number * 1e6, pos[1].number * 1e6};
         std::vector<std::string> uuids;
-        for (const Json& item : member(v, "items", Json::Type::Array).array)
-            uuids.push_back(member(item, "uuid", Json::Type::String).string);
+        for (const Json& item : member(v, "items", Json::Type::Array).array) {
+            std::string u = member(item, "uuid", Json::Type::String).string;
+            if (u.empty() && item.get("kind") && member(item, "kind", Json::Type::String).string == "board") u = "\x01board";
+            uuids.push_back(std::move(u));
+        }
         f.items = comparable(std::move(uuids));
         // Keep both names case sensitive. The display text alone in older
         // reports cannot identify a profile, so leave those findings new.
@@ -273,6 +304,12 @@ Baseline read_baseline(std::string_view json, const std::string& file) {
             if (v.get("net_class") && v.get("tuning_profile"))
                 f.items = {member(v, "net_class", Json::Type::String).string,
                            member(v, "tuning_profile", Json::Type::String).string};
+        } else if (f.type == vt::kInvalidOutline && f.items.empty()) {
+            f.items = {"\x01outline"};
+        } else if (f.type == vt::kMissingFootprint && f.items.empty() && v.get("description")) {
+            const std::string& desc = member(v, "description", Json::Type::String).string;
+            const std::size_t sep = desc.find(": ");
+            f.items = {"\x01missing", sep == std::string::npos ? desc : desc.substr(sep + 2)};
         }
         if (v.get("severity")) f.severity = member(v, "severity", Json::Type::String).string;
         if (v.get("excluded") && member(v, "excluded", Json::Type::Bool).boolean) f.severity = "exclusion";
@@ -291,11 +328,19 @@ std::size_t mark_known(const Board& b, DrcResult& r, const Baseline& base) {
         Violation& v = r.violations[i];
         v.known = false;
         std::vector<std::string> uuids;
-        for (const ItemRef& item : v.items) uuids.push_back(info(b, item).uuid);
+        for (const ItemRef& item : v.items)
+            uuids.push_back(item.kind == ItemKind::Board ? std::string("\x01board") : info(b, item).uuid);
         uuids = comparable(std::move(uuids));
         if (v.type == vt::kMissingProfile) {
             const auto& profile = r.missing_profiles.at(v.missing_profile);
             uuids = {profile.net_class, profile.name};
+        } else if (v.type == vt::kInvalidOutline && uuids.empty()) {
+            uuids = {"\x01outline"};
+        } else if (v.type == vt::kMissingFootprint && uuids.empty()) {
+            std::string msg;
+            msg.reserve(v.message.size());
+            for (char c : v.message) msg.push_back(static_cast<unsigned char>(c) < 0x20 ? ' ' : c);
+            uuids = {"\x01missing", std::move(msg)};
         } else if (uuids.empty() || uuids.front().empty()) {  // sorted: a missing UUID is first
             ++unidentified;
             continue;
@@ -365,7 +410,27 @@ std::string describe(const Board& b, const Violation& v) {
     else if (v.type == vt::kCourtyardsOverlap && v.required <= 0) s << "the courtyards overlap";
     else if (v.type == vt::kPostMachined) s << "ends on a via or pad that is backdrilled or post-machined there";
     else if (v.type == vt::kViaCentre) s << "a track end is " << mm(v.actual) << " mm from the centre of the via";
-    else {
+    else if (v.type == vt::kFootprint) {
+        s << "Footprint is not valid " << v.message;
+    } else if (v.type == vt::kFootprintTypeMismatch) {
+        s << "Footprint component type doesn't match footprint pads " << v.message;
+    } else if (v.type == vt::kPadstack) {
+        s << "padstack is questionable " << v.message;
+    } else if (v.type == vt::kPadstackInvalid) {
+        s << "padstack is not valid " << v.message;
+    } else if (v.type == vt::kPadWithoutHole) {
+        s << "through hole pad has no hole";
+    } else if (!v.message.empty()) {
+        // One line for each finding: a field's text can have more.
+        for (char c : v.message) s << (static_cast<unsigned char>(c) < 0x20 ? ' ' : c);
+        if (v.items.empty()) return s.str();  // not on the board: no position
+    } else if (v.type == vt::kAssertion) {
+        s << v.rule_label;
+    } else if (v.type == vt::kDisabledLayer) {
+        s << "the board does not use this copper layer";
+    } else if (!v.detail.empty()) {
+        s << v.detail;
+    } else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
         const int digits = v.type == vt::kLength || v.type == vt::kTextHeight || v.type == vt::kTextThickness ||
                            ((v.type == vt::kDrill || v.type == vt::kMicroviaDrill) && (v.actual < 0 || v.required < 1000)) ? 6 : 3;
@@ -378,14 +443,14 @@ std::string describe(const Board& b, const Violation& v) {
         }
         s << actual << unit << (v.actual > v.required ? " > " : " < ") << required << unit;
     }
-    if (std::string l = layer_name(b, v.layer); !l.empty()) s << " on " << l;
+    if (std::string l = layer_name(b, v.layer); !l.empty()) s << (v.type == vt::kDisabledLayer ? ": " : " on ") << l;
     s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
         if (v.type == vt::kViaCount && k > 0) break;
         ItemInfo i = info(b, v.items[k], k < v.nets.size() ? v.nets[k] : -1);
         s << (k ? " /" : "") << " " << (i.label.empty() ? i.kind : i.label);
         if (!i.net.empty()) s << " " << i.net;
-        s << " (line " << i.line << ")";
+        if (i.line > 0) s << " (line " << i.line << ")";
     }
     return s.str();
 }
@@ -444,6 +509,8 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"graphics\": " << b.graphics.size() << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
        << ", \"items_not_checked\": " << b.items_not_checked
+       << ", \"parity_unchecked\": " << r.parity_unchecked
+       << ", \"pads_not_checked\": " << r.pads_unchecked << ", \"net_ties_not_checked\": " << r.net_ties_unchecked
        << ", \"copper_graphics_not_checked\": " << b.copper_graphics_not_checked
        << ", \"courtyards_not_checked\": " << r.courtyards_unchecked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
@@ -453,7 +520,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)
        << ", \"hole_to_hole\": " << mm(rules.hole_to_hole) << ", \"hole_clearance\": " << mm(rules.hole_clearance)
        << ", \"edge_clearance\": " << mm(rules.edge_clearance) << "},\n";
-    os << "  \"custom_rules\": " << custom_rules_json(rules) << ",\n";
+    os << "  \"custom_rules\": " << custom_rules_json(rules, &r) << ",\n";
     auto types = [&](bool selected) {
         std::string s;
         for (const char* t : r.checks.types(selected)) s += (s.empty() ? "" : ", ") + json_string(t);
@@ -521,6 +588,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
            << ", \"pos\": [" << mm(v.pos.x) << ", " << mm(v.pos.y) << "], \"rule\": " << json_string(rule_name(rules, v));
         if (has_custom_rule(rules, v)) os << ", \"rule_index\": " << v.rule;
         os << ", \"description\": " << json_string(describe(b, v));
+        if (!v.message.empty()) os << ", \"message\": " << json_string(v.message);
         if (v.type == vt::kMissingProfile) {
             const auto& profile = r.missing_profiles.at(v.missing_profile);
             os << ", \"net_class\": " << json_string(profile.net_class) << ", \"tuning_profile\": " << json_string(profile.name);
@@ -535,7 +603,9 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
         for (std::size_t j = 0; j < v.items.size(); ++j) {
             ItemInfo i = info(b, v.items[j], j < v.nets.size() ? v.nets[j] : -1);
             os << (j ? ", " : "") << "{\"kind\": " << json_string(i.kind) << ", \"net\": " << json_string(i.net)
-               << ", \"layer\": " << json_string(i.layer) << ", \"uuid\": " << json_string(i.uuid) << ", \"line\": " << i.line << "}";
+               << ", \"layer\": " << json_string(i.layer) << ", \"uuid\": " << json_string(i.uuid) << ", \"line\": " << i.line;
+            if (i.kicad_unnamed) os << ", \"kicad_unnamed\": true";
+            os << "}";
         }
         os << "]}";
     }

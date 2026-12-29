@@ -559,7 +559,10 @@ TEST_CASE("graphic: a net tie's graphic", "[graphic][drc]") {
     // In a net-tie footprint, the pad of the pour's net need not be in a group (pad 2 is not): the
     // findings are the two of the bar and the pads. Without a net tie the pour is one more.
     const DrcResult one = check(board("\"1,3\"", pour("B")));
-    REQUIRE(one.violations.size() == 2);
+    REQUIRE(one.violations.size() == 3);
+    CHECK(count(one, vt::kFootprint) == 1);  // group names an absent pad 3
+    CHECK(count(one, vt::kShorting) == 1);
+    CHECK(count(one, vt::kClearance) == 1);
     for (const Violation& v : one.violations)
         for (const ItemRef& i : v.items) CHECK(i.kind != ItemKind::Zone);
     CHECK(check(board("", pour("B"))).violations.size() == 3);
@@ -575,7 +578,21 @@ TEST_CASE("graphic: a net-tie footprint's graphics may join only pads of one gro
     // The findings of this check alone: with a clearance of 0 the pairs give none.
     Rules r = quiet_rules();
     r.clearance = 0;
-    auto run = [&](const std::string& body) { return check(Pcb(false).raw(footprint(body)).str(), r); };
+    // Library clients can assign groups to a footprint after reading it. That
+    // path has effective copper but no original net-tie strokes for the union.
+    auto assigned = [](const std::string& text, const Rules& rules) {
+        const Board source = read_board(text);
+        std::string plain = text;
+        for (auto i = plain.find("(net_tie_pad_groups"); i != std::string::npos; i = plain.find("(net_tie_pad_groups"))
+            plain.erase(i, plain.find(')', i) - i + 1);
+        Board b = read_board(plain);
+        b.footprints.at(0).net_tie_groups = source.footprints.at(0).net_tie_groups;
+        DrcOptions options;
+        options.threads = 1;
+        options.propagate_nets = false;
+        return run_drc(b, rules, options);
+    };
+    auto run = [&](const std::string& body) { return assigned(Pcb(false).raw(footprint(body)).str(), r); };
     const std::string two = pad("1", "-1 0") + pad("2", "1 0"), bar = line("-1 0", "1 0", "bar");
 
     DrcResult one = run("(net_tie_pad_groups \"1\")" + two + bar);
@@ -606,7 +623,7 @@ TEST_CASE("graphic: a net-tie footprint's graphics may join only pads of one gro
     // The pair's own short stays next to them: the line has no net, pad 1 has one, and the uuid
     // of the line is the lower one.
     const std::string low = two + line("-1 0", "1 0", "0");
-    const DrcResult own = check(Pcb(false).raw(footprint("(net_tie_pad_groups \"9\")" + low)).str(), quiet_rules());
+    const DrcResult own = assigned(Pcb(false).raw(footprint("(net_tie_pad_groups \"9\")" + low)).str(), quiet_rules());
     const auto of_pad_1 = [&](bool tie) {
         return std::count_if(own.violations.begin(), own.violations.end(), [&](const Violation& v) {
             return v.type == "shorting_items" && v.items[0].kind == ItemKind::Pad && v.items[0].index == 0 && v.rule_label.empty() != tie;
@@ -614,6 +631,9 @@ TEST_CASE("graphic: a net-tie footprint's graphics may join only pads of one gro
     };
     CHECK(of_pad_1(false) == 1);
     CHECK(of_pad_1(true) == 1);
+    const auto file = check(Pcb(false).raw(footprint("(net_tie_pad_groups \"9\")" + low)).str(), quiet_rules());
+    CHECK(count(file, vt::kFootprint) == 1);
+    CHECK(count(file, vt::kShorting) == count(own, vt::kShorting));
     // The tangent end caps at the midpoint leave no graphic at the
     // nearest boundary of KiCad's combined outline.
     for (const auto& ends : {line("-1 0", "-0.15 0", "l1") + line("0.15 0", "1 0", "l2"),
@@ -629,9 +649,9 @@ TEST_CASE("graphic: a net-tie footprint's graphics may join only pads of one gro
     const auto ends = line("-1 0", "-0.15 0", "l1") + line("0.15 0", "1 0", "l2");
     // At 30 degrees the rounded ends of the 0.3 mm strokes are apart.
     // The 0.4 mm strokes in copper_graphics T12 still meet.
-    CHECK(check(Pcb(false).raw(footprint("(net_tie_pad_groups \"1\")" + two + ends, "0 0 30")).str(), r).violations.empty());
+    CHECK(assigned(Pcb(false).raw(footprint("(net_tie_pad_groups \"1\")" + two + ends, "0 0 30")).str(), r).violations.empty());
     for (const char* angle : {"0 0 45", "2000 0 90"}) {
-        const auto turned = check(Pcb(false).raw(footprint("(net_tie_pad_groups \"1\")" + two + ends, angle)).str(), r);
+        const auto turned = assigned(Pcb(false).raw(footprint("(net_tie_pad_groups \"1\")" + two + ends, angle)).str(), r);
         REQUIRE(turned.violations.size() == 1);
         CHECK(turned.violations[0].items[1].kind == ItemKind::Pad);
     }
@@ -683,7 +703,7 @@ TEST_CASE("graphic: a net-tie footprint's graphics may join only pads of one gro
         (fp_line (start 0.198 0.065) (end 1 0.065) (stroke (width 0.4)) (layer F.Cu) (uuid b)))";
     auto small = [&](const std::string& x) {
         const auto dot = "(pad \"2\" smd circle (at " + x + " 0.102) (size 0.02 0.02) (layers F.Cu) (net \"A\") (uuid dot))";
-        return check(Pcb(false).raw(footprint(offset_lines + pad("1", "-1 0") + dot)).str(), ignored);
+        return assigned(Pcb(false).raw(footprint(offset_lines + pad("1", "-1 0") + dot)).str(), ignored);
     };
     const auto near = small("1.209");
     REQUIRE(near.violations.size() == 1);
@@ -804,7 +824,7 @@ TEST_CASE("graphic: a net-tie footprint's graphics may join only pads of one gro
     const auto rectangle = [&](const std::string& x) {
         const auto rect = "(fp_rect (start " + x + " 0.035) (end 1.05 0.095) (stroke (width 0)) (fill yes) (layer F.Cu) (uuid r))";
         const auto body = offset_lines.substr(0, offset_lines.rfind("(fp_line")) + rect + pad("1", "-1 0") + pad("2", "1 0.065");
-        return check(Pcb(false).raw(footprint(body)).str(), ignored);
+        return assigned(Pcb(false).raw(footprint(body)).str(), ignored);
     };
     const auto contact = rectangle("-0.001");
     REQUIRE(contact.violations.size() == 1);
@@ -830,6 +850,12 @@ TEST_CASE("graphic: a net-tie footprint's graphics may join only pads of one gro
     const DrcResult loop = run("(net_tie_pad_groups \"1\")" + two + box);
     CHECK(loop.violations.empty());
     CHECK(loop.net_ties_unchecked == 1);
+    // For a file the original strokes are available. Simplify keeps the
+    // outer contour, so both interior pads take part in the check.
+    const auto parsed_loop = check(Pcb(false).raw(footprint(tie + box)).str(), r);
+    REQUIRE(parsed_loop.violations.size() == 1);
+    CHECK(parsed_loop.violations[0].type == vt::kShorting);
+    CHECK(parsed_loop.net_ties_unchecked == 0);
     // KiCad looks on the front, the first inner and the back layer only.
     CHECK(run("(net_tie_pad_groups \"1\")" + two + line("-1 0", "1 0", "l1", "B.Cu")).violations.size() == 1);
     // A plated pad that has lost its copper on the back is its hole there.

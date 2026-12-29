@@ -422,16 +422,16 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
-| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
-| 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | not started |
+| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
+| 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
-| 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | not started |
-| 58 | `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` | agent, CI | `src/pad.cpp`, `src/drc.cpp`, `tests/kicad` | none | not started |
-| 59 | `footprint` and `footprint_type_mismatch` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 58 | not started |
-| 60 | Schematic parity from a netlist | agent, CI | `src/netlist.cpp` (new), `src/cli.cpp`, `tools/bench.py` | none | not started |
+| 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
+| 58 | `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` | agent, CI | `src/pad.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
+| 59 | `footprint` and `footprint_type_mismatch` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 58 | done 2026-12-25 |
+| 60 | Schematic parity from a netlist | agent, CI | `src/netlist.cpp` (new), `src/cli.cpp`, `tools/bench.py` | none | done 2026-12-25 |
 | 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | not started |
-| 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | not started |
-| 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | 88 | not started |
+| 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | done 2026-12-25 |
+| 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | 88 | in progress |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | in progress |
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-27 |
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
@@ -624,7 +624,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 48 done, 23 in progress, 10 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 54, 55, 57, 58, 60, 62, 80, 87, 98.
+123 items: 54 done, 25 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -709,16 +709,16 @@ flowchart LR
   subgraph gL ["L: Board and item checks"]
     i52["52 A scope map of all KiCad finding types"]:::done
     i53["53 track_angle and track_segment_length"]:::done
-    i54["54 invalid_outline and text_on_edge_cuts"]:::ready
-    i55["55 item_on_disabled_layer"]:::ready
+    i54["54 invalid_outline and text_on_edge_cuts"]:::busy
+    i55["55 item_on_disabled_layer"]:::done
     i56["56 unresolved_variable, generic_warning and..."]:::waiting
-    i57["57 assertion_failure"]:::ready
-    i58["58 padstack, padstack_invalid and..."]:::ready
-    i59["59 footprint and footprint_type_mismatch"]:::waiting
-    i60["60 Schematic parity from a netlist"]:::ready
+    i57["57 assertion_failure"]:::done
+    i58["58 padstack, padstack_invalid and..."]:::done
+    i59["59 footprint and footprint_type_mismatch"]:::done
+    i60["60 Schematic parity from a netlist"]:::done
     i61["61 physical_clearance and physical_hole_clearance"]:::waiting
-    i62["62 The microvia sizes of a net class"]:::ready
-    i63["63 Scaled footprints"]:::waiting
+    i62["62 The microvia sizes of a net class"]:::done
+    i63["63 Scaled footprints"]:::busy
   end
   subgraph gM ["M: The rule language"]
     i64["64 fromTo()"]:::busy
@@ -1397,7 +1397,9 @@ radius, rounding can give a sweep of -270 degrees. KiCad keeps the stroke
 width for this sweep when it checks a segment.
 A separate test checks a footprint zone that connects two pads. KiCad 10.0.9 omits the
 zone identifier in its JSON report, so the strict comparison rejects that report.
-More complex zone fills still give an incomplete net-tie check.
+The check now joins stored zone fills and drawings. A legacy fill that KiCad expands
+still gives an incomplete net-tie check. The `graphic_tie_positions` fixture tests
+the position of a collision with a line, a ring and an arc.
 A filled circle with a stroke in a custom pad is a disc and a ring, as in KiCad (`pad_circles`).
 Its stroke counts for the pad's annular width. Each net-tie finding is reported, as KiCad does,
 also where the same two items have a short.
@@ -1834,7 +1836,9 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
       our model makes no such connection; KiCad's are bogus and rarely join up. Such a search
       is therefore not fully checked. An arc within reach of a curved wall on its face is
       counted (`Network::kicad_unreached`), and the run says so in a note and exits 3 when it
-      has no finding (Codex on #18).
+      has no finding (Codex on #18). For a full ring by a round wall,
+      HyperDRC tests the outer circle and the shared end cap. Where both
+      return no path, this pair is fully checked (seed 103964370).
       - *Example (kicad-cli 10.0.8).* An arc and a track 5 mm apart with a round NPTH hole
         between them. KiCad finds nothing under a 6 mm rule, and the physical model finds
         4.95 mm.
@@ -2237,8 +2241,9 @@ beyond the limit.
 
 #### 24. Failed seeds become a permanent list (in progress)
 
-The list reached 111 seeds on 2026-12-28. Run 52239740761 added four cases
-covered by `graphic_chain_limits` and `npth_via_clearance`.
+The list reached 126 seeds on 2026-12-28, including 15 from the Group L
+nightly run. Run 52239740761 added four cases covered by
+`graphic_chain_limits` and `npth_via_clearance`.
 The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
 The six later cases from that issue are in the groups below.
@@ -2977,7 +2982,7 @@ to `src/kicad_arc.cpp`.
   large (0.5), the circle goes past the chamfer. HyperDRC then has copper there that KiCad does
   not have. This is in the clearance checks. The angle check uses KiCad's polygon.
 
-#### 54. `invalid_outline` and `text_on_edge_cuts`
+#### 54. `invalid_outline` and `text_on_edge_cuts` (in progress)
 
 **Why:** HyperDRC writes a note when it skips an outline graphic. KiCad gives a finding when the
 outline is not closed. All edge checks are in doubt on such a board.
@@ -2995,7 +3000,15 @@ self-crossing outline.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-#### 55. `item_on_disabled_layer`
+**Legacy follow-up (pre-KiCad-6 `Edge.Cuts` arcs).** Pre-KiCad-6 `(angle ...)` arcs without
+`(mid ...)` on `Edge.Cuts` are read into `Board::outline` for `invalid_outline`, while
+edge-clearance and custom-rule checks skip them in `Loader::add_outline` (`src/board.cpp`)
+and fail closed (`complete: false`, exit 3 when no findings are reported; 12 missed KiCad
+findings on the temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu`
+`rule_arc_legacy` fixture). Reading pre-KiCad-6 `Edge.Cuts` arcs into edge checks stays a
+separate legacy follow-up.
+
+#### 55. `item_on_disabled_layer` (done 2026-12-25)
 
 **Why:** An item on a layer that the board does not use is a fault of the board file. KiCad
 reports it.
@@ -3024,7 +3037,7 @@ from it. Text that holds a variable with no value is also a finding.
 
 **Done when:** 0 missed and 0 extra for the three types.
 
-#### 57. `assertion_failure`
+#### 57. `assertion_failure` (done 2026-12-25)
 
 **Why:** The `assertion` constraint is parsed and not checked.
 
@@ -3038,7 +3051,7 @@ property.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 58. `padstack`, `padstack_invalid` and `through_hole_pad_without_hole`
+#### 58. `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` (done 2026-12-25)
 
 **Why:** 37 findings (section 1.1). The pads are read already.
 
@@ -3052,7 +3065,7 @@ property.
 
 **Done when:** 0 missed and 0 extra for the three types.
 
-#### 59. `footprint` and `footprint_type_mismatch`
+#### 59. `footprint` and `footprint_type_mismatch` (done 2026-12-25)
 
 **Why:** A footprint with the attribute "SMD" and through-hole pads is a fault for assembly.
 KiCad reports it.
@@ -3065,7 +3078,7 @@ KiCad reports it.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-#### 60. Schematic parity from a netlist
+#### 60. Schematic parity from a netlist (done 2026-12-25)
 
 **Why:** Lee's fast CI tier runs KiCad's DRC with schematic parity. Seven finding types come
 from it. A schematic reader is not necessary: `kicad-cli sch export netlist` writes a netlist.
@@ -3099,7 +3112,7 @@ items on all layers, and to items that are not copper.
 
 **Done when:** 0 missed and 0 extra for the findings that the two constraints make.
 
-#### 62. The microvia sizes of a net class
+#### 62. The microvia sizes of a net class (done 2026-12-25)
 
 **Why:** A net class's microvia diameter replaces the board minimum for the microvias of that
 class (`drc_engine.cpp`; found in item 2 and not modelled). The fixture `via_types` sets the two
@@ -3114,7 +3127,13 @@ equal.
 
 **Done when:** The new `via_types` board has 0 missed and 0 extra.
 
-#### 63. Scaled footprints
+#### 63. Scaled footprints (in progress)
+
+**KiCad 10.0.9 baseline note:** KiCad 10.0.9 does not support scaled footprints and does not
+load a footprint `(transform ...)` or `(scale ...)`. HyperDRC accepts one `(scale 1 1)` inside
+one `(transform ...)` and fails closed (exit 3, `complete: false`, pads and graphics skipped)
+on any non-identity, repeated, or misplaced footprint scale. Full scaled-footprint geometry
+follows the KiCad 11 baseline (items 87 and 88).
 
 **Dependency.** Test the KiCad 10.0.9 behaviour for unit scale in Batch 4.
 Verify scaled pads and graphics against the final KiCad 11 baseline of item 88.
@@ -3338,7 +3357,8 @@ in on purpose.
 
 #### 71. `disallow` for text and graphics
 
-**Why:** `disallow text` and `disallow graphic` rules are reported as not applied.
+**Why:** HyperDRC applies `disallow graphic` to copper graphics. It still reports
+`disallow text` as a rule that it cannot apply.
 
 **Do:**
 - Add text and graphics to the `disallow` check, in rule areas and in rules.
@@ -4346,8 +4366,24 @@ The limit in `tools/compared_coverage.json` was 1,930 lines. PR #57 included
 the default physical run. At `271cac2c`, `physical_creepage_options` selects
 42 of the 183 fixtures for that run.
 
-**Remaining work.** Keep the report and severity tests from Batch 3. Measure
-the new Group L checks in Batch 4. In Batch 5, test a width of 250 µm on
+**Batch 4 on 2026-12-28.** GCC 13.3.0 on Ubuntu 24.04 x86-64 in Docker
+measured 3,290 lines of `src` that 250 boards did not run. Exporting the
+15 schematic netlists for both report formats and adding `drawn_net_ties`
+covered 327 more lines. The 251 boards left 2,963 of 25,281 lines (11.7%)
+uncovered. This is the new limit, up from 2,219. Of the 2,963 lines, 392
+handle net-tie groups added through the C++ API after loading a board and
+93 belong to the reference rule evaluator used by unit tests. KiCad expands
+stacked pin ranges before writing its netlists. Those exports therefore
+leave the reader's support for compact ranges to unit tests.
+
+**Batch 4 after PR #58 on 2026-12-29.** GCC 13.3.0 measured 2,963 of
+25,327 lines (11.7%) unrun on 253 boards, including `graphic_chain_limits`
+and `npth_via_clearance`. The limit stayed at 2,963. Compared with the
+251-board baseline, `board.cpp` and `graphic.cpp` each had one more unrun
+line, and `drc.cpp` and `kicad_marker.cpp` each had one fewer.
+
+**Remaining work.** Keep the report, severity and schematic comparisons.
+In Batch 5, test a width of 250 µm on
 `creep_slot` and `creep_notch`. Also test pollution degree 2 on `creep_slot`.
 Keep these runs in Batch 6. Exclude the counters from unit tests of the APIs.
 Verify the job summary and the measured limit after each batch.
@@ -4696,6 +4732,10 @@ Added on 2026-12-22:
   in one process.
 - For `lfarrand/mps-switching-cell`: look at the minimum groove width in the board setup.
   HyperDRC does not use that setting until item 98 lands.
+- Separate legacy follow-up: pre-KiCad-6 `(angle ...)` arcs without `(mid ...)` on `Edge.Cuts`
+  are skipped by `Loader::add_outline` (`src/board.cpp`; 12 missed KiCad findings on the
+  temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu` `rule_arc_legacy` fixture)
+  and fail closed with `complete: false` (exit 3 when no findings are reported).
 
 ## 7. What this plan rests on, and what was not checked
 

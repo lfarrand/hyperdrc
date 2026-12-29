@@ -13,7 +13,9 @@ For each board both checkers run on the file as saved, with the rules in its pro
 both with --all-track-errors: without it KiCad stops at the first finding for each track and
 layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc does today
 (silkscreen, library checks, ...). The comparison includes only the types and board items
-that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect.
+that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect. The findings
+about a pad or footprint definition use the item and KiCad's message. Findings about a net tie's
+drawn copper use the first two items. The comparison counts repeated findings.
 For too_many_vias it checks the rule, limit, count and membership of the witness in the selected set.
 For uncoupled lengths, the witnesses can change. Compare the nets, rule and both lengths.
 For unconnected_items it checks each tree against the copper clusters and compares
@@ -50,6 +52,28 @@ has no entry); --max-extra N fails it when all the boards together have more tha
 findings (CI: 0, an exact match on every board), and --max-missed N when more than N KiCad
 findings are missed. --max-severity-diff N limits the number of matched findings with different severities.
 
+Schematic parity: for a board with a schematic beside it (<board>.kicad_sch),
+kicad-cli writes the schematic's netlist (<out>/<board>.net, its time in `netlist_s`), KiCad's
+DRC gets --schematic-parity and hyperdrc gets --netlist. The findings (KiCad's report lists them
+apart, as schematic_parity) are matched by type, items and KiCad's whole message, which names
+the pins, nets and fields: a finding with other words is missed and extra. A board without a
+schematic is checked without parity on both sides. --kicad-reports uses <board>.net from the
+same folder. A schematic beside the board requires a saved netlist even when KiCad
+reported no differences. A new KiCad run without a schematic clears the previous output netlist.
+For a live comparison, the number of schematic findings in KiCad's output must agree with its report.
+Temporary copies follow relative Sheetfile references, including hidden and sibling folders.
+A missing child, unresolved reference or legacy sheet prevents schematic comparison.
+
+Items on a disabled copper layer (item_on_disabled_layer) are compared whatever the item is:
+text and graphics too. KiCad's report names no item for some of them; those are matched by layer
+and number (disabled_keys).
+
+Findings about the board's outline (invalid_outline, text_on_edge_cuts) are also matched by
+position when this script runs KiCad: KiCad's report has none, so KiCad then checks a temporary
+copy whose project excludes hyperdrc's findings, and marks those that are the same in type,
+position and items. One found at another place counts as missed and extra. KiCad can report the
+same items twice there, and every finding counts.
+
 Every KiCad finding outside that scope (a type hyperdrc doesn't check, or an item it doesn't
 read) goes into the board's ledger: counts by type and severity, in
 the JSON (`ledger`) and as the table "What KiCad finds that HyperDRC doesn't check", grouped by
@@ -65,6 +89,8 @@ tie-aware: by rule, net pair and distance (within CREEPAGE_TOL_MM), because for 
 KiCad's witness items vary from run to run. Within a rule and pair, distances are paired in
 ascending order (as many as can be); the rest are missed or extra.
 
+Assertions: each rule reports an item that fails it, so assertion_failure findings are matched
+by rule and item, and a second one of the same rule and item has a number.
 track_not_centered_on_via: KiCad reports one via for each track. When a track is off the centre of
 more than one via, KiCad takes the one that comes first in memory, which varies from run to run. So
 these findings are matched by the track. `other_via` counts the matched findings that name
@@ -84,6 +110,7 @@ from decimal import Decimal
 from collections import Counter
 import json
 import os
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -96,6 +123,11 @@ if __package__:
 else:
     import kicad_version
 
+# The schematic parity types (KiCad's drc_test_provider_schematic_parity.cpp). KiCad reports them
+# in a list of their own.
+PARITY_TYPES = ["duplicate_footprints", "missing_footprint", "extra_footprint", "net_conflict",
+                "footprint_symbol_mismatch", "footprint_filters_mismatch", "footprint_symbol_field_mismatch"]
+
 # Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
 TEXT_TYPES = ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"]
 UNCOUPLED = "diff_pair_uncoupled_length_too_long"
@@ -106,7 +138,24 @@ TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "ho
          "skew_out_of_range", "too_many_vias", "diff_pair_gap_out_of_range", UNCOUPLED,
          "missing_tuning_profile",
          "courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard", "malformed_courtyard",
-         "missing_courtyard", "track_on_post_machined_layer", "track_not_centered_on_via"] + TEXT_TYPES
+         "missing_courtyard", "track_on_post_machined_layer", "track_not_centered_on_via",
+         "assertion_failure", "item_on_disabled_layer", "invalid_outline", "text_on_edge_cuts",
+         "padstack", "padstack_invalid", "through_hole_pad_without_hole", "footprint",
+         "footprint_type_mismatch"] + PARITY_TYPES + TEXT_TYPES
+
+# The type that hyperdrc checks for every item of a board, text and graphics included: all of
+# KiCad's findings of it are compared, whatever item they name (disabled_keys).
+DISABLED = "item_on_disabled_layer"
+
+# Findings about the board's outline: KiCad can report the same items more than once, and every
+# finding counts (keyed).
+EDGE_TYPES = {"invalid_outline", "text_on_edge_cuts"}
+
+# One item can have several faults of the same type. Compare the messages too.
+DEFINITION_TYPES = {"padstack", "padstack_invalid", "through_hole_pad_without_hole", "footprint", "footprint_type_mismatch"}
+# KiCad's description when the copper drawn in a net-tie footprint joins two pads. (A short
+# between two nets gives the nets in brackets after it.)
+NET_TIE_SHORT = "Items shorting two nets"
 
 # Creepage findings are matched by rule, net pair and distance, not by item: for equal paths
 # KiCad's witness items vary from run to run. Distances within this much (mm) are the same
@@ -205,13 +254,30 @@ def child(node, key):
     return None
 
 
+class Scope(set):
+    """The uuids of the items hyperdrc checks. `edge`: those of items on Edge.Cuts that only the
+    findings about the outline can name (text, fields and dimensions)."""
+
+    def __init__(self, items=(), edge=()):
+        super().__init__(items)
+        self.edge = set(edge)
+
+    def covers(self, finding_type, uuids):
+        if finding_type in EDGE_TYPES:
+            return all((u in self and u not in getattr(self, "text", ())) or u in self.edge for u in uuids)
+        return items_in_scope(self, finding_type, uuids)
+
+
 CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve", "zone",
            "gr_text", "gr_text_box", "dimension", "table"}
 FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
                      "fp_text", "fp_text_box", "property", "dimension"}
+# Checked only by the outline tests, when on Edge.Cuts.
+EDGE_CHECKED = {"gr_text", "gr_text_box", "dimension", "table", "barcode"}
+FOOTPRINT_EDGE_CHECKED = {"fp_text", "fp_text_box", "property", "dimension"}
 
 
-class CheckedUUIDs(set):
+class CheckedUUIDs(Scope):
     """Keep item IDs for connectivity, length/via-count witnesses and differential pair tracks."""
     def __init__(self):
         super().__init__()
@@ -228,7 +294,7 @@ class CheckedUUIDs(set):
         self.centered_points = {}  # (layer, (x, y)) -> set of net_ids of tracks ending there
 
 
-def in_scope(scope, kind, uuids):
+def items_in_scope(scope, kind, uuids):
     if kind in ("length_out_of_range", "skew_out_of_range"):
         return all(u in getattr(scope, "length_items", scope) for u in uuids)
     if kind == "too_many_vias":
@@ -243,6 +309,7 @@ def in_scope(scope, kind, uuids):
 
 def _scan_checked_items(board_text):
     """Scan board_text once and yield each checked top-level/footprint item node and footprint UUID."""
+    footprint_heads = {"footprint", "module"}
     heads = []      # head of each open list (None until read)
     stack = None    # lists being built, inside a wanted item
     want = 0        # depth of the wanted item
@@ -265,7 +332,7 @@ def _scan_checked_items(board_text):
             heads.pop()
             continue
         value = t[1] if isinstance(t, tuple) else t
-        if (stack is None and len(heads) == 3 and heads[1] in ("footprint", "module")
+        if (stack is None and len(heads) == 3 and heads[1] in footprint_heads
                 and heads[2] in ("uuid", "tstamp")):
             yield ("uuid", item_id((heads[2], value)))  # the footprint's own uuid
             continue
@@ -273,7 +340,8 @@ def _scan_checked_items(board_text):
             heads[-1] = value if isinstance(t, str) else ""
             d = len(heads)
             if stack is None and isinstance(t, str) and (
-                    (d == 2 and (t in CHECKED or t == "layers")) or (d == 3 and heads[1] in ("footprint", "module") and t in FOOTPRINT_CHECKED)):
+                    (d == 2 and (t in CHECKED or t in EDGE_CHECKED or t == "layers")) or
+                    (d == 3 and heads[1] in footprint_heads and (t in FOOTPRINT_CHECKED or t in FOOTPRINT_EDGE_CHECKED))):
                 stack = [[t]]
                 want = d
                 continue
@@ -359,9 +427,7 @@ def _finding_key(v, edge_roles=None, is_kicad=False):
             non_edge_items = [i.get("uuid", "") for i in items if i.get("kind") != "edge"]
             if len(non_edge_items) == 1:
                 return (t, (non_edge_items[0],))
-    return (t, tuple(sorted(raw)))
-
-
+    return (t, finding_uuids(v))
 def cached_box(item):
     """The literal, unwrapped board text that KiCad checks from the saved glyphs."""
     if item[0] != "gr_text_box" or len(item) < 3 or not isinstance(item[1], str):
@@ -417,8 +483,6 @@ def _via_widest_nm(item):
             if isinstance(entry, list) and entry and entry[0] == "layer":
                 take(child(entry, "size"))
     return widest
-
-
 def finish_item(item, out):
     head = item[0]
     if head == "layers":
@@ -429,6 +493,19 @@ def finish_item(item, out):
                 if len(row) >= 4 and row[3]:
                     out.layer_names[row[1]] = row[3]
         return
+    edge = head in EDGE_CHECKED or head in FOOTPRINT_EDGE_CHECKED
+    if head == "dimension":
+        # KiCad's dimension is its own text: the layer and uuid read last are the ones it has.
+        flat = [c for part in item[1:] if isinstance(part, list)
+                for c in (part[1:] if part and part[0] == "gr_text" else [part]) if isinstance(c, list)]
+        item = [head] + flat[::-1]
+    if edge:
+        layer = child(item, "layer")
+        u = child(item, "uuid") or child(item, "tstamp")
+        if layer and len(layer) > 1 and layer[1] == "Edge.Cuts" and u and len(u) > 1:
+            out.edge.add(item_id(u))
+    if head == "barcode":
+        return
     if head == "table":
         for cell in (child(item, "cells") or [])[1:]:
             if isinstance(cell, list) and cell and cell[0] == "table_cell":
@@ -438,7 +515,7 @@ def finish_item(item, out):
         text = child(item, "gr_text") or item
         u = child(text, "uuid") or child(text, "tstamp") or child(item, "uuid") or child(item, "tstamp")
         if u and len(u) > 1:
-            uid = canonical_uuid(u[1])
+            uid = item_id(u)
             out.text.add(uid)
             font = child(child(text, "effects") or [], "font")
             face = child(font or [], "face")
@@ -546,15 +623,18 @@ def read_report(path, *, kicad_board=None):
                     or not finding["type"] or not isinstance(finding.get("items"), list)
                     or not isinstance(finding.get("severity"), str) or not finding["severity"]
                     or any(not isinstance(item, dict) or not isinstance(item.get("uuid"), str)
-                           or not item["uuid"] for item in finding["items"])):
+                           or (not item["uuid"] and not (kicad_board is None and item.get("kind") == "board"))
+                           for item in finding["items"])):
                 raise ValueError("%s has an invalid finding at %s[%d]" % (path, key, i))
             if kicad_board is not None:
                 items = finding["items"]
                 kind = finding["type"]
-                counts = ((0,) if kind == "missing_tuning_profile"
+                counts = ((0,) if kind in ("missing_tuning_profile", "missing_footprint")
                           else (1, 2) if kind in ("length_out_of_range", UNCOUPLED)
-                          else (2,) if kind in PAIR_TYPES else (1,))
-                if kind in TYPES and len(items) not in counts:
+                          else (2,) if kind in PAIR_TYPES or kind == "duplicate_footprints" else (1,))
+                ok_edge = (kind == "invalid_outline" and len(items) <= 2) or (kind == "text_on_edge_cuts" and len(items) <= 1)
+                if (kind in TYPES and len(items) not in counts and not ok_edge
+                        and not (kind in ("assertion_failure", DISABLED) and not items)):
                     raise ValueError("%s has the wrong item count at %s[%d]" % (path, key, i))
                 if any(not KICAD_UUID.fullmatch(item["uuid"]) for item in items):
                     raise ValueError("%s has an invalid UUID at %s[%d]" % (path, key, i))
@@ -563,32 +643,141 @@ def read_report(path, *, kicad_board=None):
     return report
 
 
-def finding_keys(report, edge_roles=None, is_kicad=False):
-    """[((type, uuids), severity_label, excluded, raw_severity)] for every violation of a report
-    (KiCad's or hyperdrc's). The second and later findings of a type in REPEATED_TYPES with the
-    same items get "#2", "#3" and so on after the uuids, so that a set of keys counts each of them."""
-    found, seen = [], {}
-    for v in report.get("violations", []):
-        t, uu = _finding_key(v, edge_roles=edge_roles, is_kicad=is_kicad)
-        found.append((t, uu, severity_label(v), bool(v.get("excluded")), v.get("severity")))
-    keys = []
-    for t, uu, label, excl, raw in sorted(found, key=str):  # by severity too: not by the order in the report
-        n = seen[t, uu] = seen.get((t, uu), 0) + 1
-        keys.append(((t, uu + ("#%d" % n,) if n > 1 and t in REPEATED_TYPES else uu), label, excl, raw))
-    return keys
-
-
-SPECIAL_KEYS = {"creepage", "track_angle", "isolated_copper", "starved_thermal", "length_out_of_range",
+SPECIAL_KEYS = {"assertion_failure", DISABLED, "creepage", "track_angle", "isolated_copper", "starved_thermal", "length_out_of_range",
                  "skew_out_of_range", "too_many_vias", "diff_pair_gap_out_of_range", UNCOUPLED,
                  "missing_tuning_profile", "unconnected_items"}
 
 
+def finding_uuids(v):
+    """The sorted uuids of a finding's items, in either report. A finding that there is no outline
+    is about the board, which has a new uuid in each KiCad run and none in ours: BOARD_ITEM."""
+    items = v.get("items", [])
+    if v.get("type") == "invalid_outline" and NO_OUTLINE in v.get("description", ""):
+        return (BOARD_ITEM,)
+    return tuple(sorted(i.get("uuid", "") for i in items))
+
+
+BOARD_ITEM = "<board>"
+NO_OUTLINE = "no edges found on Edge.Cuts"
+
+
+def net_tie_short(v):
+    """Whether a violation (KiCad's or hyperdrc's) is about a net tie's drawn copper."""
+    if v.get("type") != "shorting_items":
+        return False
+    return bool(v.get("message")) or v.get("description") == NET_TIE_SHORT
+
+
+def definition_message(v):
+    """What a DEFINITION_TYPES violation says is wrong, in brackets: hyperdrc's "message", or the end of
+    KiCad's description. (A pad without a hole has no more to say.)"""
+    if v["type"] == "through_hole_pad_without_hole":
+        return ""
+    text = v.get("message") or v.get("description", "")
+    return text[text.index("("):] if "(" in text else ""
+
+
+def keyed(report, edge_roles=None, is_kicad=False):
+    """[(key, violation)] for every violation in a report (KiCad's or hyperdrc's). The key is
+    (type, uuids), with three exceptions. A pad or footprint definition uses the item and the
+    message. A net-tie short has its first two items (KiCad's JSON gives no more) after the
+    words "net tie". Equal keys of DEFINITION_TYPES, net-tie shorts, EDGE_TYPES and REPEATED_TYPES
+    are numbered: "#2" and so on."""
+    out, seen = [], {}
+    # Number repeated markers by severity and exclusion status, independently of report order.
+    def order(v):
+        t = v.get("type") or ""
+        if t in REPEATED_TYPES or t in EDGE_TYPES or t in DEFINITION_TYPES or net_tie_short(v):
+            return (t, severity_label(v) or "", bool(v.get("excluded")), v.get("severity") or "")
+        return ("", "", False, "")
+    for v in sorted(report.get("violations", []), key=order):
+        t, uu = v.get("type"), [i.get("uuid", "") for i in v.get("items", [])]
+        if t in DEFINITION_TYPES:
+            key = tuple(uu) + (definition_message(v),)
+        elif net_tie_short(v):
+            key = ("net tie",) + tuple(sorted(uu[:2]))
+        elif t in EDGE_TYPES or t in REPEATED_TYPES:
+            key = finding_uuids(v)
+        else:
+            out.append((_finding_key(v, edge_roles=edge_roles, is_kicad=is_kicad), v))
+            continue
+        n = seen[(t, key)] = seen.get((t, key), 0) + 1
+        out.append(((t, key if n == 1 else key + ("#%d" % n,)), v))
+    return out
+
+
+def finding_keys(report, edge_roles=None, is_kicad=False):
+    """[((type, uuids), severity_label, excluded, raw_severity)] for every violation of a report."""
+    return [(key, severity_label(v), bool(v.get("excluded")), v.get("severity"))
+            for key, v in keyed(report, edge_roles=edge_roles, is_kicad=is_kicad)]
+
+
+def count_keys(violations):
+    return keyed({"violations": violations})
+
+
+def in_scope(v, scope):
+    """Whether hyperdrc checks what this KiCad finding is about. KiCad names no item for a text on
+    Edge.Cuts that is a footprint's own field (BOARD::FillItemMap has only the reference and the
+    value): those are matched by number (fieldless_texts). An invalid outline with no item
+    is still checked by position. For a net tie the pads must be in
+    `scope`, and the graphic can be anything that is not text."""
+    t, uu = v.get("type"), finding_uuids(v)
+    if t == DISABLED:
+        return True
+    if t not in TYPES:
+        return False
+    if uu == (BOARD_ITEM,) or (t in EDGE_TYPES and not uu):
+        return True
+    if net_tie_short(v):
+        items = v.get("items", [])
+        return (bool(items) and items[-1].get("uuid", "") in scope
+                and not re.match(r"(Footprint )?[Tt]ext|PCB [Tt]ext", items[0].get("description", "")))
+    return bool(uu) and (scope.covers(t, uu) if isinstance(scope, Scope) else items_in_scope(scope, t, uu))
+
+
 def kicad_findings(report, scope, edge_roles=None):
-    """Set of finding keys from a kicad-cli JSON report, limited to hyperdrc's types and to
-    violations whose items are all in `scope`. Creepage and track angles have separate keys."""
-    return {(t, uu) for (t, uu), _, _, _ in finding_keys(report, edge_roles=edge_roles, is_kicad=True)
-            if t in TYPES and t not in SPECIAL_KEYS and uu
-            and in_scope(scope, t, (u for u in uu if not u.startswith("#")))}
+    """Set of finding keys (keyed) from a kicad-cli JSON report, limited to hyperdrc's types
+    and to violations whose items are all in `scope`. Creepage, track angles, assertions and items
+    on disabled layers are matched apart."""
+    return {k for k, v in keyed(report, edge_roles=edge_roles, is_kicad=True)
+            if k[0] not in SPECIAL_KEYS and in_scope(v, scope)}
+
+
+FIELD_TEXT = re.compile(r": (?:property|fp_text) \(line \d+\)$")
+LEGACY_TEXT = re.compile(r": fp_text \(line \d+\)$")
+
+
+def fieldless_texts(kicad, report, given=None, synthetic_exclusions=None):
+    """KiCad's text_on_edge_cuts findings that name no item, given the keys of our findings about
+    footprint texts that it doesn't name, as many as there are: {key: new key}. The findings KiCad
+    could exclude (placed(given)) take the ones it did."""
+    known = placed(given, synthetic_exclusions)
+    k = kicad_findings(kicad, Scope())
+    nameless = sorted((not v.get("excluded"), key) for key, v in count_keys(kicad.get("violations", []))
+                      if key in k and key[0] == "text_on_edge_cuts" and (not key[1] or key[1][0].startswith("#")))
+    named = {key for key, _ in count_keys(kicad.get("violations", []))}
+    free = sorted((key not in known, key) for key, v in count_keys(report.get("violations", []))
+                  if key[0] == "text_on_edge_cuts" and key not in named and FIELD_TEXT.search(v.get("description", "")))
+    return {old: new for (_, old), (_, new) in zip(nameless, free)}
+
+
+def _is_synthetic_edge(v, synthetic_exclusions=None):
+    """True when `v` is an EDGE_TYPES finding for which exclude() added a synthetic exclusion."""
+    if v.get("type") not in EDGE_TYPES or v.get("excluded") or v.get("exclusion_unconfirmed"):
+        return False
+    if synthetic_exclusions is None:
+        return True
+    uu = [i.get("uuid", "") for i in v.get("items", [])]
+    return (v["type"], frozenset((uu[0] if uu else NO_UUID, uu[1] if len(uu) > 1 else NO_UUID))) in synthetic_exclusions
+
+
+def placed(given, synthetic_exclusions=None):
+    """The keys of the findings of `given` (a hyperdrc report made into exclusions, or None) that
+    KiCad can exclude. Not those of a hidden fp_text: KiCad makes it a field with a new uuid in
+    each run (and saves that one), so its position can't be compared."""
+    return {key for key, v in count_keys((given or {}).get("violations", []))
+            if _is_synthetic_edge(v, synthetic_exclusions) and key[1] != (BOARD_ITEM,) and not LEGACY_TEXT.search(v.get("description", ""))}
 
 
 # Families of KiCad violation types, for the ledger table (docs/PLAN.md, section 1.1). A type not
@@ -598,31 +787,32 @@ FAMILIES = {
     "Silkscreen": ["silk_overlap", "silk_edge_clearance", "silk_over_copper"],
     "Neck width": ["connection_width"],
     "Solder mask": ["solder_mask_bridge"],
-    "Courtyards": [],
-    "Padstack and footprint": ["padstack_invalid", "padstack", "footprint_type_mismatch", "footprint"],
     "Zone outlines": ["zones_intersect"],
 }
 FAMILY_OF = {t: f for f, ts in FAMILIES.items() for t in ts}
 
-# The lists of findings in a kicad-cli JSON report. Unconnected items are reported apart from
-# the violations; schematic parity only with --schematic-parity.
+# The lists of findings in a kicad-cli JSON report. Unconnected items and schematic parity (only
+# with --schematic-parity) are reported apart from the violations.
 KICAD_LISTS = ["violations", "unconnected_items", "schematic_parity"]
 
 
 def ledger(report, scope):
     """KiCad findings outside hyperdrc's scope: those of a type it doesn't check, with no items,
-    or naming an item it does not read, and all schematic parity findings. {"total": n, "by_type": {type: {severity: n}},
+    or naming an item it doesn't read (the complement of kicad_findings),
+    and a schematic parity finding of a type it doesn't check. {"total": n, "by_type": {type: {severity: n}},
     "floor_types": [types whose count reached KiCad's limit: a floor]}."""
     by_type, counts = {}, {}
     for key in KICAD_LISTS:
         for v in report.get(key, []) or []:
             t = v.get("type") or ("unconnected_items" if key == "unconnected_items" else "unknown")
             counts[t] = counts.get(t, 0) + 1
-            uu = [i.get("uuid", "") for i in v.get("items", [])]
-            if key == "violations" and t == "missing_tuning_profile":
+            if key == "violations" and (t == "missing_tuning_profile" or in_scope(v, scope)):
                 continue
-            if key != "schematic_parity" and t in TYPES and uu and in_scope(scope, t, uu):
+            uu = [i.get("uuid", "") for i in v.get("items", [])]
+            if key == "unconnected_items" and uu and items_in_scope(scope, t, uu):
                 continue  # in scope: compared, not in the ledger
+            if key == "schematic_parity" and t in PARITY_TYPES:
+                continue  # compared (kicad_parity), whatever its items
             sev = v.get("severity") or "unknown"
             by_type.setdefault(t, {})
             by_type[t][sev] = by_type[t].get(sev, 0) + 1
@@ -682,7 +872,104 @@ def name_kicads_end(kicad, ours):
 
 
 def hyperdrc_findings(report, edge_roles=None):
-    return {key for key, _, _, _ in finding_keys(report, edge_roles=edge_roles, is_kicad=False) if key[0] not in SPECIAL_KEYS}
+    return {k for k, _ in keyed(report, edge_roles=edge_roles, is_kicad=False)
+            if k[0] not in SPECIAL_KEYS and k[0] not in PARITY_TYPES}
+
+
+def kicad_parity(report):
+    """[(type, uuids, message, severity)] for KiCad's schematic parity findings."""
+    return [(v.get("type"), tuple(sorted(i.get("uuid", "") for i in v.get("items", []))), v.get("description", ""),
+             severity_label(v)) for v in report.get("schematic_parity") or [] if v.get("type") in PARITY_TYPES]
+
+
+def hyperdrc_parity(report):
+    """The same for a hyperdrc report, which has them among the violations."""
+    return [(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"])), v.get("message", ""), severity_label(v))
+            for v in report.get("violations", []) if v["type"] in PARITY_TYPES]
+
+
+def parity_keys(records):
+    """{finding key: severity} for a list of parity records. The message is in the key: a missing
+    footprint has no items, and one footprint can have many findings of a type (a field each).
+    Equal records are numbered, so a finding made twice must be found twice."""
+    out, seen = {}, {}
+    for t, uuids, message, sev in sorted(records, key=lambda rec: (rec[:3], rec[3] or "")):
+        n = seen[(t, uuids, message)] = seen.get((t, uuids, message), 0) + 1
+        out[(t, uuids + (message if n == 1 else "%s #%d" % (message, n),))] = sev
+    return out
+
+
+KICAD_ASSERTION = re.compile(r"\(rule '(.*)'\)", re.S)
+
+
+def assertion_keys(report, scope=None):
+    """{key: severity} for the assertion findings of a report: KiCad's when `scope` is given
+    (those whose items are all in it), else hyperdrc's. The rule is part of the key, because two
+    rules can fail for one item. A repeated key (two rules of one name) is numbered. Raises
+    RuntimeError for a KiCad finding whose description doesn't give its rule."""
+    return {key: severity_label(v) for key, v in keyed_assertions(report, scope)}
+
+
+def keyed_assertions(report, scope=None):
+    """Keep the original finding alongside its numbered rule key for exclusion matching."""
+    seen = {}
+    for v in report.get("violations", []):
+        if v.get("type") != "assertion_failure":
+            continue
+        uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
+        if scope is None:
+            rule = v.get("rule", "")
+        else:
+            if not uu or not all(u in scope for u in uu):
+                continue
+            m = KICAD_ASSERTION.search(v.get("description", ""))
+            if not m:
+                raise RuntimeError("KiCad assertion finding not understood: %r" % v.get("description", ""))
+            rule = m.group(1)
+        n = seen[uu, rule] = seen.get((uu, rule), 0) + 1
+        label = "rule " + rule if n == 1 else "rule %s #%d" % (rule, n)
+        yield ("assertion_failure", uu + (label,)), v
+
+
+KICAD_LAYER = re.compile(r"\(layer (.+)\)$")
+# The kinds of item that KiCad's report can leave out of a finding (see disabled_keys).
+NAMELESS_KINDS = {"property", "fp_text", "table_cell"}
+
+
+def disabled_keys(kicad, ours):
+    """Finding keys for the items on disabled copper layers in the two reports, equal where they
+    match. Returns (kicad keys, our keys, {key: kicad severity}, {key: our severity}).
+
+    KiCad 10.0.9 finds a table's cells, a footprint's fields other than Reference and Value, and
+    its hidden texts, but its report has no items for them (BOARD::FillItemMap does not know
+    them), only the layer in the description. Such findings are matched by layer and number: one
+    of our findings for an item that the reader marked kicad_unnamed, which no KiCad finding
+    names, pairs with a KiCad finding with no items for the same layer. Raises RuntimeError for
+    one that gives no layer."""
+    ks, os_, nameless = {}, {}, {}
+    for v in kicad.get("violations", []):
+        if v.get("type") != DISABLED:
+            continue
+        uu = tuple(sorted(i.get("uuid", "") for i in v.get("items", [])))
+        if not uu:
+            m = KICAD_LAYER.search(v.get("description", ""))
+            if not m:
+                raise RuntimeError("KiCad finding not understood: %r" % v.get("description", ""))
+            slots = nameless.setdefault(m.group(1), [])
+            uu = ("not named by KiCad, on %s #%d" % (m.group(1), len(slots) + 1),)
+            slots.append((DISABLED, uu))
+        ks[(DISABLED, uu)] = severity_label(v)
+    for v in ours.get("violations", []):
+        if v["type"] != DISABLED:
+            continue
+        key = (DISABLED, tuple(sorted(i.get("uuid", "") for i in v["items"])))
+        slots = nameless.get(v.get("layer"))
+        if (key not in ks and slots and len(v["items"]) == 1
+                and v["items"][0].get("kind") in NAMELESS_KINDS
+                and v["items"][0].get("kicad_unnamed") is True):
+            key = slots.pop(0)
+        os_[key] = severity_label(v)
+    return set(ks), set(os_), ks, os_
 
 
 # KiCad writes very small distances in exponent form ("actual 1.000e-06 mm").
@@ -716,7 +1003,7 @@ def kicad_creepage(report, scope):
         items = v.get("items", [])
         if len(items) != 2 or any(not item.get("uuid") for item in items):
             raise RuntimeError("KiCad creepage witnesses not understood")
-        if not in_scope(scope, "creepage", (i["uuid"] for i in items)):
+        if not items_in_scope(scope, "creepage", (i["uuid"] for i in items)):
             continue
         m = KICAD_CREEPAGE.search(v.get("description", ""))
         if not m:
@@ -822,7 +1109,7 @@ def unconnected_keys(kicad, ours, scope):
             if finding.get("type") != kind:
                 continue
             a, b = (canonical_uuid(item["uuid"]) for item in finding["items"])
-            if reference and not in_scope(scope, kind, (a, b)):
+            if reference and not items_in_scope(scope, kind, (a, b)):
                 continue
             # OptimizeRNEdges can replace both endpoints by zones that touch
             # them, even a zone of another net (the dangling fixture).
@@ -992,7 +1279,7 @@ def length_keys(kicad, ours, scope):
                 continue
             items = v["items"]
             ids = {i["uuid"] for i in items}
-            if len(items) not in (1, 2) or len(ids) != len(items) or not in_scope(scope, kind, ids):
+            if len(items) not in (1, 2) or len(ids) != len(items) or not items_in_scope(scope, kind, ids):
                 raise ValueError("invalid length witnesses")
             if reference:
                 match = re.search(r"\(rule '(.*)' (min|max) length ([-+\d.eE]+) mm; actual ([-+\d.eE]+) mm\)$",
@@ -1067,7 +1354,7 @@ def skew_keys(kicad, ours, scope):
             if v["type"] != kind:
                 continue
             items = v["items"]
-            if len(items) != 1 or not in_scope(scope, kind, (items[0]["uuid"],)):
+            if len(items) != 1 or not items_in_scope(scope, kind, (items[0]["uuid"],)):
                 raise ValueError("invalid skew witness")
             if reference:
                 match = re.search(
@@ -1248,7 +1535,14 @@ def match_exclusions(kicad, ours, ksev, osev, uncertain_paths, edge_roles=None):
     that KiCad excludes and hyperdrc reports as not confirmed (a known limit: the finding stays
     visible and in the count). Creepage keys identify paths by net pair, rule and distance.
     Every other difference stays, and compare() counts it as a severity difference."""
-    unconfirmed = {_finding_key(v, edge_roles=edge_roles) for v in ours.get("violations", []) if v.get("exclusion_unconfirmed")}
+    unconfirmed = {key for key, v in keyed(ours, edge_roles=edge_roles) if v.get("exclusion_unconfirmed")}
+    unconfirmed.update(key for key, v in keyed_assertions(ours) if v.get("exclusion_unconfirmed"))
+    for key, status in parity_keys(
+            [(v["type"], tuple(sorted(i.get("uuid", "") for i in v["items"])), v.get("message", ""),
+              "unconfirmed" if v.get("exclusion_unconfirmed") else "")
+             for v in ours.get("violations", []) if v["type"] in PARITY_TYPES]).items():
+        if status == "unconfirmed":
+            unconfirmed.add(key)
     labels = {}  # one pair can have more than one excluded finding, each with its own comment
     for key, label, excl, _ in finding_keys(kicad, edge_roles=edge_roles, is_kicad=True):
         if excl:
@@ -1271,7 +1565,8 @@ def kicad_capped(report):
     """Violation types KiCad stopped reporting because it hit its per-type limit. The limit
     counts every finding of the type, in scope or not."""
     counts = {}
-    for v in (*report.get("violations", ()), *report.get("unconnected_items", ())):
+    for v in (list(report.get("violations") or ()) + list(report.get("schematic_parity") or ())
+              + list(report.get("unconnected_items") or ())):
         counts[v.get("type")] = counts.get(v.get("type"), 0) + 1
     return {t for t, n in counts.items() if n >= KICAD_LIMITS.get(t, KICAD_LIMIT)}
 
@@ -1454,20 +1749,88 @@ def strip_creepage(dru):
     return "".join(out)
 
 
-def without_creepage(board, tmp):
-    """Copy the board, its project and its custom rules (creepage removed) into `tmp`; returns
-    the copied board's path."""
+def sheet_tree(board):
+    """Read every referenced sheet. KiCad can report success with missing children."""
+    source = schematic_of(board)
+    if not source or not source.endswith(".kicad_sch"):
+        raise ValueError("cannot copy a missing or legacy schematic")
+    top = Path(os.path.abspath(source))
+    if not top.samefile(source):
+        raise ValueError("cannot preserve the schematic path")
+    sheets = {}
+    pending = [top]
+    # KiCad 10.0.9 SCH_IO_KICAD_SEXPR::loadHierarchy resolves a relative path
+    # from the containing sheet. Keep the same layout below a common ancestor.
+    ancestor = top.parent
+    while pending:
+        path = pending.pop()
+        if path in sheets:
+            continue
+        data = path.read_bytes()
+        root = parse_sexpr(data.decode("utf-8-sig"))
+        if not isinstance(root, list) or root[:1] != ["kicad_sch"]:
+            raise ValueError("invalid schematic")
+        sheets[path] = data
+        for sheet in root[1:]:
+            if not isinstance(sheet, list) or sheet[:1] != ["sheet"]:
+                continue
+            names = [prop[2] for prop in sheet if isinstance(prop, list) and len(prop) >= 3
+                     and prop[0] == "property" and isinstance(prop[1], str)
+                     and prop[1].casefold() in ("sheetfile", "sheet file")]
+            if len(names) != 1 or not isinstance(names[0], str):
+                raise ValueError("missing or ambiguous Sheetfile")
+            name = names[0]
+            if (not name.endswith(".kicad_sch") or PureWindowsPath(name).anchor
+                    or any(c in name for c in ("$", "\\", ":", "\x00")) or name.startswith("~")):
+                raise ValueError("cannot reproduce this Sheetfile in a temporary copy")
+            folder = path.parent
+            for part in Path(name).parts[:-1]:
+                if part == "..":
+                    if folder == folder.parent:
+                        raise ValueError("Sheetfile escapes the file system root")
+                    folder = folder.parent
+                    ancestor = Path(os.path.commonpath([ancestor, folder]))
+                else:
+                    folder /= part
+                    if folder.is_symlink() or not folder.is_dir():
+                        raise ValueError("cannot reproduce the sheet folder")
+            pending.append(folder / Path(name).name)
+
+    return top, ancestor, sheets
+
+
+def copy_sheets(board, tmp):
+    """Copy the referenced hierarchy. Return the folder for the board in the copy."""
+    top, ancestor, sheets = sheet_tree(board)
+    for path, data in sheets.items():
+        dest = Path(tmp) / path.relative_to(ancestor)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    return os.fspath(Path(tmp) / top.parent.relative_to(ancestor))
+
+
+def copy_board(board, tmp, creepage=True):
+    """Copy the board, its project, its custom rules (creepage=False: their creepage removed) and
+    its schematic sheets into `tmp`; returns the copied board's path."""
     stem = os.path.splitext(board)[0]
     name = os.path.basename(stem)
+    if schematic_of(board):
+        tmp = copy_sheets(board, tmp)
     shutil.copyfile(board, os.path.join(tmp, name + ".kicad_pcb"))
     if os.path.exists(stem + ".kicad_pro"):
         shutil.copyfile(stem + ".kicad_pro", os.path.join(tmp, name + ".kicad_pro"))
     if os.path.exists(stem + ".kicad_dru"):
         with open(stem + ".kicad_dru", encoding="utf-8") as f:
-            text = strip_creepage(f.read())
+            text = f.read()
+        if not creepage:
+            text = strip_creepage(text)
         with open(os.path.join(tmp, name + ".kicad_dru"), "w", encoding="utf-8") as f:
             f.write(text)
     return os.path.join(tmp, name + ".kicad_pcb")
+
+
+def without_creepage(board, tmp):
+    return copy_board(board, tmp, creepage=False)
 
 
 def fresh(report):
@@ -1524,6 +1887,7 @@ def run_kicad(cli, board, report, runner=subprocess.run, extra=()):
     """kicad-cli's DRC of `board` into `report`; `extra` adds options (tools/parity_fuzz.py passes
     --refill-zones --save-board)."""
     fresh(report)
+    original = sheet_tree(board) if "--schematic-parity" in extra else None
     t0 = time.perf_counter()
     p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors"]
                + list(extra) + ["--output", report, board], capture_output=True, text=True)
@@ -1532,6 +1896,34 @@ def run_kicad(cli, board, report, runner=subprocess.run, extra=()):
     # A failed job can leave a report behind, for example if --save-board failed.
     if p.returncode != 0 or not os.path.exists(report):
         raise RuntimeError("kicad-cli failed on %s (exit %s): %s" % (board, p.returncode, (p.stderr or p.stdout or "").strip()))
+    # When KiCad can't get the netlist it says so, writes a report without parity findings and goes
+    # on. That is not a board without any.
+    if "--schematic-parity" in extra:
+        # pcbnew_jobs_handler.cpp prints this line only after the parity check.
+        # A report path in another line can contain the same words.
+        counts = re.findall(r"^Found ([0-9]+) schematic parity issues$", p.stdout or "", re.MULTILINE)
+        if counts != [str(len(read_report(report, kicad_board=board)["schematic_parity"]))]:
+            raise RuntimeError("kicad-cli did not check the schematic parity or the count differs for %s" % board)
+        if original != sheet_tree(board):
+            raise RuntimeError("schematic changed during DRC")
+    return secs
+
+
+def schematic_of(board):
+    """The schematic KiCad's DRC compares the board with (pcbnew_jobs_handler.cpp: the board's own
+    name, .kicad_sch and then .sch), or None."""
+    stem = os.path.splitext(board)[0]
+    return next((stem + ext for ext in (".kicad_sch", ".sch") if os.path.exists(stem + ext)), None)
+
+
+def export_netlist(cli, schematic, netlist, runner=subprocess.run):
+    """Write the schematic's netlist (KiCad's S-expression form) with kicad-cli."""
+    fresh(netlist)
+    t0 = time.perf_counter()
+    p = runner([cli, "sch", "export", "netlist", "--output", netlist, schematic], capture_output=True, text=True)
+    secs = time.perf_counter() - t0
+    if p.returncode != 0 or not os.path.exists(netlist):
+        raise RuntimeError("kicad-cli wrote no netlist of %s: %s" % (schematic, (p.stderr or p.stdout or "").strip()))
     return secs
 
 
@@ -1542,15 +1934,40 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
     # Without creepage: both checkers read one copy with those constraints taken out, so they
     # are given the same rules (hyperdrc's own --no-creepage would set a whole rule aside for
     # its creepage constraint, the rule's other constraints with it).
-    tmp = tempfile.mkdtemp(prefix="hyperdrc-bench-") if no_creepage else None
+    tmp = tempfile.mkdtemp(prefix="hyperdrc-bench-")
+    given = None
+    # The schematic parity: both checkers do it, or neither.
+    netlist, schematic = None, schematic_of(board)
     try:
-        target = without_creepage(board, tmp) if no_creepage else board
-        row["hyperdrc_s"] = run_hyperdrc(binary, target, hrep, list(extra), runner, metrics=row)
+        target = copy_board(board, tmp, creepage=False) if no_creepage else board
+        if kicad_reports:
+            made = os.path.join(kicad_reports, name + ".net")
+            netlist = made if os.path.isfile(made) else None
+            if schematic and not netlist:
+                raise RuntimeError("missing netlist %s for schematic parity" % made)
+            if schematic:
+                sheet_tree(board)
+        elif cli:
+            # Invalidate the previous pair before replacing either file. Otherwise an
+            # interrupted export can leave a new netlist with an old report.
+            made = os.path.join(out, name + ".net")
+            if os.path.lexists(made) and os.path.samefile(out, os.path.dirname(os.path.abspath(board))):
+                raise RuntimeError("use a separate output directory to protect %s" % made)
+            fresh(os.path.join(out, name + ".kicad.json"))
+            if schematic:
+                netlist = made
+                original = sheet_tree(board)
+                row["netlist_s"] = export_netlist(cli, schematic, netlist, runner)
+            else:
+                fresh(made)
+        row["schematic_parity"] = netlist is not None
+        row["hyperdrc_s"] = run_hyperdrc(binary, target, hrep, list(extra) + (["--netlist", netlist] if netlist else []),
+                                         runner, metrics=row)
         ours = read_report(hrep)
         row["hyperdrc_internal_s"] = ours.get("seconds")
         row["hyperdrc_counts"] = ours.get("counts", {})
         row["hyperdrc_timing"] = ours.get("timing")
-        krep = None
+        krep, synthetic = None, None
         if kicad_reports:
             krep = os.path.join(kicad_reports, name + ".kicad.json")
             if not os.path.exists(krep):
@@ -1558,18 +1975,34 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
             row["kicad_rules"] = "report made earlier"
         elif cli:
             krep = os.path.join(out, name + ".kicad.json")
-            row["kicad_s"] = run_kicad(cli, target, krep, runner)
+            if exclusions(ours):
+                if target == board:
+                    target = copy_board(board, tmp)
+                added = set()
+                if exclude(os.path.splitext(target)[0] + ".kicad_pro", ours, added=added):
+                    given = ours
+                    synthetic = added
+            # KiCad can write a report even when it could not check the schematic.
+            # Publish only a successful result, in one rename on the same file system.
+            with tempfile.TemporaryDirectory(dir=out) as stage:
+                pending = os.path.join(stage, name + ".kicad.json")
+                row["kicad_s"] = run_kicad(cli, target, pending, runner, ("--schematic-parity",) if netlist else ())
+                if netlist and original != sheet_tree(board):
+                    raise RuntimeError("schematic changed after netlist export")
+                os.replace(pending, krep)
             if no_creepage:
                 row["kicad_rules"] = "custom rules without creepage"
     finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     if krep:
         kicad = read_report(krep, kicad_board=board)
+        if kicad.get("schematic_parity") and not netlist:
+            raise RuntimeError("missing netlist for schematic parity on %s" % name)
         with open(board, encoding="utf-8") as f:
             board_text = f.read()
         scope = checked_uuids(board_text)
-        row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage, board_text=board_text)
+        row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage, board_text=board_text,
+                                         given=given, synthetic_exclusions=synthetic)
         row["ledger"] = ledger(kicad, scope)
     return row
 
@@ -1772,10 +2205,64 @@ def same_track_other_via(kicad, ours, k, o, scope=None):
     return {key: mine[t] for t, key in theirs.items() if t in mine and mine[t] != key}
 
 
-def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
+NO_UUID = "00000000-0000-0000-0000-000000000000"
+
+
+def exclusions(ours):
+    """Our findings of EDGE_TYPES as KiCad writes the exclusions in a project: type, position in
+    nm, and the two items' uuids in order (PCB_MARKER::SerializeToString). KiCad's report has no
+    position for a finding, but with these in the project it marks the findings that are the same
+    in every field. Findings that already have a project exclusion are left alone."""
+    out = []
+    for v in ours.get("violations", []):
+        if v.get("excluded") or v.get("exclusion_unconfirmed"):
+            continue
+        uu = [i.get("uuid", "") for i in v.get("items", [])]
+        if v.get("type") in EDGE_TYPES and ((uu and uu[0]) or (v.get("type") == "invalid_outline" and not uu)):
+            out.append("%s|%d|%d|%s|%s" % (v["type"], round(v["pos"][0] * 1e6), round(v["pos"][1] * 1e6),
+                                           uu[0] if uu else NO_UUID, uu[1] if len(uu) > 1 else NO_UUID))
+    return out
+
+
+def _exclusion_pair(entry):
+    raw = entry[0] if isinstance(entry, list) and entry else entry
+    if not isinstance(raw, str):
+        return None
+    parts = raw.split("|")
+    return (parts[0], frozenset((parts[3], parts[4]))) if len(parts) >= 5 else None
+
+
+def exclude(project, ours, added=None):
+    """Puts synthetic exclusions(ours) in the project file (made if there is none), skipping any
+    finding whose (type, items) already has an exclusion in the project. Returns whether any
+    synthetic exclusion was added; the file is then changed, so it must be a copy."""
+    found = exclusions(ours)
+    if not found:
+        return False
+    data = {"meta": {"filename": os.path.basename(project), "version": 3}}
+    if os.path.exists(project):
+        with open(project, encoding="utf-8") as f:
+            data = json.load(f)
+    settings = data.setdefault("board", {}).setdefault("design_settings", {})
+    existing = list(settings.get("drc_exclusions") or [])
+    existing_pairs = {p for e in existing if (p := _exclusion_pair(e)) is not None}
+    new_entries = [e for e in found if e not in existing and _exclusion_pair(e) not in existing_pairs]
+    if not new_entries:
+        return False
+    settings["drc_exclusions"] = existing + new_entries
+    with open(project, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, indent=2)
+    if added is not None:
+        added.update(_exclusion_pair(e) for e in new_entries)
+    return True
+
+
+def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=None, synthetic_exclusions=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
-    hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra."""
+    hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra.
+    given: the hyperdrc report KiCad ran with the exclusions of (exclude()), when it did: a finding
+    about the outline in it must also be at the same place."""
     if "included_severities" in ours and sum(ours["severity_counts"].values()) != sum(ours["counts"].values()):
         raise ValueError("KiCad comparison needs all HyperDRC findings. Remove the --severity options.")
     edge_roles = edge_clearance_roles(board_text) if board_text is not None else None
@@ -1798,6 +2285,34 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
         k.add(mine)
         ksev[mine] = ksev[theirs]
     uncertain_paths = set()
+    ka, oa = assertion_keys(kicad, scope), assertion_keys(ours)
+    k.update(ka)
+    o.update(oa)
+    ksev.update(ka)
+    osev.update(oa)
+    dk, do, dks, dos = disabled_keys(kicad, ours)
+    k |= dk
+    o |= do
+    ksev.update(dks)
+    osev.update(dos)
+    renamed = fieldless_texts(kicad, ours, given, synthetic_exclusions)
+    if given:
+        # One of ours that KiCad found at another place is no match: missed and extra.
+        compared = placed(given, synthetic_exclusions) & o
+        for key, v in count_keys(kicad.get("violations", [])):
+            now = renamed.get(key, key)
+            if key in k and now in compared and not v.get("excluded"):
+                renamed[key] = (now[0], now[1] + ("elsewhere",))
+    for old, new in renamed.items():
+        k.remove(old)
+        ksev[new] = ksev.pop(old)
+    k.update(renamed.values())
+    if given:
+        # exclude() added synthetic outline exclusions only for KiCad's position check.
+        given_edge = {key for key, v in count_keys(given.get("violations", [])) if _is_synthetic_edge(v, synthetic_exclusions)}
+        for key in given_edge & k & o:
+            if ksev.get(key) == (osev.get(key) or "") + " (excluded)":
+                ksev[key] = osev[key]
     if creepage:
         ck, co, cks, cos = creepage_keys(kicad_creepage(kicad, scope), hyperdrc_creepage(ours, with_status=True))
         k |= ck
@@ -1807,6 +2322,11 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None):
             osev[key] = severity
             if uncertain:
                 uncertain_paths.add(key)
+    kp, op = parity_keys(kicad_parity(kicad)), parity_keys(hyperdrc_parity(ours))
+    k |= set(kp)
+    o |= set(op)
+    ksev.update(kp)
+    osev.update(op)
     unconfirmed = match_exclusions(kicad, ours, {f: ksev.get(f) for f in k}, osev, uncertain_paths, edge_roles)
     capped = kicad_capped(kicad)
     fallback = clearances_after_short_limit(kicad, ours, k, o, board_text) if "shorting_items" in capped else set()
@@ -1912,6 +2432,11 @@ def main(argv=None, runner=subprocess.run):
         except (OSError, RuntimeError, ValueError) as e:
             rows.append({"board": os.path.splitext(os.path.basename(b))[0], "path": b, "error": str(e)})
     print(table(rows))
+    exported = [r["netlist_s"] for r in rows if "netlist_s" in r]
+    if exported:
+        print()
+        print("Schematic parity: checked on %d board(s). kicad-cli took %.1f s in all to write their netlists, "
+              "which the hyperdrc times don't include." % (len(exported), sum(exported)))
     if any(r.get("ledger") for r in rows):
         print()
         print("What KiCad finds that HyperDRC doesn't check:")

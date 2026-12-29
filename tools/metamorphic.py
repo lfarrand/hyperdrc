@@ -161,7 +161,7 @@ POINTS = {"at", "start", "mid", "end", "center", "xy"}
 # Everything the generator writes. An unknown item is an error: it could have a place that this
 # tool does not change.
 ITEMS = {"segment", "arc", "via", "footprint", "zone", "gr_line", "gr_rect", "gr_circle", "gr_arc",
-         "gr_poly", "gr_curve", "gr_text", "gr_text_box", "group"}
+         "gr_poly", "gr_curve", "gr_text", "gr_text_box", "dimension", "table", "barcode", "group"}
 IN_FOOTPRINT = {"layer", "uuid", "at", "property", "pad", "sheetname", "group", "attr", "net_tie_pad_groups",
                 "component_classes",
                 "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve", "fp_text", "fp_text_box"}
@@ -310,7 +310,9 @@ def cut(case, r, clear):
     boxes = [None if n[0] == "group" else box_of(n) for n in nodes]
     areas = [boxes[i] for i, n in enumerate(nodes) if n[0] == "zone" and first(n, "keepout")]
     areas = areas if any(AREA_FUNCTION.search(rule) for rule in case.dru) else []
-    tracks = [i for i, n in enumerate(nodes) if n[0] == "segment"]
+    copper = set(case.copper())
+    tracks = [i for i, n in enumerate(nodes)
+              if n[0] == "segment" and (not clear or first(n, "layer")[1].strip('"') in copper)]
     r.shuffle(tracks)
     for i in tracks:
         if any(meet(boxes[i], a) for a in areas):
@@ -932,6 +934,10 @@ def compare(before, after, change):
                 and along_an_edge(x[3], y[3], {u for u, _ in key[4]}, change.case, include_segments=True))
             or (change.place.mirror and key[0] in COPPER
                 and along_an_edge(x[3], y[3], {u for u, _ in key[4]}, change.case))))
+        if of_cut(key) and key[0] in COPPER:
+            # KiCad's arc-segment Collide reports the last colliding candidate, not the true minimum,
+            # so cutting a segment near an arc can report another colliding distance under the same limit.
+            left = pair_off(*left, lambda x, y: x[4] and y[4] and abs(x[1] - y[1]) <= tol)
         if change.placed:
             arc_tol = COURTYARD_TOL_MM if key[0] == "courtyards_overlap" else CURVE_TOL_MM if (has_curve or has_graphic) else ARC_TOL_MM
             left = pair_off(*left, lambda x, y: x[4] and x[1] == y[1] and same(x, y, arc_tol, False))

@@ -49,6 +49,7 @@ TEST_CASE("item kind names", "[drc]") {
     CHECK(std::string(kind_name(ItemKind::Track)) == "track");
     CHECK(std::string(kind_name(ItemKind::Via)) == "via");
     CHECK(std::string(kind_name(ItemKind::Edge)) == "edge");
+    CHECK(std::string(kind_name(ItemKind::Disabled)) == "disabled");
     CHECK(std::string(kind_name(ItemKind::Graphic)) == "graphic");
     CHECK(std::string(kind_name(static_cast<ItemKind>(42))) == "?");
 }
@@ -82,7 +83,7 @@ TEST_CASE("a hole pair with two equal findings reports the same one in each file
 TEST_CASE("empty board has no violations", "[drc]") {
     DrcResult r = check(Pcb().str(), quiet_rules());
     CHECK(r.violations.empty());
-    CHECK(r.shapes == 0);
+    CHECK(r.shapes == 4);  // the outline's sides
 }
 
 TEST_CASE("track to track clearance", "[drc]") {
@@ -375,6 +376,77 @@ TEST_CASE("copper to board edge", "[drc]") {
     CHECK(rq.violations[0].layer == -1);
 }
 
+TEST_CASE("copper to the rounded corner of an outline rectangle", "[drc]") {
+    Rules rules = quiet_rules();
+    rules.edge_clearance = 500000;
+    // Each rectangle as the board's outline, its corners given both ways; a via of 0.6 mm at x, y.
+    const auto gap = [&](const std::string& corners, double x, double y) {
+        Pcb p;
+        p.raw("(gr_rect " + corners + " (stroke (width 0.05) (type solid)) (fill no) (layer \"Edge.Cuts\") (uuid \"g\"))");
+        p.via(x, y, 0.6, 0.3, "GND");
+        const DrcResult r = check(p.str(), rules);
+        return r.violations.empty() ? -1.0 : r.violations[0].actual;
+    };
+    // 0.6 mm from a corner's arc of 5 mm: 4.4 mm from its centre, at (0.6, 0.8) of that.
+    constexpr double ax = 5 - 2.64, ay = 5 - 3.52;
+    for (const char* corners : {"(start 0 0) (end 40 30) (radius 5)", "(start 40 30) (end 0 0) (radius 5)"})
+        for (const auto& [x, y] : {std::pair{ax, ay}, {40 - ax, ay}, {40 - ax, 30 - ay}, {ax, 30 - ay}}) {
+            CAPTURE(corners, x, y);
+            CHECK(gap(corners, x, y) == Approx(300000).margin(1));
+        }
+    CHECK(gap("(start 0 0) (end 40 30)", ax, ay) == -1);
+    CHECK(gap("(start 0 0) (end 40 30) (radius 5)", 20, 0.6) == Approx(300000));  // a side
+    CHECK(gap("(start 0 0) (end 40 30) (radius 5)", 0.6, 15) == Approx(300000));
+    // As high, and as wide, as two radii (which is also the limit): half circles, or one circle.
+    for (const char* corners : {"(start 0 0) (end 40 10) (radius 5)", "(start 0 0) (end 40 10) (radius 50)", "(start 0 0) (end 10 40) (radius 5)",
+                                "(start 0 0) (end 10 10) (radius 5)"}) {
+        CAPTURE(corners);
+        CHECK(gap(corners, ax, ay) == Approx(300000).margin(1));
+        CHECK(gap(corners, 0.6, 5) == Approx(300000).margin(1));
+        CHECK(gap(corners, 5, 0.6) == Approx(300000).margin(1));
+    }
+    // Solid: inside it, but not in the corner that the arc cuts off (its line is near).
+    Pcb p;
+    p.edge_rect(-50, -50, 50, 50).via(5, 5, 0.6, 0.3, "GND").via(0.1, 0.1, 0.6, 0.3, "GND");
+    p.raw("(gr_rect (start 0 0) (end 40 30) (radius 5) (stroke (width 0.05) (type solid)) (fill yes) (layer \"Edge.Cuts\") (uuid \"g\"))");
+    CHECK(check(p.str(), rules).violations.size() == 1);
+}
+
+TEST_CASE("copper inside a solid outline graphic", "[drc]") {
+    // tests/kicad/edge_areas has KiCad's answers. The copper is far from the lines.
+    Rules rules = quiet_rules();
+    rules.edge_clearance = 500000;
+    const auto found = [&](const std::string& graphic) {
+        Pcb p;
+        p.edge_rect(-50, -50, 50, 50).segment(-1, 0, 1, 0, 0.2, "F.Cu", "GND").via(0, 2, 0.6, 0.3, "GND");
+        p.raw("(" + graphic + " (stroke (width 0.05) (type solid)) (layer \"Edge.Cuts\") (uuid \"g\"))");
+        const DrcResult r = check(p.str(), rules);
+        for (const auto& v : r.violations) {
+            CHECK(v.type == vt::kEdgeClearance);
+            CHECK(v.actual == 0);
+        }
+        return r.violations.size();
+    };
+    const std::string poly = "gr_poly (pts (xy -9 -9) (xy 9 -9) (xy 9 9) (xy -9 9))", circle = "gr_circle (center 0 0) (end 9 0)",
+                      rect = "gr_rect (start -9 -9) (end 9 9)";
+    for (const std::string& g : {poly, circle, rect}) {
+        CAPTURE(g);
+        CHECK(found(g + " (fill yes)") == 2);
+        CHECK(found(g + " (fill no)") == 0);
+        CHECK(found(g + " (fill hatch)") == 0);
+    }
+    // Without a fill flag a line width of 0 means solid, except for a polygon on this layer.
+    for (const auto& [g, n] : {std::pair{poly, 0}, {circle, 2}, {rect, 2}}) {
+        Pcb p;
+        p.edge_rect(-50, -50, 50, 50).via(0, 2, 0.6, 0.3, "GND").via(2, 0, 0.6, 0.3, "GND").raw("(" + g + " (layer \"Edge.Cuts\"))");
+        CHECK(static_cast<int>(check(p.str(), rules).violations.size()) == n);
+    }
+    // An arc in the boundary, and copper outside the area.
+    CHECK(found("gr_poly (pts (arc (start -9 0) (mid 0 -9) (end 9 0)) (xy 0 9)) (fill yes)") == 2);
+    CHECK(found("gr_poly (pts (xy 11 -9) (xy 19 -9) (xy 19 9)) (fill yes)") == 0);
+    CHECK(found("gr_circle (center 20 0) (end 29 0) (fill yes)") == 0);
+}
+
 TEST_CASE("size checks run only when their rule is set", "[drc]") {
     Pcb p;
     p.segment(0, 0, 1, 0, 0.1, "F.Cu", "GND").arc(5, 0, 6, 1, 7, 0, 0.1, "F.Cu", "GND").via(10, 10, 0.4, 0.3, "GND");
@@ -487,7 +559,7 @@ TEST_CASE("one huge sparse board stays within the cell budget", "[drc]") {
     p.segment(0, 0, 0.1, 0, 0.1, "F.Cu", "GND").segment(5000, 5000, 5000.1, 5000, 0.1, "F.Cu", "+5V");
     DrcResult r = check(p.str(), quiet_rules());
     CHECK(r.violations.empty());
-    CHECK(r.shapes == 2);
+    CHECK(r.shapes == 6);  // and the outline's sides
 }
 
 // KiCad tests a pair on each layer and gives each finding the severity of that layer's rule.
@@ -677,6 +749,30 @@ TEST_CASE("tracks_crossing follows KiCad SEG::intersects in UUID order", "[drc]"
     CHECK(rf.violations[0].type == vt::kTracksCrossing);
 }
 
+TEST_CASE("a pad near two edges of one footprint takes the first edge in drawing order", "[drc][edge]") {
+    // Seed 104061978. KiCad visits the two arcs before it leaves this leaf of the edge tree.
+    const std::string a = R"((fp_arc (start -1.965848 -0.830943) (mid -0.704281 0.163719) (end -1.397754 1.612857)
+                               (stroke (width 0.1)) (layer "Edge.Cuts") (uuid "first")))";
+    const std::string b = R"((fp_arc (start 0.182794 -2.126408) (mid 0.309228 -0.356816) (end 2.07882 -0.483249)
+                               (stroke (width 0.05)) (layer "Edge.Cuts") (uuid "second")))";
+    auto reported = [&](const std::string& arcs) {
+        const auto board = read_board(Pcb().raw(R"((footprint "T" (layer "F.Cu") (at 45 55 30) )" + arcs +
+            R"((pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "B.Cu"))))").str());
+        Rules rules = quiet_rules();
+        rules.edge_clearance = 500000;
+        const auto result = run_drc(board, rules);
+        REQUIRE(count(result, vt::kEdgeClearance) == 1);
+        for (const auto& v : result.violations)
+            if (v.type == vt::kEdgeClearance) {
+                const auto edge = v.items.at(static_cast<std::size_t>(v.outline));
+                return board.edges.at(static_cast<std::size_t>(edge.index)).uuid;
+            }
+        return std::string{};
+    };
+    CHECK(reported(a + b) == "first");
+    CHECK(reported(b + a) == "second");
+}
+
 TEST_CASE("items survive a missing parent footprint in the checker and reports", "[drc][bounds]") {
     Pcb pcb;
     pcb.raw(R"((footprint "X" (layer F.Cu) (at 0 0)
@@ -734,7 +830,7 @@ TEST_CASE("invalid board indices fail before derived tables use them", "[drc][bo
     SECTION("graphic net") { b.graphics.emplace_back().net = 42; }
     SECTION("deleted net table") { b.nets.clear(); }
     SECTION("outline index") { b.edges.at(0).item = -1; }
-    SECTION("layer count") { b.other_layers.clear(); b.enabled_other_layers = 1; }
+    SECTION("layer count") { b.tech_layers.clear(); b.enabled_other_layers = 1; }
     SECTION("missing pad shape") { b.pads.at(0).copper.clear(); }
     SECTION("padstack index") { b.pads.at(0).layer_shape = {1}; }
     CHECK_THROWS_AS(run_drc(b, quiet_rules()), std::invalid_argument);

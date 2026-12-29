@@ -156,8 +156,8 @@ class PlacementTests(unittest.TestCase):
                              [list(mm.walk_points(mm.parse(t))) for t in case.items])
 
     def test_unknown_items_are_errors(self):
-        with self.assertRaisesRegex(ValueError, "unknown item: dimension"):
-            mm.Placement().item(["dimension"])
+        with self.assertRaisesRegex(ValueError, "unknown item: target"):
+            mm.Placement().item(["target"])
         with self.assertRaisesRegex(ValueError, "unknown item in a footprint: fp_unknown"):
             mm.Placement().item(mm.parse("(footprint (at 0 0) (fp_unknown (start 0 0)))"))
 
@@ -457,9 +457,9 @@ class RunTests(Tmp):
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "seed-0-move", "after")))
 
     def test_an_unknown_item_is_an_error_not_a_pass(self):
-        with mock.patch.object(mm, "generate", lambda seed: case_of(segment(0, 0, 1, 0), '(dimension (uuid "d"))')):
+        with mock.patch.object(mm, "generate", lambda seed: case_of(segment(0, 0, 1, 0), '(target (uuid "d"))')):
             rows = mm.run_seed(0, ["move"], "hd", self.tmp, False, Fake(lambda t: report()))
-        self.assertEqual((rows[0]["status"], rows[0]["error"]), ("error", "unknown item: dimension"))
+        self.assertEqual((rows[0]["status"], rows[0]["error"]), ("error", "unknown item: target"))
 
     def test_a_transformation_that_never_ran_fails(self):
         with mock.patch.object(mm, "generate", lambda seed: case_of(via(0, 0))):
@@ -560,7 +560,7 @@ class PlantedFaultTests(Tmp):
         for seed, name in [(66, "shuffle"), (122, "turn"), (122, "mirror"),
                            (12, "move"), (18, "move"), (46, "move"), (49, "move")]:
             with self.subTest(seed=seed, transform=name):
-                case = mm.filled(pf.generate(seed))
+                case = mm.generate(seed, arc_margin=0)
                 row = mm.try_change(case, name, self.tmp, HD_BIN)
                 self.assertEqual(row["status"], "ok", row)
 

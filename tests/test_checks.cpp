@@ -294,6 +294,51 @@ TEST_CASE("a quote inside a footprint graphic atom does not hide a later copper 
     CHECK(got == want);
 }
 
+TEST_CASE("missing outline marker bounds text boxes, tables, and interior dimensions", "[checks][outline]") {
+    const std::string hdr = "(kicad_pcb (version 20240108) (layers (0 \"F.Cu\" signal) (37 \"F.SilkS\" user) (44 \"Edge.Cuts\" user)) ";
+    DrcOptions o;
+    o.threads = 1;
+    // Text box + interior dimension inside a larger track span: complete.
+    const Board b_in = read_board(
+        hdr +
+        R"((segment (start 0 0) (end 50 50) (width 0.2) (layer "F.Cu") (net 0))
+           (gr_text_box "b" (start 5 5) (end 10 8) (layer "F.SilkS") (uuid "11111111-1111-1111-1111-111111111111")
+             (effects (font (size 1 1) (thickness 0.15))) (stroke (width 0.1) (type solid)))
+           (dimension (type aligned) (layer "F.SilkS") (uuid "33333333-3333-3333-3333-333333333333")
+             (pts (xy 20 20) (xy 23 20)) (height 1) (format (prefix "") (suffix "") (units 2) (units_format 1) (precision 4))
+             (style (thickness 0.1) (arrow_length 1) (extension_height 0.5) (extension_offset 0.5))
+             (gr_text "3" (at 20 19 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))))
+           ))");
+    const DrcResult res_in = run_drc(b_in, Rules{}, o);
+    CHECK(res_in.outline_not_checked.empty());
+    CHECK(std::any_of(res_in.violations.begin(), res_in.violations.end(),
+                      [](const Violation& v) { return std::string_view(v.type) == vt::kInvalidOutline; }));
+
+    // A lone dimension whose extent may set the board box still fails closed.
+    const Board b_out = read_board(
+        hdr +
+        R"((dimension (type aligned) (layer "F.SilkS") (uuid "44444444-4444-4444-4444-444444444444")
+             (pts (xy 20 20) (xy 23 20)) (height 1) (format (prefix "") (suffix "") (units 2) (units_format 1) (precision 4))
+             (style (thickness 0.1) (arrow_length 1) (extension_height 0.5) (extension_offset 0.5))
+             (gr_text "3" (at 20 19 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15)))))
+           ))");
+    const DrcResult res_out = run_drc(b_out, Rules{}, o);
+    CHECK_FALSE(res_out.outline_not_checked.empty());
+}
+
+TEST_CASE("rotated zero-height stroked fp_rect produces complete copper geometry", "[checks][graphic]") {
+    Pcb p;
+    p.raw(R"((gr_rect (start 0 0) (end 80 60) (stroke (width 0.05)) (fill no) (layer "Edge.Cuts")))");
+    p.raw(R"((footprint "fuzz:T" (layer "F.Cu") (at 45 5 30)
+        (net_tie_pad_groups "1,2")
+        (fp_rect (start 1.15 -1.2) (end -1.8 -1.2) (stroke (width 0.1) (type solid)) (fill no) (layer "B.Cu") (uuid "22222222-2222-2222-2222-222222222222"))
+        (pad "1" smd circle (at -1.5 0 30) (size 0.7 0.7) (layers "F.Cu" "F.Mask"))
+        (pad "2" thru_hole rect (at 0.1 0 30) (size 0.7 0.7) (drill 0.25) (layers "*.Cu" "*.Mask"))))");
+    const Board b = read_board(p.str());
+    CHECK(b.unread_copper == 0);
+    CHECK(b.graphics.size() == 1);
+    CHECK_FALSE(b.graphics[0].copper.parts.empty());
+}
 TEST_CASE("the checker refuses a board that was read without what a check needs", "[checks]") {
     DrcOptions o;
     o.threads = 1;
@@ -346,10 +391,45 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     auto found = same_alone(in, opts);
     opts.insert(opts.end(), {"--all-track-errors", "--keep-nets", "--creepage-kicad"});
     found.merge(same_alone(in, opts));  // with --keep-nets, tracks of two nets can cross
-    // These checks need project settings, selected paths, differential pairs, courtyards, machining or thermal pads.
+    // These checks need project settings, selected paths, differential pairs, courtyards, machining,
+    // assertions, disabled layers, outline faults, padstacks, footprint faults, schematic parity or thermal pads.
     for (const char* fixture : {"tuning", "lengths", "skews", "diff_pairs", "via_counts", "thermals", "via_types",
-                                "courtyards", "post_machining", "via_centre"})
+                                "courtyards", "post_machining", "via_centre", "assertions", "disabled_layer",
+                                "outline_faults", "outline_none", "padstacks", "footprint_faults"})
         found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
+    const fs::path sp_pcb = hd::test::write_tmp(
+        "checks_parity.kicad_pcb",
+        "(kicad_pcb (version 20260206) (layers (0 \"F.Cu\" signal) (2 \"B.Cu\" signal))\n"
+        " (footprint \"Lib:Wrong\" (layer \"F.Cu\") (uuid \"fp1\") (at 10 5)\n"
+        "  (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (property \"Value\" \"20k\" (at 0 0) (layer \"F.Fab\"))\n"
+        "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"/WRONG\")))\n"
+        " (footprint \"Lib:R\" (layer \"F.Cu\") (uuid \"fp2\") (at 20 5)\n"
+        "  (property \"Reference\" \"R1\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (property \"Value\" \"10k\" (at 0 0) (layer \"F.Fab\"))\n"
+        "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"/A\")))\n"
+        " (footprint \"Lib:R\" (layer \"F.Cu\") (uuid \"fp3\") (at 30 5)\n"
+        "  (property \"Reference\" \"R3\" (at 0 0) (layer \"F.SilkS\"))\n"
+        "  (property \"Value\" \"10k\" (at 0 0) (layer \"F.Fab\"))\n"
+        "  (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"/A\")))\n"
+        " (gr_rect (start 0 0) (end 40 20) (fill no) (layer \"Edge.Cuts\")))\n");
+    const fs::path sp_pro = hd::test::write_tmp(
+        "checks_parity.kicad_pro",
+        R"({"board":{"design_settings":{"rule_severities":{"footprint_filters_mismatch":"warning"}}}})");
+    const fs::path sp_net = hd::test::write_tmp(
+        "checks_parity.net",
+        "(export (version \"E\")\n"
+        " (components\n"
+        "  (comp (ref \"R1\") (value \"10k\") (footprint \"Lib:R\") (fields (field (name \"MPN\") \"A\")) (libsource (lib \"L\") (part \"R1\")))\n"
+        "  (comp (ref \"R2\") (value \"10k\") (footprint \"Lib:R\") (libsource (lib \"L\") (part \"R2\"))))\n"
+        " (libparts\n"
+        "  (libpart (lib \"L\") (part \"R1\") (footprints (fp \"R_*\")))\n"
+        "  (libpart (lib \"L\") (part \"R2\") (footprints (fp \"R_*\"))))\n"
+        " (nets (net (code \"1\") (name \"/A\") (node (ref \"R1\") (pin \"1\")))))\n");
+    found.merge(same_alone(sp_pcb, {"--project", sp_pro.string(), "--netlist", sp_net.string()}));
+    fs::remove(sp_pcb);
+    fs::remove(sp_pro);
+    fs::remove(sp_net);
     for (const Check& c : all_checks()) {
         INFO(c.type);
         CHECK(found.count(c.type) == 1);
@@ -395,7 +475,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     const Run width = with({"--only", "track_width"});
     CHECK(width.rc == kExitViolations);
     CHECK_THAT(width.out, ContainsSubstring("2 violations (track_width: 2)"));
-    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width clearance copper_edge_clearance courtyards_overlap "));
+    CHECK_THAT(width.out, ContainsSubstring("not checked (not selected): annular_width assertion_failure clearance copper_edge_clearance courtyards_overlap "));
     CHECK_THAT(with({"--skip", "track_width"}).out, ContainsSubstring("1 violation (clearance: 1)"));
     // Lists, repeated options, and the two together.
     CHECK_THAT(with({"--only", "track_width,clearance"}).out, ContainsSubstring("3 violations"));
@@ -409,7 +489,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     const Json j = parse_json(none.out);
     const Json* checks = j.get("checks");
     REQUIRE(checks);
-    CHECK_THAT(none.out, ContainsSubstring("\"checks\": {\"checked\": [\"creepage\"], \"not_checked\": [\"annular_width\", \"clearance\", "));
+    CHECK_THAT(none.out, ContainsSubstring("\"checks\": {\"checked\": [\"creepage\"], \"not_checked\": [\"annular_width\", \"assertion_failure\", \"clearance\", "));
     CHECK(with({"--only", "creepage", "-q"}).out.empty());
     // Every type by name is a full run.
     std::string every;

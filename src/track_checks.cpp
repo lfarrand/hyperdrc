@@ -14,6 +14,7 @@
 #include "hd/polyset.hpp"
 #include "kicad_arc.hpp"
 #include "kicad_collide.hpp"
+#include "kicad_poly.hpp"
 
 namespace hd {
 
@@ -175,7 +176,7 @@ std::vector<P> rounded_polygon(const PadCopper& c, std::int64_t hx, std::int64_t
     const double shorter = std::min(c.size.x, c.size.y);
     const std::int64_t radius = std::llround(shorter * c.rratio);
     const unsigned chamfers = c.kind == PadShapeKind::ChamferedRect ? c.chamfers : 0;
-    const std::int64_t chamfer = std::max<std::int64_t>(0, std::llround(c.chamfer_ratio * shorter));
+    const std::int64_t chamfer = std::llround(std::clamp(c.chamfer_ratio * shorter, 0.0, 1e9));
     // Clockwise from the top left: the corner, its flag (PadGeom::chamfers) and the way the
     // edge before it and the edge after it run.
     const struct {
@@ -347,48 +348,11 @@ DrillSlot drill_slot(const Pad& pad) {
 }
 
 double ring_width(const std::vector<P>& poly, const DrillSlot& slot) {
-    const auto& [slot_a, slot_b, half_width] = slot;
-    // SEG::NearestPoint(const SEG&) in KiCad 10.0.9 (libs/kimath/src/geometry/seg.cpp).
-    auto nearest_seg_point = [](P a0, P a1, P b0, P b1) -> P {
-        if (const auto hit = kicad_int::intersection(a0, a1, b0, b1)) return *hit;
-        const P o[4] = {
-            kicad_int::nearest_point(b0, b1, a0),
-            kicad_int::nearest_point(b0, b1, a1),
-            kicad_int::nearest_point(a0, a1, b0),
-            kicad_int::nearest_point(a0, a1, b1),
-        };
-        const P out[4] = {a0, a1, o[2], o[3]};
-        const P from[4] = {a0, a1, b0, b1};
-        int best = 0;
-        std::int64_t best_d2 = std::numeric_limits<std::int64_t>::max();
-        for (int i = 0; i < 4; ++i) {
-            const P d = o[i] - from[i];
-            const std::int64_t d2 = d.x * d.x + d.y * d.y;
-            if (d2 < best_d2) {
-                best_d2 = d2;
-                best = i;
-            }
-        }
-        return out[best];
-    };
-
-    // SHAPE_POLY_SET::NearestPoints(SHAPE_SEGMENT*) and VECTOR2I::EuclideanNorm.
-    std::int64_t min_d2 = std::numeric_limits<std::int64_t>::max();
-    P best_a{}, best_b{};
-    for (std::size_t k = 0; k < poly.size(); ++k) {
-        const P e0 = poly[k], e1 = poly[(k + 1) % poly.size()];
-        const P pt_a = nearest_seg_point(e0, e1, slot_a, slot_b);
-        P pt_b = kicad_int::nearest_point(slot_a, slot_b, pt_a);
-        pt_b = pt_b + kicad_int::resize(pt_a - pt_b, half_width);
-        const P d = pt_b - pt_a;
-        const std::int64_t d2 = d.x * d.x + d.y * d.y;
-        if (d2 < min_d2) {
-            min_d2 = d2;
-            best_a = pt_a;
-            best_b = pt_b;
-        }
-    }
-    return std::round(kicad_norm(to_vec(best_a - best_b)));
+    std::vector<std::pair<Vec, Vec>> edges;
+    edges.reserve(poly.size());
+    for (std::size_t i = 0; i < poly.size(); ++i)
+        edges.emplace_back(to_vec(poly[i]), to_vec(poly[(i + 1) % poly.size()]));
+    return kicad_poly::annulus_edges(edges, to_vec(slot.a), to_vec(slot.b), static_cast<double>(slot.radius));
 }
 
 }  // namespace

@@ -36,4 +36,15 @@ inline BBox chord_track_box(const Track& t, bool board_item, double clearance = 
     return {box.minx - grow, box.miny - grow, box.maxx + end, box.maxy + end};
 }
 
+// PCB_TRACK::GetBoundingBox for board extents and CN_ITEM::BBox.
+inline BBox board_track_box(const Track& t) {
+    if (!t.curved || t.geom.line || chord_track(t)) return chord_track_box(t, true);
+    // For other arcs KiCad rounds the radius before it tests the extrema.
+    Arc arc = t.geom;
+    arc.r = std::round(arc.r);
+    const double grow = t.width > 0 ? 2 * std::ceil(t.width / 2) + 1 : 0;
+    const BBox box = arc_box(arc, grow);
+    return {std::round(box.minx), std::round(box.miny), std::round(box.maxx) + 1, std::round(box.maxy) + 1};
+}
+
 }  // namespace hd

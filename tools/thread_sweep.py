@@ -25,7 +25,7 @@ import sys
 import time
 
 # Match kStageNames and is_check_stage in include/hd/timing.hpp.
-READING_STAGES = ("map_file", "scan", "parse", "build_board", "read_fills", "read_rules")
+READING_STAGES = ("map_file", "scan", "parse", "build_board", "read_fills", "read_rules", "read_netlist")
 CHECKING_STAGES = (
     "connectivity",
     "area_classes",
@@ -38,6 +38,7 @@ CHECKING_STAGES = (
     "keepouts",
     "courtyards",
     "creepage",
+    "schematic_parity",
     "sort",
 )
 CANONICAL_STAGES = READING_STAGES + CHECKING_STAGES + ("write",)

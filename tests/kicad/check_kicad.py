@@ -25,9 +25,11 @@ import kicad_version  # noqa: E402
 
 def counts(report):
     out = {}
-    for v in report.get("violations", []) + report.get("unconnected_items", []):
+    for v in (report.get("violations") or []) + (report.get("schematic_parity") or []) + (report.get("unconnected_items") or []):
         if v.get("type") in bench.TYPES:
-            key = "%s/%s%s" % (v["type"], v.get("severity"), " (excluded)" if v.get("excluded") else "")
+            # bench.py injects synthetic exclusions for EDGE_TYPES to check marker positions.
+            excl = " (excluded)" if v.get("excluded") and v.get("type") not in bench.EDGE_TYPES else ""
+            key = "%s/%s%s" % (v["type"], v.get("severity"), excl)
             out[key] = out.get(key, 0) + 1
     return out
 
@@ -48,7 +50,7 @@ def check(report_dir, expect):
 
 
 def check_clusters(report_dir, summary):
-    """Compare split nets with KiCad's graph. Its CLI only reports the missing edges."""
+    """Check split nets and missing-outline markers using data omitted by the CLI."""
     import pcbnew
     with open(summary, encoding="utf-8") as f:
         rows = json.load(f)["rows"]
@@ -57,10 +59,21 @@ def check_clusters(report_dir, summary):
     for row in rows:
         name = row["board"]
         with open(os.path.join(report_dir, name + ".hyperdrc.json"), encoding="utf-8") as f:
-            groups = json.load(f).get("split_clusters", [])
-        if not groups:
-            continue  # bench.py checks for missing edges on every net
+            report = json.load(f)
+        groups = report.get("split_clusters", [])
+        # KiCad's JSON gives the PCB item's origin. Its marker is at the
+        # centre of the board's bounding box (DRC_TEST_PROVIDER_MISC).
+        markers = [v for v in report.get("violations", []) if v["type"] == "invalid_outline"
+                   and any(item["kind"] == "board" for item in v["items"])]
+        if not groups and not markers:
+            continue
         board = pcbnew.LoadBoard(row["path"])
+        for marker in markers:
+            centre = board.GetBoundingBox().Centre()
+            if [round(mm * 1e6) for mm in marker["pos"]] != [centre.x, centre.y]:
+                problems.append("%s: wrong missing-outline marker at %s" % (name, marker["pos"]))
+        if not groups:
+            continue
         graph = board.GetConnectivity()
         items = {i.m_Uuid.AsString(): i for seq in (board.GetTracks(), board.GetPads(), board.GetDrawings()) for i in seq}
         # The first item is an anchor. A zone UUID alone can select several islands.
