@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Lee Farrand
 """The lines of src/ that no board compared with KiCad runs.
 
-  python3 tools/compared_coverage.py --build build                    # report, and the gate
+  python3 tools/compared_coverage.py --build build [--jobs 4]         # report, and the gate
   python3 tools/compared_coverage.py --build build --update [--cause TEXT]
 
 `--build` is a build folder with -DHD_COVERAGE=ON (GCC). The tool runs hyperdrc on the boards that
@@ -277,7 +277,7 @@ def measure(build, boards, root=ROOT, runner=subprocess.run, jobs=JOBS):
     notes = notes_files(build, sources)
     with tempfile.TemporaryDirectory(prefix="hyperdrc-gcov-") as prefix:
         prefix = os.path.realpath(prefix)
-        run_boards(binary, boards, prefix, runner, jobs)
+        run_boards(binary, boards, prefix, runner, jobs=jobs)
         docs = [read_gcov(notes[s], prefix, runner) for s in sources]
     files = merge(docs, root)
     empty = [s for s in sources if not files.get(s, {}).get("lines")]
@@ -360,7 +360,7 @@ def write_json(path, data):
 def main(argv=None, runner=subprocess.run, root=ROOT):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", required=True, help="a build folder with -DHD_COVERAGE=ON (GCC)")
-    ap.add_argument("--jobs", type=int, default=JOBS, help="number of boards to run at once (default: %(default)s)")
+    ap.add_argument("--jobs", type=int, default=JOBS, help="boards to run in parallel (default: %(default)s)")
     ap.add_argument("--demos", help="folder of KiCad's demo boards (default: where KiCad installs them)")
     ap.add_argument("--json", help="write the full result here: each file's lines, each function")
     ap.add_argument("--baseline", default=BASELINE)
@@ -368,12 +368,12 @@ def main(argv=None, runner=subprocess.run, root=ROOT):
     ap.add_argument("--cause", help="with --update: why the number increases")
     a = ap.parse_args(sys.argv[1:] if argv is None else argv)
     if a.jobs < 1:
-        ap.error("--jobs must be positive")
+        ap.error("--jobs must be a positive integer")
     try:
         if a.json:
             bench.fresh(a.json)  # a failed run must not leave an older result
         baseline = None if a.update and not os.path.exists(a.baseline) else load_baseline(a.baseline)
-        result = measure(a.build, compared_boards(root, a.demos), root, runner, a.jobs)
+        result = measure(a.build, compared_boards(root, a.demos), root, runner, jobs=a.jobs)
         if a.json:
             write_json(a.json, result)
         print(markdown(result, baseline))

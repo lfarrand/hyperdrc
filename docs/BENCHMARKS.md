@@ -27,6 +27,168 @@ on a repeat run for two fixed seeds and five regression seeds. The rest
 matched on the first run, including the four regressions from PR #58.
 Other jobs shared the machine, so we did not compare elapsed times.
 
+## Project exclusions on 2026-12-29
+
+KiCad 10.0.9 on Linux x86-64 and HyperDRC matched 6,506 findings on
+225 fixtures and 13 demos, with zero missed, extra or severity differences.
+Another 233 findings were beyond KiCad's limits. The report comparison
+checked 5,332 descriptions and item positions with zero differences.
+The split-net comparison checked 1,321 clusters.
+
+HyperDRC confirmed 106 exclusions across 27 types. The comparison counts
+105 in its exclusion column and handles the missing connection separately.
+Seven findings stayed active with an unconfirmed exclusion. KiCad on this
+host excluded six of them. They include two rotation ties on
+`straight_graphics`, one creepage tie and three zone query order cases.
+KiCad also kept the seventh finding active on `zone_query_marker`.
+The three new fixtures confirmed 35 exclusions. Moving the stored markers
+by 1 nm in X left all findings active in both checkers.
+
+Callgrind counted instructions with one checker thread on Linux x86-64
+using GCC 15.2.0 Release builds. The budgets are unchanged.
+
+| Board | Base `e53e08c` | With the markers | Change |
+|---|---:|---:|---:|
+| video | 625,167,536 | 625,184,231 | +0.003% |
+| vme-wren | 6,192,202,435 | 6,189,215,007 | −0.048% |
+| jetson-agx-thor-baseboard | 5,176,290,587 | 5,175,673,436 | −0.012% |
+
+## Public board comparison on 2026-12-28
+
+At `e53e08c`, [the KiCad 10.0.9 job](https://github.com/lfarrand/hyperdrc/actions/runs/52282440586/job/161685784029)
+matched 6,466 findings across 222 fixtures and 13 demos. There were no
+missed or extra findings or severity differences. KiCad's limits left 233
+more findings unconfirmed. The job checked 1,319 copper clusters on split
+nets. All 200 fixed seeds agreed. Of 111 saved seeds, 109 agreed on the
+first comparison. KiCad gave different missing connections on two seeds
+(`104026356` and `104064375`). In both cases one of its reports agreed.
+
+We repeated the comparison on Ubuntu 26.04.1 with native KiCad 10.0.9 on
+2026-12-28 and 29. Release builds with tests enabled and disabled matched
+the same 5,354 findings on fixtures and 1,112 on demos. KiCad's Python
+module confirmed all 1,319 clusters. Each type below had zero missed or
+extra findings and zero severity differences.
+
+| Item | Finding type | Fixtures | Demos | Matched |
+|---|---|---:|---:|---:|
+| 7 | `track_dangling` | 1,387 | 2 | 1,389 |
+| 7 | `via_dangling` | 570 | 98 | 668 |
+| 8 | `unconnected_items` | 1,139 | 1 | 1,140 |
+| 9 | `isolated_copper` | 135 | 1 | 136 |
+| 9 | `starved_thermal` | 12 | 2 | 14 |
+| 13 | `courtyards_overlap` | 22 | 46 | 68 |
+| 13 | `pth_inside_courtyard` | 6 | 2 | 8 |
+| 13 | `npth_inside_courtyard` | 1 | 2 | 3 |
+| 13 | `malformed_courtyard` | 15 | 0 | 15 |
+| 13 | `missing_courtyard` | 2 | 0 | 2 |
+| 84 | `track_on_post_machined_layer` | 48 | 0 | 48 |
+| 85 | `track_not_centered_on_via` | 25 | 0 | 25 |
+
+On `kicad_limits`, KiCad stopped at 199 dangling vias. The other 11 are
+in the count beyond the limit. On `via_centre`, both tools flagged the
+same 12 tracks and named different vias for one of them.
+
+The `courtyards` fixture checks the `courtyard_clearance` constraint.
+At a 0.500 mm minimum, both tools reported 0.410 mm on the front under
+the `near` rule (warning) and 0.210 mm on the back under `back` (error).
+The two `thin_courtyards` fixtures exercise the triangulation used by
+custom rule conditions.
+
+On `backdrill` the two tools agreed on 15 machined-layer findings and
+15 creepage findings. The full report remains incomplete for seven nearby
+pairs outside KiCad's bore checks. On `creep_backdrill` both found the two
+0.9 mm paths. On `npth_via_clearance` KiCad reports the same two pairs on
+five layers each. The fixture pins all ten findings and `bench.py` counts
+the two distinct pairs.
+
+The separate report-format check found one difference in 5,293 findings.
+On `diff_uncoupled_no_gap`, native KiCad listed two tracks in the opposite
+order for one uncoupled length. All 15 findings on that fixture passed the
+format check with KiCad 10.0.9 in the Ubuntu 24.04 image.
+
+### Intel Core i7-10710U thread sweep on 2026-12-29
+
+We ran `tools/thread_sweep.py` with `--demos --threads 1,2,4,6,8,12 --repeats 5`
+at `e53e08c` on six cores with 12 logical CPUs. The Release build used
+GCC 15.2.0 on Ubuntu 26.04.1 with tests disabled and warnings treated
+as errors. The table gives median wall times in ms.
+The reports agreed across all 30 runs per board after removing run-specific
+fields. The one-minute load average went from 1.45 to 1.54. An earlier
+sweep on 2026-12-28 ran under load (19.49 to 26.49) and is excluded here.
+
+| Board and stage | 1 thread | 2 | 4 | 6 | 8 | 12 |
+|---|---:|---:|---:|---:|---:|---:|
+| jetson-agx-thor-baseboard total | 733.511 | 541.519 | 473.885 | 452.834 | 437.753 | 435.270 |
+| Jetson `connectivity` | 76.180 | 47.870 | 31.923 | 29.055 | 26.977 | 26.487 |
+| Jetson `build_board` | 65.511 | 68.146 | 73.207 | 70.644 | 71.965 | 70.213 |
+| vme-wren total | 975.418 | 812.333 | 657.776 | 594.922 | 559.957 | 534.180 |
+| vme-wren `connectivity` | 73.037 | 44.601 | 37.660 | 30.902 | 29.175 | 25.180 |
+| vme-wren `build_board` | 103.406 | 106.111 | 106.449 | 110.103 | 110.952 | 112.399 |
+
+At eight threads connectivity sped up by 2.82× on Jetson and 2.50× on
+vme-wren. Parsing took 24.7% and 25.4% but sped up by 2.35× and 1.99%.
+Only `build_board` exceeded 15% without scaling (16.4% and 19.8%).
+`Loader::load` walks top-level items on one thread. The parallel work
+on fills is timed separately. Item 34 remains open for board construction.
+
+## Creepage on public fixtures
+
+On 2026-12-28 we ran the Release checker from `e53e08c` with GCC 15.2 on
+Ubuntu 26.04 x86-64 against KiCad 10.0.9. The comparison used
+`--creepage-kicad` and the same 1 µm tolerance for every distance, including
+zero. Across all 48 fixtures with a creepage rule, 580 findings matched,
+including 109 for creepage. There were no misses, extras or severity differences.
+
+We also ran both models with one and four threads. On every fixture the
+creepage findings agreed across thread counts and with `--only creepage`.
+
+| Model | Net pairs | Searches | Creepage findings | Complete reports |
+|---|---:|---:|---:|---:|
+| KiCad | 217 | 171 | 109 | 47 of 48 |
+| Physical | 218 | 284 | 120 | 46 of 48 |
+
+The full report for `backdrill` flags copper near machined holes in both
+models. Physical creepage also flags possible paths down bores on that board
+and on `creep_backdrill`. Only KiCad's model is compared with KiCad.
+
+The pinned MPS snapshot still needs a complete physical run against both
+references and measurements of elapsed time and peak memory on the two-core
+benchmark VM. The target is under 5 s.
+
+## Physical creepage at a blocked corner on 2026-12-28
+
+We replayed the 114-byte `fuzz_creepage` input `6525b9a5` on macOS arm64
+with Apple Clang 21, Release. A repeated corner lies on two point barriers.
+The solver used to probe the same blocked intervals for each crossing to
+the other face. It now reuses the ranges visible from each corner and
+tests boxes directly on small surfaces.
+
+We alternated five runs of each build. The table gives median process CPU
+time (user plus system) in ms. Other builds ran throughout.
+
+| Case | `e53e08c` | With changes |
+|---|---:|---:|
+| Narrow board unit test, one search and one network | 804 | 58 |
+| Full input through the Release fuzz harness, without sanitizers | 2,480 | 165 |
+
+On the 44 existing `tests/kicad/*creep*.kicad_pcb` boards with `--threads 1 --timing`,
+median total elapsed time in the physical creepage stage fell from 159.4 to
+106.4 ms over five runs. System load made individual timings variable.
+The sum of median whole-process instruction counts from five runs per board
+with macOS `/usr/bin/time -l` fell 12.0%. Four counts rose, on `creep_round`
+(0.50%), `creep_arcs` (0.83%), `creep_rounded_slot` (1.01%) and
+`creep_joined_slots` (1.08%). These counts are separate from the CI budgets.
+After removing run details, the reports matched between builds on all 44
+boards in each model.
+
+The new `creep_wall_visibility` board places two pads on opposite faces with
+two staggered slots between them. Both builds measured 7.296074 mm in the
+physical model. KiCad checks each face separately and found no creepage
+violation. In KiCad's model, the macOS build matched 331 findings on all
+45 boards against KiCad 10.0.9 reports from Linux. There were no missed or
+extra findings or severity differences. The existing unconfirmed exclusion
+on `exclusion_creepage_tie` remained. We did not run the private board.
+
 ## Four nightly parity fixes on 2026-12-28
 
 We compared `79650246` with the fixes for four seeds from run 52239740761.
@@ -1973,9 +2135,15 @@ comparison of 222 more findings.
 ## Thread scaling on an 18-core Apple M5 Max (item 34)
 
 Item 34 of [PLAN.md](PLAN.md) adds `tools/thread_sweep.py`. It runs `hyperdrc --timing`
-across a list of thread counts, verifies byte-identical reports at every thread count,
-computes median time, speedup against one thread and stage share percentage, and flags
-stages that do not scale at 8 threads.
+across a list of thread counts and checks that reports agree after removing the run-specific
+fields. Reading and Checking sum the stage medians in each group. Checking includes
+`dangling` and `courtyards`. Formatting the report (`write`) counts toward the total only.
+The sweep stops if it encounters a timing stage it cannot classify.
+
+The tool lists every stage whose median exceeds 15% of the median total at eight threads,
+before rounding for display. This list is independent of the configurable scaling flags.
+In JSON, `over_15_pct_at_8_threads` is empty if no stage exceeds the limit and `null` if
+the sweep skipped eight threads or the median total was zero.
 
 Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple Clang 21, Release) at commit
 `6771b35` with `--threads 1,2,4,8,12,16,18 --repeats 3 --all-track-errors` on the KiCad

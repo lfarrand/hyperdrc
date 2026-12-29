@@ -152,6 +152,19 @@ class CheckReportTests(unittest.TestCase):
         self.assertEqual((n, len(diffs)), (2, 1))
         self.assertIn("missing_footprint:", diffs[0])
 
+    def test_creepage_compares_the_whole_net(self):
+        a = finding("creepage", (1, 2), "Creepage violation (rule 'c' creepage 3.0000 mm; actual 1.0000 mm)")
+        a["items"][0]["description"] = "Track [DATA[0]/EN] on F.Cu"
+        b = copy.deepcopy(a)
+        b["items"][0]["description"] = "Pad 1 [DATA[0]/EN] of P1"
+        self.assertEqual(self.same([a], [b]), (1, []))
+        b["items"][0]["description"] = "Pad 1 [DATA[0]/CLK] of P1"
+        self.assertEqual(self.same([a], [b]), (0, []))
+        b["items"][0]["description"] = "Pad 1"
+        rc, _, error = self.run_main(report(a), report(b))
+        self.assertEqual(rc, 2)
+        self.assertIn("net not understood", error)
+
     def run_main(self, kicad, ours, code=2, netlist=None):
         with tempfile.TemporaryDirectory() as tmp:
             if kicad is not None:

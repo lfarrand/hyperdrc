@@ -88,6 +88,9 @@ std::vector<Vec> hole_polygon(Vec a, Vec b, double r, double max_error = kMaxErr
 // bounding box it is in, because KiCad then finds the two segments on one line.
 bool crosses_track(Vec u, Vec v, Vec p, Vec q);
 
+// SegmentIntersectsBoard excludes shared endpoints of straight edges.
+bool crosses_edge(Vec u, Vec v, Vec p, Vec q);
+
 // Does the step u-v cross the wall of a round hole (a == b) or slot, other than at the step's own
 // ends (SegmentIntersectsBoard)? A step may touch the wall, and may end up to 50 nm past it.
 bool crosses_wall(Vec u, Vec v, Vec a, Vec b, double r);

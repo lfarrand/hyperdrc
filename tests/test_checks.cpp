@@ -339,7 +339,6 @@ TEST_CASE("rotated zero-height stroked fp_rect produces complete copper geometry
     CHECK(b.graphics.size() == 1);
     CHECK_FALSE(b.graphics[0].copper.parts.empty());
 }
-
 TEST_CASE("the checker refuses a board that was read without what a check needs", "[checks]") {
     DrcOptions o;
     o.threads = 1;

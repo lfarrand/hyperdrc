@@ -155,9 +155,9 @@ jobs:
   fuzz:
     # Short libFuzzer runs over the board reader, checker and project reader, and over the
     # custom rule reader, condition language and their application, over the netlist reader and
-    # the schematic parity checks, over the polygon kernel, over the creepage engine, over the
-    # outline check, over the ports of KiCad's integer, arc and pad geometry, and over the scan
-    # and the parallel reader of large files.
+    # the schematic parity checks, over the polygon kernel and courtyards, over the creepage engine,
+    # over the outline check, over the ports of KiCad's integer, arc and pad geometry, and over the
+    # scan and the parallel reader of large files.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -199,6 +199,7 @@ jobs:
           mkdir -p corpus_geometry && cp fuzz/corpus_geometry/* corpus_geometry/
           build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048 corpus_geometry
       - run: build/fuzz/fuzz_polyset -max_total_time=60 -len_control=0 -max_len=256 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_courtyard -max_total_time=60 -len_control=0 -max_len=1024 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_int -max_total_time=60 -max_len=96 -rss_limit_mb=2048

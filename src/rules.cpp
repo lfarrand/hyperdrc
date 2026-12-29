@@ -68,16 +68,6 @@ void Rules::set_class_clearance(const std::string& name, double c) {
 }
 
 namespace {
-// EDA_PATTERN_MATCH_REGEX_ANCHORED adds the anchors without grouping.
-// StartsWith then requires offset zero. Thus A|B can match AXX.
-std::string anchored(const std::string& pattern) {
-    std::string re;
-    if (!pattern.starts_with('^')) re += '^';
-    re += pattern;
-    if (!pattern.ends_with('$')) re += '$';
-    return re;
-}
-
 bool ascii(std::string_view text) {
     return std::all_of(text.begin(), text.end(), [](unsigned char ch) { return ch < 0x80; });
 }
@@ -136,6 +126,34 @@ bool brace_quantifier_end(std::string_view pattern, std::size_t close) {
         return false;
     }
     return false;
+}
+
+// EDA_PATTERN_MATCH_REGEX_ANCHORED adds the anchors without grouping.
+// StartsWith then requires offset zero. Thus A|B can match AXX.
+// Escape literal '}' outside [...] so libc++ and MSVC match libstdc++ and PCRE2.
+std::string anchored(const std::string& pattern) {
+    std::string re;
+    re.reserve(pattern.size() + 4);
+    if (!pattern.starts_with('^')) re += '^';
+    bool in_class = false;
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        const char ch = pattern[i];
+        if (ch == '\\' && i + 1 < pattern.size()) {
+            re += ch;
+            re += pattern[++i];
+            continue;
+        }
+        if (in_class) {
+            if (ch == ']') in_class = false;
+            re += ch;
+            continue;
+        }
+        if (ch == '[') in_class = true;
+        else if (ch == '}' && !brace_quantifier_end(pattern, i)) re += '\\';
+        re += ch;
+    }
+    if (!pattern.ends_with('$')) re += '$';
+    return re;
 }
 
 // KiCad compiles netclass patterns with wxRE_ADVANCED (PCRE2 in wxWidgets 3.2,

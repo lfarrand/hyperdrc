@@ -7,7 +7,7 @@
 //
 // Two steps. courtyard_contours() chains the graphics of one side into closed outlines and
 // holes, and says when they are malformed. CourtyardRegion shrinks them by 5 um. KiCad gets the
-// shrunk outlines from a polygon union (Clipper2). HyperDRC makes no union: it keeps the parts
+// shrunk outlines from a polygon union (Clipper2). Only exclusion markers need this union. CourtyardRegion keeps the parts
 // of the shifted edges that have the shrunk courtyard on one side only. These parts are the
 // boundary, and distances and containment need nothing more.
 //
@@ -76,7 +76,17 @@ struct CourtyardContours {
     bool unknown = false;
 };
 
+// Whole-nm gap markers use products of two coordinate differences.
+bool courtyard_marker_line(const FpGraphic& g);
+
 CourtyardContours courtyard_contours(const std::vector<FpGraphic>& graphics);
+
+// CacheTriangulation for a single rectangle. Keepouts are simplified first.
+std::vector<std::array<kicad_int::P, 3>> rectangle_triangles(const std::vector<Vec>& pts, bool simplify);
+
+// Zero-clearance overlap, in KiCad's footprint UUID order. No value if the
+// position of the first triangle collision is uncertain.
+std::optional<kicad_int::P> courtyard_marker(const Footprint& a, const Footprint& b, int side);
 
 // The area one side's courtyard covers in KiCad's test: the contours shrunk by 5 um. KiCad does
 // not shrink contours that cross themselves: against another courtyard they cover all they go

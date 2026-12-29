@@ -10,11 +10,13 @@
 #include <iterator>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "fixtures.hpp"
 #include "pad_outlines.hpp"
+#include "thermal.hpp"
 #include "hd/board.hpp"
 #include "hd/connectivity.hpp"
 #include "hd/dangling.hpp"
@@ -897,4 +899,48 @@ TEST_CASE("Island searches can replay either side of a full contact list", "[con
     CHECK(parallel.graph.start == serial.graph.start);
     CHECK(parallel.graph.links == serial.graph.links);
     CHECK(parallel.graph.clusters == serial.graph.clusters);
+}
+
+TEST_CASE("connectivity after board vectors are shortened", "[connectivity][bounds]") {
+    Pcb p;
+    p.raw(footprint(R"((property "Reference" "U1")
+        (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+        (pad "2" smd circle (at 2 0) (size 1 1) (layers "F.Cu") (net 1 "GND")))"));
+    p.raw(zone(kGnd, "F.Cu", {{-1, -1, 3, 1}}));
+    p.segment(0, 0, 2, 0, 0.2, "F.Cu", "GND");
+    auto b = read_board(p.str());
+    const auto c = compute_connectivity(b);
+    const auto& g = c.graph;
+    REQUIRE_FALSE(from_to(b, g, "U1-1", "U1-2").empty());
+    SECTION("missing parent cannot supply an endpoint name") {
+        b.footprints.clear();
+        CHECK(from_to(b, g, "*", "U1-2").empty());
+    }
+    SECTION("stale zone") {
+        b.zones.clear();
+        CHECK_THROWS_AS(island_states(b, g), std::out_of_range);
+        std::vector<std::uint32_t> changed;
+        CHECK_THROWS_AS(from_to(b, g, "U1-1", "U1-2", &changed), std::out_of_range);
+    }
+    SECTION("stale fill") {
+        b.zones.at(0).fills.clear();
+        CHECK_THROWS_AS(island_states(b, g), std::out_of_range);
+    }
+    SECTION("stale pad") {
+        const auto states = island_states(b, g);
+        b.pads.clear();
+        CHECK(count_spokes(b, g, 0, b.zones.at(0), states.at(0), 0, 0, 0, 5000).unchecked);
+        CHECK_THROWS_AS(from_to(b, g, "*", "*"), std::invalid_argument);
+        CHECK_THROWS_AS(island_states(b, g), std::out_of_range);
+        CHECK_THROWS_AS(find_dangling(b, c), std::out_of_range);
+    }
+    SECTION("stale track") {
+        b.tracks.clear();
+        CHECK_THROWS_AS(find_dangling(b, c), std::invalid_argument);
+    }
+    SECTION("free pad with no net name") {
+        b.pads[0].free = true;
+        b.nets.clear();
+        CHECK_NOTHROW(compute_connectivity(b));
+    }
 }

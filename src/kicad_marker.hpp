@@ -35,8 +35,8 @@ struct Marker {
 
 struct Markers {
     std::vector<Marker> list;
-    // False: KiCad can make a marker here whose position is not known (an arc, a zone fill, a
-    // chamfered or custom pad, copper more than 1 m from the origin).
+    // False: KiCad can make a marker here whose position is uncertain (an arc,
+    // a tie between fill triangles, copper more than 1 m from the origin).
     bool complete = true;
 };
 
@@ -52,6 +52,7 @@ public:
     virtual std::optional<std::int64_t> edge_clearance(ItemRef item, ItemRef edge) const = 0;
 
     std::int64_t epsilon = 0;
+    double max_error = 0;
     bool shorts = true, clearances = true, holes = true;  // false: the type is ignored
     bool all_track_errors = false;
 };
@@ -60,16 +61,20 @@ class MarkerFinder {
 public:
     MarkerFinder(const Board& board, const Connectivity& flash, const MarkerRules& rules) : b_(board), flash_(flash), r_(rules) {}
 
-    // Clearance, shorting, crossing and hole clearance markers of two tracks, vias or pads.
+    // Clearance, shorting, crossing and hole clearance markers of tracks, vias, pads and graphics.
     Markers copper(ItemRef a, ItemRef b) const;
+    // Item against the stored fill. A tie in the zone tree can move the marker.
+    Markers zone(const Violation& v) const;
     // A straight track and a routed or drawn arc with one collision point.
     std::optional<Marker> arc_clearance(const Violation& v) const;
+    // A track with one connected backdrilled or post-machined item.
+    Markers post_machined(const Violation& v) const;
     // The markers of two holes, of one type: hole_to_hole or holes_co_located.
     Markers holes(ItemRef a, ItemRef b, const char* type) const;
     // One marker for each piece of an outline graphic (or for the slot of an NPTH pad) that is too
     // near the item. KiCad reports the first one it finds, in an order that is not known here.
     Markers edge(ItemRef item, ItemRef edge) const;
-    // An item against a keepout area. Only tracks and vias can be known.
+    // An item against a keepout area.
     Markers keepout(ItemRef item, std::size_t zone) const;
     // Candidate only. Another pad can give the same distance, or a track can block this path.
     struct PadPath {
@@ -98,6 +103,7 @@ private:
     std::uint64_t layers(ItemRef r) const;
     bool in_tree(ItemRef r, int layer) const;
     bool has_pad(ItemRef r, int layer) const;
+    static std::optional<Shape> parts(const PadCopper& c);
     std::optional<Shape> pad_copper(const Pad& p, int layer) const;
     std::optional<Shape> shape(ItemRef r, int layer, bool queried) const;
     std::optional<kicad_int::Solid> hole(ItemRef r) const;

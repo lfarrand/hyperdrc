@@ -396,8 +396,10 @@ public:
                 add(kRound, oi, 0, ob.a, ob.b, ob.r + kReach + ob.kicad_error);
             }
         }
+        // On small surfaces a single probe can walk hundreds of cells to
+        // find a handful of edges. Test their boxes directly instead.
+        if (items_.empty() || (!s.kicad && items_.size() <= 16)) return;
         seen_.assign(items_.size(), 0);
-        if (items_.empty()) return;
         double x0 = kInf, y0 = kInf, x1 = -kInf, y1 = -kInf;
         for (const Box& b : boxes) {
             x0 = std::min(x0, b.x0);
@@ -427,18 +429,22 @@ public:
     template <class F>
     void near(Vec u, Vec v, F&& fn) const {
         if (items_.empty()) return;
+        const double x0 = std::min(u.x, v.x), y0 = std::min(u.y, v.y), x1 = std::max(u.x, v.x), y1 = std::max(u.y, v.y);
+        auto overlaps = [&](const Box& b) { return b.x0 <= x1 && b.x1 >= x0 && b.y0 <= y1 && b.y1 >= y0; };
+        if (cells_.empty()) {
+            for (std::size_t i = 0; i < items_.size(); ++i)
+                if (overlaps(boxes_[i])) fn(items_[i]);
+            return;
+        }
         if (++epoch_ == 0) {  // wrapped: forget every mark
             std::fill(seen_.begin(), seen_.end(), 0);
             epoch_ = 1;
         }
-        const double x0 = std::min(u.x, v.x), y0 = std::min(u.y, v.y), x1 = std::max(u.x, v.x), y1 = std::max(u.y, v.y);
         along(u, v, 1, [&](std::size_t k) {
             for (std::uint32_t i : cells_[k]) {
                 if (seen_[i] == epoch_) continue;
                 seen_[i] = epoch_;
-                const Box& b = boxes_[i];
-                if (b.x0 > x1 || b.x1 < x0 || b.y0 > y1 || b.y1 < y0) continue;
-                hits_.push_back(i);
+                if (overlaps(boxes_[i])) hits_.push_back(i);
             }
         });
         std::vector<std::uint32_t> hits;
@@ -690,13 +696,20 @@ private:
     }
 
     void collect_atoms(int f) {
-        for (std::size_t i = 0; i < surface_.outline.size() && outline_loop_ >= 0; ++i)
-            add_point(surface_.outline[i], f, outline_loop_, static_cast<int>(i));
+        // TransformEdgeToCreepShapes ignores Beziers. A shared endpoint
+        // still belongs to the adjacent straight edge or arc.
+        auto corners = [&](const std::vector<Vec>& poly, const std::vector<bool>& beziers, int loop) {
+            for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+                if (surface_.kicad && beziers.size() == poly.size() && beziers[j] && beziers[i]) continue;
+                add_point(poly[i], f, loop, static_cast<int>(i));
+            }
+        };
+        if (outline_loop_ >= 0) corners(surface_.outline, surface_.outline_beziers, outline_loop_);
         for (std::size_t k = 0; k < surface_.obstacles.size(); ++k) {
             const Obstacle& o = surface_.obstacles[k];
             const int loop = obstacle_loop_[k];
             if (o.poly.size() >= 3) {
-                for (std::size_t i = 0; i < o.poly.size(); ++i) add_point(o.poly[i], f, loop, static_cast<int>(i));
+                corners(o.poly, o.beziers, loop);
             } else if (loop >= 0) {
                 // A round hole is one circle; a slot's straight sides are the common tangents of
                 // its two end circles.
@@ -745,9 +758,15 @@ private:
                 if (kicad::crosses_track(u, v, p, q)) return false;
         std::vector<double> ts{0, 1};
         std::vector<std::uint32_t> polys;  // obstacle polygons near the step
-        auto edge = [&](const std::vector<Vec>& poly, std::uint32_t i) {
+        auto edge = [&](const std::vector<Vec>& poly, const std::vector<bool>& beziers, std::uint32_t i) {
             const std::size_t j = i == 0 ? poly.size() - 1 : i - 1;
-            meet_params(u, v, poly[j], poly[i], ts);
+            if (surface_.kicad && beziers.size() == poly.size()) {
+                // SegmentIntersectsBoard tests the other sides of this loop,
+                // but never the Bezier itself. Shared endpoints are allowed.
+                if (!beziers[j]) blocked = kicad::crosses_edge(u, v, poly[j], poly[i]);
+            } else {
+                meet_params(u, v, poly[j], poly[i], ts);
+            }
         };
         body_.near(u, v, [&](const BodyIndex::Item& it) {
             if (blocked) return;
@@ -758,10 +777,10 @@ private:
                 break;
             }
             case BodyIndex::kOutlineEdge:
-                if (!point) edge(surface_.outline, it.b);
+                if (!point) edge(surface_.outline, surface_.outline_beziers, it.b);
                 break;
             case BodyIndex::kObstacleEdge:
-                if (!point) edge(surface_.obstacles[it.a].poly, it.b);
+                if (!point) edge(surface_.obstacles[it.a].poly, surface_.obstacles[it.a].beziers, it.b);
                 break;
             case BodyIndex::kRound: {
                 const Obstacle& o = surface_.obstacles[it.a];
@@ -780,17 +799,26 @@ private:
             }
         });
         if (blocked) return false;
-        if (point) return true;
+        // PATH_CONNECTION::isValid tests the whole step's midpoint against
+        // the board polygon, which *does* include the Bezier chords.
+        auto outside = [&](const std::vector<Vec>& poly, const std::vector<bool>& beziers, bool hole, Vec m) {
+            double tol = kTol;
+            if (surface_.kicad && beziers.size() == poly.size()) {
+                m = {std::trunc((u.x + v.x) / 2), std::trunc((u.y + v.y) / 2)};
+                tol = 100;
+            } else if (point) {
+                return false;
+            }
+            return inside(poly, m) == hole && polygon_boundary_distance(poly, m) > tol;
+        };
         std::sort(ts.begin(), ts.end());
         for (std::size_t i = 0; i + 1 < ts.size(); ++i) {
             if (ts[i + 1] - ts[i] < 1e-12) continue;
             const Vec m = u + (v - u) * ((ts[i] + ts[i + 1]) / 2);
-            if (surface_.outline.size() >= 3 && !inside(surface_.outline, m) &&
-                polygon_boundary_distance(surface_.outline, m) > kTol)
-                return false;
+            if (surface_.outline.size() >= 3 && outside(surface_.outline, surface_.outline_beziers, false, m)) return false;
             for (std::uint32_t o : polys) {
-                const auto& poly = surface_.obstacles[o].poly;
-                if (inside(poly, m) && polygon_boundary_distance(poly, m) > kTol) return false;
+                const auto& obstacle = surface_.obstacles[o];
+                if (outside(obstacle.poly, obstacle.beziers, true, m)) return false;
             }
         }
         return true;
@@ -1379,6 +1407,11 @@ private:
         double c0 = kInf, c1 = -kInf;
     };
 
+    // Both faces have the same obstacles. A corner's reachable ranges on one
+    // wall piece depend only on its position and the interval searched (the
+    // whole piece or a fixed end). Cache the ranges, never the graph nodes.
+    using PointRanges = std::map<std::tuple<double, double, double, double>, std::vector<WallCand>>;
+
     // A group's copper on one face near a wall piece.
     //   cores: those that can be nearest to some point of the piece within the limit: their
     //   distance to the piece is at most both the limit and the most any core is from all of it.
@@ -1590,6 +1623,7 @@ private:
                 far[i] = network_ ? 2 * bridge > limit_ + kTol
                                   : std::min(gap_to(0), bridge) + std::min(gap_to(1), bridge) > limit_ + kTol;
             }
+            std::vector<PointRanges> point_ranges(np);
             // Each group end's copper near each piece, made when first needed.
             std::vector<std::unique_ptr<Local>> near[2] = {std::vector<std::unique_ptr<Local>>(ends[0].size() * np),
                                                            std::vector<std::unique_ptr<Local>>(ends[1].size() * np)};
@@ -1623,7 +1657,8 @@ private:
                                     for (int fb = 0; fb < 2; ++fb) {
                                         double lo1, hi1, lo2, hi2;
                                         if (!end_range(ea, loop, L, i, fa, lo1, hi1) || !end_range(eb, loop, L, j, fb, lo2, hi2)) continue;
-                                        cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2, local(0, a, i), local(1, b, j));
+                                        cross_wall(ea, eb, A, B, base, lo1, hi1, lo2, hi2, local(0, a, i), local(1, b, j),
+                                                   point_ranges[i], point_ranges[j]);
                                     }
                             }
                         }
@@ -1878,7 +1913,7 @@ private:
     // A path that only just gets past the thing in the way touches its corner or its side, and
     // is found from there too.
     void reachable(const End& e, const WallPiece& W, const WallCand& k, std::vector<WallCand>& out) const {
-        if (k.kind == WallCand::kInside || (k.kind == WallCand::kWhole && e.kind != End::kPoint)) {
+        if (k.kind == WallCand::kInside) {
             out.push_back(k);
             return;
         }
@@ -1932,6 +1967,7 @@ private:
                 any = false;
                 return;
             }
+            if (p.s == q.s) return keep(p, q);  // subdividing a fixed end repeats this probe
             const Probe m = probe((p.s + q.s) / 2);
             self(self, p, m, depth - 1);
             self(self, m, q, depth - 1);
@@ -1941,7 +1977,7 @@ private:
     }
 
     void cross_wall(const End& ea, const End& eb, const WallPiece& A, const WallPiece& B, double base, double lo1,
-                    double hi1, double lo2, double hi2, Local* na, Local* nb) {
+                    double hi1, double lo2, double hi2, Local* na, Local* nb, PointRanges& points_a, PointRanges& points_b) {
         const double T = surface_.thickness;
         // The crossing from A.at(s1) to B.at(s2) as graph edges, with each end's straight legs
         // that are clear; `ka` and `kb` are the parts of the ends it was found for. Returns the
@@ -2058,19 +2094,26 @@ private:
         const double rest = std::min((na ? na->omitted : kInf) + least_b, least_a + (nb ? nb->omitted : kInf)) + T;
         if (lost >= best - kTol && ((wa && wb) || rest >= best)) return;
         // Then with all copper within the limit that can be reached.
-        auto all = [&](const End& e, int f, const WallPiece& W, double lo, double hi, Local* n, std::vector<WallCand>& own) -> const std::vector<WallCand>& {
-            if (n && n->all) return *n->all;
-            std::vector<WallCand> found;
-            wall_cands(e, f, W, lo, hi, n ? &groups_[static_cast<std::size_t>(e.id)].cores[f] : nullptr, n ? &n->polys : nullptr, found);
-            for (const WallCand& k : found) reachable(e, W, k, own);
-            if (!n) return own;
-            n->all = std::make_unique<std::vector<WallCand>>(std::move(own));
+        auto all = [&](const End& e, int f, const WallPiece& W, double lo, double hi, Local* n, PointRanges& points,
+                       const std::vector<WallCand>& candidates) -> const std::vector<WallCand>& {
+            if (e.kind == End::kCircle) return candidates;
+            if (e.kind == End::kPoint) {
+                auto [it, fresh] = points.try_emplace({e.p.x, e.p.y, lo, hi});
+                if (fresh)
+                    for (const WallCand& k : candidates) reachable(e, W, k, it->second);
+                return it->second;
+            }
+            if (!n->all) {
+                n->all = std::make_unique<std::vector<WallCand>>();
+                std::vector<WallCand> found;
+                wall_cands(e, f, W, lo, hi, &groups_[static_cast<std::size_t>(e.id)].cores[f], &n->polys, found);
+                for (const WallCand& k : found) reachable(e, W, k, *n->all);
+            }
             return *n->all;
         };
-        std::vector<WallCand> oa, ob;
-        const std::vector<WallCand>& ra = all(ea, 0, A, lo1, hi1, na, oa);
+        const std::vector<WallCand>& ra = all(ea, 0, A, lo1, hi1, na, points_a, ca);
         if (ra.empty()) return;
-        const std::vector<WallCand>& rb = all(eb, 1, B, lo2, hi2, nb, ob);
+        const std::vector<WallCand>& rb = all(eb, 1, B, lo2, hi2, nb, points_b, cb);
         search(ra, rb, true, std::numeric_limits<int>::max());
     }
 
@@ -2307,6 +2350,7 @@ Network::Network(const Surface& body, std::vector<std::vector<Piece>> conductors
     impl_->only = std::move(only);
     if (!(body.thickness >= 0)) throw std::invalid_argument("creepage: the board's thickness must be 0 or more");
     impl_->body.outline = body.outline;
+    impl_->body.outline_beziers = body.outline_beziers;
     impl_->body.obstacles = body.obstacles;
     impl_->body.thickness = body.thickness;
     impl_->body.barriers = body.barriers;

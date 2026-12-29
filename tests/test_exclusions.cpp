@@ -322,7 +322,7 @@ TEST_CASE("exclusions: pads, outlines and distances with no known position", "[e
     const std::string chamfered = "(roundrect_rratio 0.1) (chamfer_ratio 0.2) (chamfer top_left)";
     Pcb p;
     p.raw(pad(1, 10, 10, 1, "roundrect", chamfered)).raw(pad(2, 11.1, 10, 2, "rect", ""));
-    CHECK(unconfirmed(p, "clearance", 1, 2));
+    CHECK_FALSE(unconfirmed(p, "clearance", 1, 2));
     Pcb far;  // KiCad's integers are 32 bits wide; past 1 m the products here could be too large
     far.segment(1500, 10, 1510, 10, 0.2, "F.Cu", "GND", id(1)).segment(1500, 10.3, 1510, 10.3, 0.2, "F.Cu", "+5V", id(2));
     CHECK(unconfirmed(far, "clearance", 1, 2));
@@ -343,7 +343,7 @@ TEST_CASE("exclusions: pads, outlines and distances with no known position", "[e
     CHECK(unconfirmed(curve, "copper_edge_clearance", 99, 1));
     Pcb chamfer;
     chamfer.raw(edge_rect(99)).raw(pad(1, 0.8, 20, 1, "roundrect", chamfered));
-    CHECK(unconfirmed(chamfer, "copper_edge_clearance", 99, 1));
+    CHECK_FALSE(unconfirmed(chamfer, "copper_edge_clearance", 99, 1));
     // A back-only plated pad with no drill, with and without a footprint stackup.
     Pcb no_drill;
     no_drill.raw(edge_rect(99)).raw("(footprint \"f\" (layer \"F.Cu\") (uuid \"" + id(101) + "\") (at 0.8 20) "
@@ -617,6 +617,28 @@ TEST_CASE("exclusions: a rotated footprint arc can mark the segment or the arc",
     check(0);
 }
 
+TEST_CASE("exclusions: the arc centre can be over a metre away and the disc smaller than the limit", "[exclusions]") {
+    const auto path = std::filesystem::path(HD_TEST_KICAD) / "large_arc.kicad_pcb";
+    const Board board = load_board(path);
+    Rules rules;
+    std::vector<std::string> notes;
+    load_project(project_for(path), rules, notes);
+    REQUIRE(rules.exclusions.size() == 2);
+    auto check = [&](std::size_t expected) {
+        const auto r = run_drc(board, rules, {});
+        CHECK(r.exclusions_unconfirmed == 0);
+        CHECK(excluded(r, vt::kClearance) == expected);
+    };
+    check(0);
+    for (auto& e : rules.exclusions) {
+        if (e.x == 30000000) e.y = 15047999;
+        else --e.x;
+    }
+    check(2);
+    for (auto& e : rules.exclusions) ++e.x;
+    check(0);
+}
+
 TEST_CASE("exclusions: two possible track endpoints keep the arc finding active", "[exclusions][graphic]") {
     Case c;
     c.rules.clearance = 200000;
@@ -794,12 +816,158 @@ TEST_CASE("exclusions: an unconfirmed one is in the report, the notes and the ex
     CHECK_THAT(r.out, ContainsSubstring("\"unconfirmed\": 1}") && ContainsSubstring("1 finding(s) named by a DRC exclusion"));
 }
 
-TEST_CASE("exclusions: courtyard overlap stays active as unconfirmed", "[exclusions]") {
+TEST_CASE("exclusions: exact anchors and copper collisions, then each displaced by 1 nm", "[exclusions]") {
+    for (const auto* name : {"exclusion_anchors", "exclusion_shapes"}) {
+        CAPTURE(name);
+        const auto path = std::filesystem::path(HD_TEST_KICAD) / (std::string(name) + ".kicad_pcb");
+        const auto board = load_board(path);
+        Rules rules;
+        std::vector<std::string> notes;
+        load_project(project_for(path), rules, notes);
+        const bool anchors = std::string_view(name) == "exclusion_anchors";
+        if (anchors) {
+            const auto dru = hd::test::read_file(path.parent_path() / "exclusion_anchors.kicad_dru");
+            rules.custom = std::make_shared<RuleFile>(parse_rule_file(dru, {{"F.Cu"}, {"In1.Cu"}, {"In2.Cu"}, {"B.Cu"}}));
+        }
+        const auto n = rules.exclusions.size();
+        REQUIRE(n == (anchors ? 17 : 14));
+        DrcOptions opt;
+        opt.all_track_errors = true;
+        opt.threads = 1;
+        auto check = [&](std::size_t expected) {
+            const auto r = run_drc(board, rules, opt);
+            REQUIRE(r.violations.size() == n + (anchors ? 0 : 1));
+            CHECK(r.excluded == expected);
+            CHECK(r.exclusions_unconfirmed == 0);
+            for (const auto& v : r.violations)
+                if (v.excluded()) CHECK_FALSE(exclusion_comment(rules, v).empty());
+        };
+        check(n);
+        for (auto& e : rules.exclusions) {
+            CAPTURE(e.type, e.x, e.y);
+            ++e.x;
+            check(n - 1);
+            --e.x;
+            std::swap(e.main, e.aux);
+            check(e.type == vt::kUnconnected ? n : n - 1);
+            std::swap(e.main, e.aux);
+        }
+        opt.threads = 4;
+        check(n);
+        for (auto& e : rules.exclusions) --e.y;
+        check(0);
+    }
+}
+
+TEST_CASE("exclusions: the table cell owns the text marker", "[exclusions]") {
+    // KiCad 10.0.9 accepts this marker but omits the cell in its JSON items array.
+    const auto board = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user "F.Silkscreen") (25 Edge.Cuts user))
+        (gr_rect (start 0 0) (end 100 100) (stroke (width 0.1)) (fill no) (layer "Edge.Cuts"))
+        (table (column_count 1) (uuid "00000001") (layer "F.SilkS") (column_widths 10) (row_heights 5)
+         (cells (table_cell "Small" (start 45 42) (end 55 47) (span 1 1) (layer "F.SilkS") (uuid "00000002")
+                 (effects (font (size 0.5 0.5) (thickness 0.1))))))))");
+    Rules rules;
+    rules.min_text_height = 750000;
+    auto check = [&](int x, const std::string& uid) {
+        const auto e = parse_exclusion(text("text_height", x, 42000000, uid));
+        REQUIRE(e);
+        rules.exclusions = {*e};
+        const auto r = run_drc(board, rules, {});
+        REQUIRE(r.violations.size() == 1);
+        CHECK(r.exclusions_unconfirmed == 0);
+        return r.excluded;
+    };
+    CHECK(check(45000000, "00000002") == 1);
+    CHECK(check(45000001, "00000002") == 0);
+    CHECK(check(45000000, "00000001") == 0);
+}
+
+TEST_CASE("exclusions: backdrill reaches a track whose ends both miss the original hole", "[exclusions]") {
+    const auto path = std::filesystem::path(HD_TEST_KICAD) / "bore_ends.kicad_pcb";
+    const auto board = load_board(path);
+    Rules rules;
+    std::vector<std::string> notes;
+    load_project(project_for(path), rules, notes);
+    const auto original = run_drc(board, rules, {});
+    for (const auto& v : original.violations) {
+        if (v.type != vt::kPostMachined) continue;
+        REQUIRE(v.items.size() == 2);
+        const auto& t = board.tracks.at(v.items[0].index);
+        const auto& other = v.items[1];
+        const bool pad = other.kind == ItemKind::Pad;
+        const auto& uid = pad ? board.pads.at(other.index).uuid : board.vias.at(other.index).uuid;
+        const auto e = parse_exclusion(text(v.type, pad ? 19140000 : 7140000, 5140000, t.uuid, uid));
+        REQUIRE(e);
+        rules.exclusions.push_back(*e);
+    }
+    REQUIRE(rules.exclusions.size() == 2);
+    CHECK(run_drc(board, rules, {}).excluded == 2);
+    for (auto& e : rules.exclusions) ++e.x;
+    CHECK(run_drc(board, rules, {}).excluded == 0);
+}
+
+TEST_CASE("exclusions: a track can name either off-centre via", "[exclusions]") {
+    Case c;
+    c.rules.severities[vt::kViaCentre] = "error";
+    Pcb p;
+    p.raw(via(1, 10, 5, 0.6, 0.3, 1)).raw(via(2, 15, 5, 0.6, 0.3, 1));
+    p.segment(10.1, 5, 14.9, 5, 0.2, "F.Cu", "GND", id(3));
+    for (int i : {1, 2}) {
+        const auto r = c.run(p, {text(vt::kViaCentre, i == 1 ? 10100000 : 14900000, 5000000, id(3), id(i))});
+        CHECK(r.exclusions_unconfirmed == 1);
+        CHECK(r.excluded == 0);
+    }
+    CHECK(c.run(p, {text(vt::kViaCentre, 10100000, 5000000, id(3), id(4))}).exclusions_unconfirmed == 0);
+}
+
+TEST_CASE("exclusions: one missing connection at a unique source", "[exclusions]") {
+    Case c;
+    c.rules.severities[vt::kUnconnected] = "error";
+    Pcb p;
+    p.raw(via(1, 20, 5, 0.6, 0.3, 1)).raw(via(2, 10, 5, 0.6, 0.3, 1));
+    const auto marker = text(vt::kUnconnected, 10000000, 5000000, id(1), id(2));
+    CHECK(c.run(p, {marker}).excluded == 1);
+    CHECK(c.run(p, {text(vt::kUnconnected, 20000000, 5000000, id(1), id(2))}).excluded == 0);
+    CHECK(c.run(p, {marker, text(vt::kUnconnected, 10000000, 5000000, id(2), id(1))}).exclusions_unconfirmed == 1);
+    p.raw(via(3, 30, 5, 0.6, 0.3, 1));
+    const auto r = c.run(p, {marker});
+    CHECK(r.excluded == 0);
+    CHECK(r.exclusions_unconfirmed == 1);
+}
+
+TEST_CASE("exclusions: courtyard markers require the exact point and UUID order", "[exclusions][courtyard]") {
+    const auto path = std::filesystem::path(HD_TEST_KICAD) / "courtyard_markers.kicad_pcb";
+    const Board board = load_board(path);
+    Rules rules;
+    std::vector<std::string> notes;
+    load_project(project_for(path), rules, notes);
+    REQUIRE(rules.exclusions.size() == 8);
+    auto check = [&](std::size_t count) {
+        const auto r = run_drc(board, rules, {});
+        REQUIRE(r.violations.size() == 8);
+        CHECK(excluded(r, vt::kCourtyardsOverlap) == count);
+        CHECK(r.exclusions_unconfirmed == 0);
+    };
+    check(4);
+    // Project loading sorts the markers. Correct each stale marker by position.
+    for (auto& e : rules.exclusions) {
+        if (e.x == 26995001) --e.x;
+        if (e.y == 6504999) ++e.y;
+        if (e.main > e.aux) std::swap(e.main, e.aux);
+        if (e.x == 29905000) e.x = 38035000;
+    }
+    check(8);
+    for (auto& e : rules.exclusions) ++e.x;
+    check(0);
+}
+
+TEST_CASE("exclusions: a turned courtyard stays active as unconfirmed", "[exclusions]") {
     Pcb p;
     p.edge_rect(0, 0, 30, 30);
     p.raw("(footprint \"L:A\" (layer \"F.Cu\") (at 10 10) (uuid \"" + id(1) + "\") (property \"Reference\" \"A\" (at 0 0) (layer \"F.SilkS\"))"
           " (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (layer \"F.CrtYd\")))");
-    p.raw("(footprint \"L:B\" (layer \"F.Cu\") (at 12 10) (uuid \"" + id(2) + "\") (property \"Reference\" \"B\" (at 0 0) (layer \"F.SilkS\"))"
+    p.raw("(footprint \"L:B\" (layer \"F.Cu\") (at 12 10 30) (uuid \"" + id(2) + "\") (property \"Reference\" \"B\" (at 0 0) (layer \"F.SilkS\"))"
           " (fp_rect (start -2 -2) (end 2 2) (stroke (width 0.05)) (layer \"F.CrtYd\")))");
     const auto board = hd::test::write_tmp("unconfirmed_courtyard.kicad_pcb", p.str());
     hd::test::write_tmp("unconfirmed_courtyard.kicad_pro",

@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -187,10 +188,19 @@ class GateTests(Tree):
             self.write(sheet, "(invalid)")
             self.assertNoNumber("invalid schematic")
 
-    def test_jobs_must_be_positive(self):
-        with self.assertRaises(SystemExit) as error:
-            self.main("--jobs", "0")
-        self.assertEqual(error.exception.code, 2)
+    def test_jobs_controls_board_parallelism(self):
+        self.set_baseline(7, a_cpp=7)
+        for args, jobs in [([], 2), (["--jobs", "1"], 1), (["--jobs", "4"], 4)]:
+            with self.subTest(args=args), patch.object(cc, "ThreadPoolExecutor", wraps=cc.ThreadPoolExecutor) as pool:
+                self.assertEqual(self.main(*args)[0], 0)
+                pool.assert_called_once_with(jobs)
+
+    def test_invalid_jobs_rejected_before_running_boards(self):
+        for value in ("0", "-1", "1.5"):
+            with self.subTest(value=value), self.assertRaises(SystemExit) as error:
+                self.main("--jobs", value)
+            self.assertEqual(error.exception.code, 2)
+        self.assertEqual(self.boards, [])
 
     def test_equal_to_the_baseline(self):
         self.set_baseline(7, a_cpp=6, h_hpp=1)

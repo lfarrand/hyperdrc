@@ -2818,6 +2818,127 @@ def exclusion_creepage_tie():
     return b
 
 
+def exclusion_anchors():
+    """Project markers use the provider's position, including the first point of a dimension."""
+    b = Board("exclusion_anchors", inner=2, rules={"min_text_height": 0.75},
+              severities={"missing_courtyard": "warning", "track_not_centered_on_via": "error",
+                          "track_dangling": "ignore", "via_dangling": "ignore"},
+              dru='(version 1)\n(rule front (layer "F.Cu") (constraint disallow graphic))\n')
+    b.outline(0, 0, 110, 70)
+
+    def mark(kind, x, y, main, aux="00000000-0000-0000-0000-000000000000"):
+        b.exclusions.append([f"{kind}|{round(x * 1e6)}|{round(y * 1e6)}|{main}|{aux}", "Exact anchor"])
+
+    for i, shape in enumerate(("circle (center 2 1) (end 3 1)", "rect (start 2 1) (end 4 3)",
+                               "curve (pts (xy 2 1) (xy 3 2) (xy 4 2) (xy 5 1))")):
+        x, uid = 10 + 15 * i, b.uuid()
+        extra = f'(fp_{shape} (stroke (width 0.1) (type default)) (layer "F.Cu") (uuid "{uid}"))'
+        b.footprint("G%d" % i, x, 10, 90, [], extra=extra)
+        mark("items_not_allowed", x + 1, 8, uid)
+        mark("missing_courtyard", x, 10, last_uuid(b))
+    b.footprint("GAP", 60, 10, 0, [], extra=lines(b, [(-2, -2), (2, -2), (2, 2), (-2, 2), (-2, -1.975)], closed=False))
+    mark("malformed_courtyard", 58, 8.025, last_uuid(b))
+    for i, kind in enumerate(("thru_hole", "np_thru_hole")):
+        x = 80 + i * 15
+        b.footprint(f"H{i}", x, 10, 0, [], extra=courtyard(b, -2, -2, 2, 2))
+        fp = last_uuid(b)
+        size = 1 if i else 2
+        body = f'(size {size} {size}) (drill 1) (layers "*.Cu" "*.Mask")'
+        b.footprint(f"P{i}", x, 10, 0, [("1", kind, "circle", (0, 0), 0, body)], extra="(attr allow_missing_courtyard)")
+        mark(("n" if i else "") + "pth_inside_courtyard", x, 10, b.items[-1].rsplit('(uuid "', 1)[1][:36], fp)
+
+    b.via(10, 25, 0.6, 0.3, "OFF")
+    via = last_uuid(b)
+    b.track(14, 25, 10.2, 25, 0.2, "F.Cu", "OFF")
+    mark("track_not_centered_on_via", 10.2, 25, last_uuid(b), via)
+    for x, net in ((25, "CUT"), (40, "MID")):
+        b.via(x, 25, 0.6, 0.3, net, machining=BD % 0.9)
+        via = last_uuid(b)
+        b.track(x - 4, 25, x if net == "CUT" else x + 2, 25, 0.1, "In2.Cu", net)
+        mark("track_on_post_machined_layer", x if net == "CUT" else x - 1, 25, last_uuid(b), via)
+    b.raw(filled_zone(b, "PLANE", "B.Cu", [(55, 22, 60, 26)]))
+    mark("isolated_copper", 55, 22, last_uuid(b))
+
+    # The parent dimension has its own UUID. KiCad takes the nested text's.
+    dim = b.uuid()
+    b.raw(f'\t(dimension (type aligned) (layer "F.SilkS") (uuid "{b.uuid()}") '
+          '(pts (xy 10 42) (xy 35 42)) (height 4) (format (units 2) (precision 2)) '
+          '(style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5)) '
+          f'(gr_text "25" (at 22.5 46) (layer "F.SilkS") (uuid "{dim}") '
+          '(effects (font (size 0.5 0.5) (thickness 0.1)))))')
+    mark("text_height", 10, 42, dim)
+    # A two-anchor net starts at the smaller X, then Y. The IDs are ignored.
+    for y in (50, 40):
+        smd_pad(b, "J%d" % y, 80, y, 1, 1, "OPEN")
+        mark("missing_courtyard", 80, y, last_uuid(b))
+    mark("unconnected_items", 80, 40, via, dim)
+    return b
+
+
+def exclusion_shapes():
+    """Straight copper compounds, including a track, pad, via and edge against graphics."""
+    b = Board("exclusion_shapes", rules={"min_clearance": 0.2, "min_copper_edge_clearance": 0.3,
+                                         "min_hole_clearance": 0.35},
+              severities={"track_dangling": "ignore", "via_dangling": "ignore", "unconnected_items": "ignore"})
+    b.outline(0, 0, 110, 65)
+    edge = last_uuid(b)
+
+    def draw(shape, net="A"):
+        uid = b.uuid()
+        b.raw(f'\t(gr_{shape} (stroke (width 0.1) (type default)) (layer "F.Cu") (net {b.net(net)}) (uuid "{uid}"))')
+        return uid
+
+    def mark(kind, x, y, first, second):
+        b.exclusions.append([f"{kind}|{round(x * 1e6)}|{round(y * 1e6)}|{first}|{second}", "Collision"])
+
+    line = draw("line (start 5 10) (end 10 10)")
+    b.track(7, 10.25, 7, 13, 0.2, "F.Cu", "B")
+    mark("clearance", 7, 10, *sorted((line, last_uuid(b))))
+    rect = draw("rect (start 18 10) (end 24 13) (fill yes)")
+    b.via(20, 9.5, 0.6, 0.3, "B")
+    mark("clearance", 20, 10, *sorted((rect, last_uuid(b))))
+    mark("hole_clearance", 20, 10, rect, last_uuid(b))
+    curve = draw("curve (pts (xy 30 10) (xy 32 8) (xy 35 8) (xy 37 10))")
+    line = draw("line (start 37.2 10) (end 40 10)", "B")
+    mark("clearance", 37, 10, *sorted((line, curve)))
+    shape = draw("poly (pts (xy 50 10) (xy 54 10) (xy 52 14)) (fill yes)")
+    smd_pad(b, "U", 52, 9.3, 1, 1, "B")
+    mark("clearance", 51.5, 9.8, *sorted((shape, b.items[-1].rsplit('(uuid "', 1)[1][:36])))
+    line = draw("line (start 60 0.2) (end 60 5)")
+    mark("copper_edge_clearance", 60, 0.2, edge, line)
+
+    for i, (shape, extra) in enumerate((
+            ("roundrect", "(roundrect_rratio 0.1) (chamfer_ratio 0.2) (chamfer top_left)"),
+            ("custom", "(options (clearance outline) (anchor circle)) "
+                       "(primitives (gr_line (start 0 0) (end 1 0) (width 0.2)))"),
+            ("custom", "(options (clearance outline) (anchor rect)) "
+                       "(primitives (gr_rect (start 0 0) (end 1 1) (width 0.2) (fill yes)))"))):
+        x = 10 + 15 * i
+        body = f'(size 1 1) (layers "F.Cu") {extra} (net {b.net("A")} "A")'
+        b.footprint(f"P{i}", x, 30, 0, [("1", "smd", shape, (0, 0), 0, body)])
+        pad = b.items[-1].rsplit('(uuid "', 1)[1][:36]
+        b.track(x + (1.3 if i else 0.7), 30, x + 4, 30, 0.2, "F.Cu", "B")
+        mark("clearance", x + (1.3 if i else 0.5), 30, *sorted((pad, last_uuid(b))))
+
+    # A single fill sits below a via. Both clearance providers mark
+    # the edge of a triangle, with the zone second in each marker.
+    b.raw(filled_zone(b, "A", "F.Cu", [(55, 30, 61, 35)]))
+    zone = last_uuid(b)
+    b.via(58, 29.55, 0.6, 0.3, "B")
+    mark("clearance", 58, 30, last_uuid(b), zone)
+    mark("hole_clearance", 58, 30, last_uuid(b), zone)
+    rule_area(b, "no pads", ["F.Cu"], box(70, 30, 80, 40), tracks=False, vias=False, pours=False, footprints=False)
+    for x, shape in ((75, "circle"), (80, "rect")):
+        smd_pad(b, f"J{x}", x, 34, 1, 1, "A", shape=shape)
+        mark("items_not_allowed", x, 34 if x == 75 else 33.5, b.items[-1].rsplit('(uuid "', 1)[1][:36], "00000000-0000-0000-0000-000000000000")
+    # The exact short marker follows UUID order even with a footprint graphic.
+    uid = b.uuid()
+    b.footprint("G", 90, 30, 90, [], extra=f'(fp_line (start 0 0) (end 3 0) (stroke (width 0.2)) (layer "F.Cu") (uuid "{uid}"))')
+    b.track(89, 28, 91, 28, 0.2, "F.Cu", "B")
+    mark("shorting_items", 90, 28, *sorted((uid, last_uuid(b))))
+    return b
+
+
 def exclusion_pads():
     """Item 104: an exclusion for each finding of pads and holes, at KiCad's marker. Each pad shape
     that HyperDRC can place exactly, turned and not, against a track, a pad and the board edge; plated
@@ -3297,7 +3418,8 @@ def creep_gap():
     """One rule with no condition (KiCad then resolves each pair with placeholder tracks): tracks
     4.8 mm apart (short of 5 mm), 7.8 mm apart (not)."""
     b = creep_board("creep_gap", "(rule all (constraint creepage (min 5mm)))\n")
-    b.track(5, 5, 15, 5, 0.2, "F.Cu", "A").track(5, 10, 15, 10, 0.2, "F.Cu", "B")
+    # KiCad displays the slash and encloses the entire indexed name in brackets.
+    b.track(5, 5, 15, 5, 0.2, "F.Cu", "DATA[0]{slash}EN").track(5, 10, 15, 10, 0.2, "F.Cu", "DATA[0]{slash}CLK")
     b.track(25, 5, 35, 5, 0.2, "F.Cu", "C").track(25, 13, 35, 13, 0.2, "F.Cu", "D")
     return b
 
@@ -3342,6 +3464,17 @@ def creep_disabled():
     b.footprint("H1", 20, 15, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
                                   '(size 0.5 0.5) (drill 0.5) (layers "*.Cu" "*.Mask")')])
     b.track(20.8, 14, 20.8, 16, 0.2, "B.Cu", "HV")
+    return b
+
+
+def creep_wall_visibility():
+    """Opposite faces, with two staggered slots blocking straight paths to the wall.
+    The physical model probes the same corner from several candidate crossings."""
+    b = creep_board("creep_wall_visibility", HV_RULE.replace("6mm", "15mm"), outline=(0, 0, 10, 8))
+    smd_pad(b, "P1", 2, 3, 1, 1, "HV", shape="circle")
+    smd_pad(b, "P2", 8, 4, 1, 1, "LV", shape="circle", layer="B")
+    edge_rect(b, 4, 1.5, 5, 6.5)
+    edge_rect(b, 6, 3, 7, 7)
     return b
 
 
@@ -3486,6 +3619,23 @@ def creep_panel():
     return b
 
 
+def creep_bezier():
+    """A straight edge gives two corners. A Bezier contributes only to the board polygon."""
+    b = creep_board("creep_bezier", HV_RULE, outline=(0, 0, 60, 20))
+    for i, x in enumerate((10, 30, 50), 1):
+        for dx in (0 if i == 1 else -1, 1):
+            if dx:
+                edge = f'gr_curve (pts (xy {x} 9) (xy {x + dx} 9) (xy {x + dx} 11) (xy {x} 11))'
+            else:
+                edge = f'gr_line (start {x} 9) (end {x} 11)'
+            b.raw(f'\t({edge} (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+        # The last two cutouts have no corners. Only the last direct step
+        # has its midpoint outside the cutout.
+        smd_pad(b, f"P{i}A", x - (4 if i == 3 else 2), 10, 1, 1, f"HV{i}", "circle")
+        smd_pad(b, f"P{i}B", x + 2, 10, 1, 1, f"LV{i}", "circle")
+    return b
+
+
 def creep_round():
     """A round board drawn as two half-circle arcs, with a round cutout between two pads: the
     cutout is a hole in the board (round it, 5.10 mm), not a second board (5 mm straight)."""
@@ -3596,6 +3746,36 @@ def lines(b, pts, side="F", closed=True):
     """Courtyard lines from point to point."""
     ends = zip(pts, pts[1:] + (pts[:1] if closed else []))
     return " ".join(graphic(b, "line", "(start %g %g) (end %g %g)" % (p + q), side) for p, q in ends)
+
+
+def courtyard_markers():
+    """KiCad selects the first triangle collision after it shrinks both courtyards."""
+    b = Board("courtyard_markers").outline(0, 0, 110, 55)
+    for i, x in enumerate((5, 15, 25, 35, 45)):
+        side = "B" if i == 1 else "F"
+        a, z = sorted([b.uuid(), b.uuid()])
+        # Reverse file order. The lower UUID comes first in the marker.
+        b.footprint("J%d" % i, x + 3, 8.5, -90, [], uid=z,
+                    extra=lines(b, [(-2, -2), (2, -2), (2, 2), (-2, 2)], side))
+        b.footprint("P%d" % i, x, 5, 0, [], uid=a, extra=courtyard(b, -2, -2, 2, 2, side))
+        if i == 4:
+            a, z = z, a
+        b.exclusions.append(["courtyards_overlap|%d|%d|%s|%s" %
+                             (x * 1000000 + 1995000 + (i == 2), 6505000 - (i == 3), a, z), "Corner"])
+    # Rectangle and mounting hole from the public CM5 demo.
+    a, z = sorted([b.uuid(), b.uuid()])
+    b.footprint("J5", 88.9, 36.15, -90, [], uid=a, extra=lines(
+        b, [(-11.2, 12.903), (-11.2, -11.326), (11.2, -11.326), (11.2, 12.903)]))
+    b.footprint("H5", 78.15, 23.35, 0, [], uid=z, extra=graphic(b, "circle", "(center 0 0) (end 2.95 0)"))
+    b.exclusions.append(["courtyards_overlap|80604886|24955000|%s|%s" % (a, z), "Mounting hole"])
+    # Fracture changes the first vertex. The first crossing moves from left to right.
+    for i, dx in enumerate((0, 20)):
+        a, z = sorted([b.uuid(), b.uuid()])
+        b.footprint("A%d" % i, 13.52 + dx, 16.47, -90, [], uid=a, extra=courtyard(b, -2.12, -4.58, 2.12, 4.58))
+        b.footprint("B%d" % i, 13.97 + dx, 16.04, 180, [], uid=z, extra=courtyard(b, -4.07, -4.59, 4.07, 4.59))
+        marker = (18035000 if i == 0 else 9905000) + dx * 1000000
+        b.exclusions.append(["courtyards_overlap|%d|14355000|%s|%s" % (marker, a, z), "Crossing"])
+    return b
 
 
 def courtyards():
@@ -4592,6 +4772,21 @@ def text_properties():
     return b
 
 
+def glyph_inscribed():
+    """A 1 nm minimum leaves the cached outlines unshifted for the topology test."""
+    b = Board("glyph_inscribed", dru="""(version 1)
+(rule glyph (layer "F.Fab") (constraint text_thickness (min 0.000001mm)))
+""")
+    b.outline(0, 0, 24, 14)
+    for x, inset in [(5, 0), (15, 0.1)]:
+        outer = f"(pts (xy {x} 5) (xy {x + 4} 5) (xy {x + 4} 9) (xy {x} 9))"
+        hole = f"(pts (xy {x} 9) (xy {x + 4 - inset} 5.4) (xy {x + 0.4} {5 + inset}))"
+        b.raw(f'\t(gr_text_box "O" (start {x - 1} 4) (end {x + 5} 10) (layer "F.Fab") (uuid "{b.uuid()}") '
+              '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
+              f'(render_cache "O" 0 (polygon {outer} {hole})))')
+    return b
+
+
 def glyph_stroke():
     """Check three saved outlines of the letter H against the same stroke limit."""
     b = Board("glyph_stroke", dru="""(version 1)
@@ -5124,11 +5319,11 @@ def creep_joined_slots():
     return b
 
 
-REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
+REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_bezier, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
-                          creep_rounded_slot, creep_two_slots, creep_joined_slots]
+                          creep_rounded_slot, creep_two_slots, creep_joined_slots, creep_wall_visibility]
 
 CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_round_slot, creep_disabled, creep_npth,
                    creep_npth_slot, creep_notch, creep_arcs,
@@ -6215,9 +6410,9 @@ BOARDS = ARC_BOARDS + [
     schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, edge_areas, dangling, unconnected, isolated,
     thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
-    tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
+    tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyard_markers, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
-    via_drill_limits, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_pads, severities, severity_exclusion,
+    via_drill_limits, glyph_inscribed, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_anchors, exclusion_shapes, exclusion_pads, severities, severity_exclusion,
 ] + CREEPAGE_BOARDS
 
 
@@ -7926,6 +8121,77 @@ BOARDS += [area_courtyards, rounded_slots, area_hairlines, zone_query_order, zon
 BOARDS += [edge_markers, assembly_rules, arc_rect_limits, creep_arc_notch, empty_rule_name, field_overbars_old, field_overbars_at, thin_courtyards, thin_courtyards_multi]
 BOARDS += [length_terminals, legacy_net_ties, legacy_module, user_layer_zones]
 BOARDS += [legacy_nets, legacy_teardrop, copper_curves, rule_fields, rule_fields_old, component_classes, class_exclusions]
+
+
+def arc_chord_shorts():
+    """A short arc with an off-centre middle point is straight to KiCad's 1 nm tolerance."""
+    b = Board("arc_chord_shorts").outline(-2, -6, 15, 5)
+    # Anchor both nets with pads so propagation cannot change either net at a short.
+    for i, offset in enumerate((0, 0.075, 0.125)):
+        x = 5 * i
+        a, s = f"A{i}", f"S{i}"
+        b.arc((x, 0), (x + 0.003, 0.000001), (x + 0.5, 0), 0.1, "F.Cu", a)
+        smd_pad(b, f"P{i}", x, 0, 0.04, 0.04, a, shape="circle")
+        b.track(x + 0.4, -1, x + 0.4, -offset, 0.1, "F.Cu", s)
+        smd_pad(b, f"Q{i}", x + 0.4, -1, 0.1, 0.1, s, shape="circle")
+    return b
+
+
+def creep_round_board():
+    """The curve is written against the direction of travel round the cutout."""
+    b = creep_board("creep_round_board", HV_RULE, outline=None)
+    edge_circle(b, 10, 10, 9)
+    stroke = '(stroke (width 0.05) (type default)) (layer "Edge.Cuts")'
+    b.raw(f'\t(gr_line (start 10 9) (end 10 11) {stroke} (uuid "{b.uuid()}"))')
+    b.raw(f'\t(gr_curve (pts (xy 10 9) (xy 11 9) (xy 11 11) (xy 10 11)) {stroke} (uuid "{b.uuid()}"))')
+    smd_pad(b, "P1", 8, 9, 1, 1, "HV", shape="circle")
+    smd_pad(b, "P2", 12, 9, 1, 1, "LV", shape="circle")
+    return b
+
+
+def creep_wall_paths():
+    """Two faces, a blocked route to the board edge and a rectangular pad crossing two rims."""
+    b = creep_board("creep_wall_paths", HV_RULE.replace("6mm", "7mm"), outline=(0, 0, 30, 20))
+    smd_pad(b, "P1", 6, 3, 1, 1, "HV1", shape="circle")
+    smd_pad(b, "P2", 6, 1, 1, 1, "LV1", layer="B")
+    smd_pad(b, "P3", 10, 3, 1, 1, "LV2")
+    edge_circle(b, 6, 1.5, 0.5)
+    edge_circle(b, 8, 3, 0.5)
+    smd_pad(b, "P4", 20, 0.5, 2, 2, "HV2")
+    smd_pad(b, "P5", 20, 1, 1, 1, "LV3", layer="B")
+    edge_circle(b, 21.1, 1.5, 0.6)
+    return b
+
+
+def glyph_triangle():
+    """A 1 nm inset makes the triangular hole touch all four sides of the outer square."""
+    b = Board("glyph_triangle",
+              dru='(version 1)\n(rule glyph (layer "F.Fab") (constraint text_thickness (min 0.000002mm)))\n')
+    b.outline(0, 0, 40, 20)
+    square = "(pts (xy 5 5) (xy 6 5) (xy 6 6) (xy 5 6))"
+    triangle = "(pts (xy 5.000002 5.999998) (xy 5.999998 5.28) (xy 5.77 5.000002))"
+    b.raw(f'\t(gr_text_box "O" (start 4 4) (end 10 10) (layer "F.Fab") (uuid "{b.uuid()}") '
+          '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
+          f'(render_cache "O" 0 (polygon {square} {triangle})))')
+    return b
+
+
+def netclass_braces():
+    """Distinguish a repeated literal brace from a possessive quantifier in a net class pattern."""
+    b = Board("netclass_braces", severities={"via_dangling": "ignore"},
+              classes=[{"name": "Strong", "priority": 1, "clearance": 0.39}])
+    # A leading character class keeps KiCad from parsing the braces as a bus group.
+    b.project_patterns = [{"netclass": "Strong", "pattern": p}
+                          for p in (r"[A]\{2,3}+", r"[B]\{4}+", r"[C]\{x}+",
+                                    r"(?:D)(?=P)P[[]1\]", r"(C)(L)(K)(_)(D)(I)(V)([0-9])\8")]
+    b.outline(-5, -5, 45, 10)
+    for i, name in enumerate(("A{2,3}", "A{2,3}}", "B{4}", "B{5}", "C{x}", "C{y}", "DP[1]", "CLK_DIV33", "CLK_DIV32")):
+        b.via(5 * i, 0, 0.6, 0.3, name)
+        b.via(5 * i + 0.91, 0, 0.6, 0.3, f"Z{i}")
+    return b
+
+
+BOARDS += [arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces]
 
 
 def main():

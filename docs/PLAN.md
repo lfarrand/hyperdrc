@@ -452,8 +452,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
 | 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79, 18, 20, 80 | not started |
-| 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | in progress |
-| 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | in progress |
+| 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | done 2026-12-28 |
+| 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | done 2026-12-28 |
 | 86 | Item kinds that are not read give a note | agent, CI | `src/item_kinds.cpp` (new), `src/board.cpp`, `src/cli.cpp`, `tests/test_item_kinds.cpp` (new) | none | done 2026-12-25 |
 | 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
 | 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
@@ -472,7 +472,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
 | 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
-| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | in progress |
+| 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | done 2026-12-29 |
 | 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
 | 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
 | 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | done 2026-12-25 |
@@ -525,10 +525,11 @@ number has no prefix. Use the batches below to integrate changes. Use the depend
 in the table to decide when to close each item. You can prepare a change while a
 dependency is open. Keep the item open until its dependencies and tests pass.
 
-**After Batch 2.** Keep the checks from PRs #35, #47, #31 and #37. Confirm the
-connectivity results in order from 7 to 9. Check the evidence for graphics (10),
-courtyards (13), routing (64 and 72 to 78) and vias (84 and 85). Keep 11 and 69 open
-for the text work.
+**After Batch 2.** Keep the checks from PRs #35, #47, #31 and #37. Check
+the private comparison counts for 7 before closing 8 and 9 in order.
+Confirm the courtyard fuzzer ran in CI for 13. Check the evidence for
+graphics (10) and routing (64 and 72 to 78). Keep 11 and 69 open for the
+text work.
 
 **Earlier results.** Items 6, 30 to 33 and 39 used the code from 4 or 5. Their
 results stand while the measurements for 4 and 5 remain open. The results for
@@ -623,7 +624,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 51 done, 28 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 84, 85, 104, 113. Ready now: 18, 80, 87, 98.
+123 items: 54 done, 25 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -746,8 +747,8 @@ flowchart LR
     i83["83 Curves as polygons, as KiCad makes them"]:::waiting
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
-    i84["84 Backdrills and post-machined layers"]:::busy
-    i85["85 track_not_centered_on_via"]:::busy
+    i84["84 Backdrills and post-machined layers"]:::done
+    i85["85 track_not_centered_on_via"]:::done
     i86["86 Item kinds that are not read give a note"]:::done
   end
   subgraph gQ ["Q: KiCad 11"]
@@ -774,7 +775,7 @@ flowchart LR
     i122["122 Physical creepage speed near rounded edges..."]:::waiting
   end
   subgraph gS ["S: Reports and integration"]
-    i104["104 DRC exclusions from the project file"]:::busy
+    i104["104 DRC exclusions from the project file"]:::done
     i105["105 A report in KiCad's formats"]:::done
     i106["106 A SARIF report"]:::done
     i107["107 A baseline: only the new findings"]:::done
@@ -1250,6 +1251,15 @@ count.
 Check the summary counts for the report-only comparison. Confirm zero missed and
 zero extra findings. Check the recorded connectivity times for Jetson and vme-wren.
 
+**Review on 2026-12-28.** Both types matched on 222 fixtures and 13 demos.
+See the [counts and connectivity times](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+at `e53e08c`. The private comparison step ran on
+both [Batch 2](https://github.com/lfarrand/hyperdrc/actions/runs/52145053580)
+and [Batch 3](https://github.com/lfarrand/hyperdrc/actions/runs/52282440586).
+It can succeed with differences. The job logs omit the counts. Check the
+pinned and live rows in the `mps-board` summary for zero missed and zero extra
+findings before closing this item.
+
 *Built:*
 - `compute_connectivity` has each island of each fill of the board's own zones as a node, and
   gives the graph (`CopperGraph`: the neighbours, the layers and the cluster of each node).
@@ -1319,8 +1329,9 @@ different witnesses on the generated boards. KiCad also adjusts zone witnesses a
 it selects the edges. The KiCad Python module checks the net and all member UUIDs
 of each reported cluster. The graph includes solid copper rectangles on the board
 because two such rectangles connect pads on One-Air-Max. See
-[ARCHITECTURE.md](ARCHITECTURE.md). Run 52145053580 passed. After item 7,
-confirm the partitions and counts on the combined set of boards.
+[ARCHITECTURE.md](ARCHITECTURE.md). On 2026-12-28, run 52282440586 checked
+1,319 clusters on split nets and matched the missing connections per net on
+the combined boards. Item 8 remains open until item 7 closes.
 
 #### 9. Isolated copper, starved thermals (in progress)
 
@@ -1346,8 +1357,8 @@ confirm the partitions and counts on the combined set of boards.
 9 starved thermals on 73 fixtures and 13 demos. The two new fixtures check
 a via with and without a path to a pad, one to four spokes, manual spokes,
 overrides and rule severity. Custom pads that need a polygon union keep the
-check incomplete. Run 52145053580 passed. After item 8, confirm both types on
-the combined set of boards. Keep the note for unsupported pads.
+check incomplete. The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+also passed for both types. Item 9 remains open until item 8 closes.
 
 ### Group D: copper graphics and text
 
@@ -1408,10 +1419,12 @@ order that KiCad selects before it places a footprint. In the old format,
 the rule still sees an arc when its rounded points lie on a line.
 
 **Review on 2026-12-27.** The combined comparison passed in run 52145053580.
-The `mps-board` summary does not give a count of unchecked copper graphics.
-Use a complete comparison of the private board (`complete: true` in the report).
-Alternatively, add a dedicated counter to `tools/private_summary.py` and verify
-that it reports 0 unchecked copper graphics. Publish only the total.
+That run's `mps-board` summary did not count unchecked copper graphics.
+
+**Private board verification pending.** The comparison in `tools/private_summary.py`
+now reports the total from `stats.copper_graphics_not_checked` for each snapshot.
+Verify a complete comparison (`complete: true`) or an explicit total of 0 unchecked
+copper graphics in `mps-board`. A missing count gives no evidence. Publish only the total.
 The creepage note belongs to item 102.
 
 Found in KiCad's code and reproduced: a ring is not measured exactly (`SHAPE_ARC::Collide`), a
@@ -1481,8 +1494,14 @@ named in `ROADMAP.md`.
 #### 13. Courtyard checks (in progress)
 
 **Review on 2026-12-27.** PR #57 added the five types. The comparison passed
-in run 52145053580. The CI fuzz job does not run the `fuzz_courtyard` target.
-Run that target in CI and confirm the results for all five types.
+in run 52145053580. The CI fuzz job omitted `fuzz_courtyard`.
+
+**Review on 2026-12-28.** The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+includes all five types, the `courtyard_clearance` rules in `courtyards`
+and the triangulation cases in `thin_courtyards` and `thin_courtyards_multi`
+from PR #58. The workflow now builds and runs `fuzz_courtyard`. The same
+command completed 8,380 runs locally in 61 seconds under ASan and UBSan.
+Confirm that the timed run completes in Actions before closing item 13.
 
 **Why:** 51 findings on 6 boards, and `areas.cpp` already builds courtyards from their
 graphics.
@@ -1506,8 +1525,9 @@ none.
 
 Design constraints are in
 [research/mps-switching-cell/README.md](research/mps-switching-cell/README.md). That code is
-reference only and is not reused. Read `drc_creepage_engine.cpp`, `drc_creepage_utils.cpp`
-and `drc_test_provider_creepage.cpp` at the 10.0.9 tag before changing the creepage checks.
+reference only and is not reused. Read `drc_creepage_utils.cpp` (including
+`CREEPAGE_GRAPH::GeneratePaths` and `CREEPAGE_GRAPH::Solve`) and
+`drc_test_provider_creepage.cpp` at the 10.0.9 tag before changing the creepage checks.
 
 #### 14. Creepage engine (done 2026-11-19)
 
@@ -1735,8 +1755,9 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
       copper is 0.149 mm apart. **Not matched.** Boards with creepage rules are generated
       without arc tracks until it is (a decision for Lee, section 3).
     - Touching copper (four seeds). Where two nets' copper touches or overlaps, KiCad reports
-      1 nm, 5 nm or, between overlapping rounded pads, 0.0315 mm; HyperDRC reports 0. The
-      comparison pairs our finding at exactly 0 with KiCad's of the same rule and nets.
+      1 nm, 5 nm or, between overlapping rounded pads, 0.0315 mm. HyperDRC
+      then reported 0. The comparison temporarily paired our zero with any
+      distance under the same rule and nets. See the public checks below.
 
     After that, seeds 0 to 399 all pass (119 of them with creepage rules; 87 creepage
     findings matched on the first 60 of those).
@@ -1823,8 +1844,10 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
         4.95 mm.
     - KiCad's order for a pair of arc tracks (by heap address); this takes the earlier
       conductor's first.
-    - KiCad's per-pair limit. A network uses the largest limit it serves, which can only add
-      candidates over a pair's own limit.
+  - *Search limit (item 21).* The original port used a per-pair limit for
+    conditional rules. For KiCad 10.0.9 the graph uses the largest minimum
+    across all rules when any creepage rule has a condition (`creep_target`).
+    Without conditions, the layer's placeholder constraint supplies the limit.
 - **Private board check (2026-12-27).** Item 4 supplies the per-item margins.
   The [job on pull request #30](https://github.com/lfarrand/hyperdrc/actions/runs/51839424098/job/160298909275)
   completed the comparison without creepage. The separate creepage command
@@ -1837,11 +1860,23 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   demos. In each model, both commands accepted 128 complete reports. They
   rejected six incomplete reports from the test boards and seven from the
   demos. This test did not use the private board.
+- **Public checks (2026-12-28).** KiCad 10.0.9 and HyperDRC matched all 109
+  creepage findings on the 48 fixtures with creepage rules. The 1 µm tolerance
+  includes its endpoints and applies at zero too. The earlier exception for
+  touching copper could hide any distance difference after the arc port.
+  Both report comparisons now keep the whole displayed net name, including
+  the index and suffix in `DATA[0]/EN` and `DATA[0]/CLK` (`creep_gap`).
+  In both models, `--only creepage` gave the same creepage findings as a full
+  run. See [the measurements](BENCHMARKS.md#creepage-on-public-fixtures).
 - **Still to do.**
-  - Check the pinned board in the physical model against both references.
-    An incomplete check cannot establish agreement.
-  - Record the elapsed time and peak memory in [BENCHMARKS.md](BENCHMARKS.md)
-    on the benchmark VM.
+  - Complete the physical check of `05f48ec` in the report-only `mps-board`
+    job and compare it with the sharded KiCad result and raster lower bounds.
+    Only summary numbers may leave the job. The pinned row now requires an
+    applied rule, a net pair and a search in each model. A missing rules file
+    or incomplete check cannot establish agreement.
+  - Record elapsed time and peak memory on the two-core benchmark VM in
+    [BENCHMARKS.md](BENCHMARKS.md). The 5 s figure is a target. Item 4
+    also remains open.
 - **Settled from item 14.**
   - Chorded arcs on walls: chords stay within 0.1 um of the arc (`kChordError`), so a wall's
     excess is negligible.
@@ -2548,10 +2583,12 @@ Thread-count invariance. TSan.
 
 The sweep on `6771b35` was before item 6. At eight threads, board construction took
 27.9% of the time on Jetson. Connectivity took 22.5% on vme-wren. The host was busy.
-Repeat the sweep on an idle host with item 6. Make each stage that does not scale
-and still takes more than 15% of the time at eight threads parallel.
+The [idle Intel sweep](BENCHMARKS.md#intel-core-i7-10710u-thread-sweep-on-2026-12-29)
+with item 6 found one stage over 15% that did not scale. Make board construction
+parallel. At eight threads it took 16.4% on Jetson and 19.8% on vme-wren.
 
-**Why:** All speed figures come from a 2-core machine. The effect of more cores is not known.
+**Why:** The first speed figures came from a 2-core machine. Measure which
+stages limit the speedup on machines with more cores.
 
 **Do:**
 - Add `tools/thread_sweep.py`: it runs 1 to N threads and records each stage time.
@@ -3538,7 +3575,7 @@ of ten sizes.
 KiCad 9 and KiCad 10 added item kinds that HyperDRC does not read. An item kind that is not read
 must give a note.
 
-#### 84. Backdrills and post-machined layers (in progress)
+#### 84. Backdrills and post-machined layers (done 2026-12-28)
 
 **Why:** KiCad 10 has backdrills and post-machining. A bore removes copper from layers. KiCad
 gives `track_on_post_machined_layer`, and KiCad 10.0.9 leaves backdrilled copper out of the
@@ -3556,7 +3593,14 @@ creepage graph.
 
 **Done when:** 0 missed and 0 extra for the type, and the fixture matches KiCad in creepage.
 
-#### 85. `track_not_centered_on_via` (in progress)
+**Result.** The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+matched the machined-layer findings and all 15 creepage paths on `backdrill`.
+The layer tests in `tests/test_machining.cpp` cover both sides of the stop
+layer. The `npth_via_clearance` regression from `3be9c226` matches the two
+pairs at 0.1 and 0.2 mm. HyperDRC still marks the report incomplete when
+nearby copper falls outside KiCad's bore checks.
+
+#### 85. `track_not_centered_on_via` (done 2026-12-28)
 
 **Why:** This finding type is new in KiCad 10.
 
@@ -3570,6 +3614,12 @@ creepage graph.
 
 **Done when:** 0 missed and 0 extra for the type, or the scope map says that KiCad does not give
 it.
+
+**Result.** KiCad 10.0.9 checks for exact equality in
+`drc_test_provider_connectivity.cpp`. One centred track clears the via on
+that layer. The `via_centre` project enables the check and both tools report
+12 errors. The [combined comparison](BENCHMARKS.md#public-board-comparison-on-2026-12-28)
+matches by track because KiCad can name a different connected via.
 
 #### 86. Item kinds that are not read give a note (done 2026-12-25)
 
@@ -3941,7 +3991,7 @@ report.
 Lee's KiCad projects call HyperDRC from continuous integration (CI). These items let other tools
 read its results.
 
-#### 104. DRC exclusions from the project file (in progress)
+#### 104. DRC exclusions from the project file (done 2026-12-29)
 
 **Why:** A user can exclude a finding in KiCad. The project file keeps the exclusions in
 `drc_exclusions`. HyperDRC reports each excluded finding as a new one.
@@ -3957,11 +4007,15 @@ a comment.
 
 **Done when:** The fixture matches KiCad's excluded and not excluded findings.
 
-**In progress.** `src/exclusions.cpp` reads the list.
+**Done.** `src/exclusions.cpp` reads the list.
 `src/kicad_marker.cpp` and `src/kicad_collide.cpp` find the position of KiCad's marker.
-`ExclusionPass` in `src/drc.cpp` compares each finding with the list. The checks in CI must still
-pass. The facts below were read in the source at the tag. `kicad-cli` confirmed the comparison, the
-marker positions and the severity.
+`ExclusionPass` in `src/drc.cpp` compares each finding with the list. The `exclusions` fixture
+matches KiCad 10.0.9 on the 15 excluded and 42 active findings in scope. The three new fixtures
+`exclusion_anchors`, `exclusion_shapes` and `courtyard_markers` have 35 excluded
+and five active findings. With the stored X coordinates increased by 1 nm,
+`kicad-cli --severity-exclusions` and HyperDRC accepted none of the markers
+on those three boards. See the [measurements](BENCHMARKS.md#project-exclusions-on-2026-12-29)
+and [remaining limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
 
 - *Comparison.* KiCad writes a text for each excluded finding: the type, the position of the marker
   in nm, and the uuids of the two items. A finding is excluded only when its own text is the same
@@ -3969,8 +4023,9 @@ marker positions and the severity.
   the opposite order are also a new finding, except for missing connections.
 - *Missing connections.* For `unconnected_items`, KiCad uses only the type and position.
   Each stored exclusion applies to one connection. A different tree of connections can
-  change which end supplies the marker. HyperDRC keeps an exclusion at the same position
-  or with the same two items unconfirmed.
+  change which end supplies the marker. For a unique source on a two-anchor net,
+  the smaller X, then Y, supplies the marker. HyperDRC checks for competing sources
+  and duplicate exclusions before accepting it.
 - *Routes.* The marker for a length, skew or via count is at the selected item.
   For an arc, this is the centre. For uncoupled length, KiCad uses the negative side
   of the pair if available. When KiCad can select different items in memory order,
@@ -3999,18 +4054,28 @@ marker positions and the severity.
   polygon at its first vertex. For a three-point footprint arc the marker is
   at the placed centre. In `rule_arc_properties` two exclusions match. A third
   marker is 1 nm away and the finding stays active.
-  Other footprint graphics, dimensions and table cells still need separate tests.
+  `exclusion_anchors` adds footprint circles, rectangles, Bezier curves and a dimension.
+  A table cell uses its own ID. KiCad omits the cell from the JSON list of items,
+  so a unit test pins the result of the CLI probe.
+- *Courtyards.* Missing courtyards and holes use the footprint and pad positions
+  respectively. Open lines use the width-adjusted midpoint of the gap. At zero
+  clearance, a simple overlap uses the first triangle collision after the shrink.
+- *Track ends.* The via or machined item must be unambiguous. KiCad tests the start
+  and end against the original machined item, then falls back to the chord midpoint.
+- *Copper and holes.* Graphics and custom pads keep the order of their parts.
+  Chamfered pads use the project tolerance. A rectangular fill can give both a
+  copper and a hole marker for the same via. A rectangular keepout uses its first
+  colliding triangle for a surface-mount pad.
 - *Arc clearance.* For a straight track that ends near a routed or drawn arc,
   HyperDRC can confirm a marker at the near end of the track or on the arc.
   In `arc_ties`, the two rotated footprints put one marker on each. Four
   exclusions match. A marker 1 nm away leaves the finding active.
-- *Not confirmed.* For other collisions with graphics or arcs, and for collisions
-  with zones, Bezier curves, rounded outlines,
-  chamfered pads and custom pads, HyperDRC does not calculate the marker. It also keeps
-  other creepage findings active.
-  KiCad can select one of several paths of equal length in the order of its graph.
-  Such a finding stays in the report and in the count, with `"exclusion_unconfirmed": true` and a
-  note. HyperDRC can thus count a finding that KiCad excludes.
+  On `large_arc` both stale markers stay active. KiCad accepts the corrected
+  positions on the shallow arc and on the track next to the nearly closed arc.
+- *Not confirmed.* Selection by memory order, uncertain rotations, tied paths
+  and unsupported collision geometry can still leave a named finding active.
+  HyperDRC gives it `"exclusion_unconfirmed": true` and a note. It can thus
+  count a finding that KiCad excludes.
 - *Rotated lines.* In `straight_graphics` the first point of a line has an
   X offset of 7,796 nm after rotation. A marker at 7,795 nm must leave
   the finding active. At a [rotation tie](BENCHMARKS.md#zone-queries-and-selection)
@@ -4041,7 +4106,7 @@ marker positions and the severity.
 - *Randomised parity.* Each generated project has exclusions for its tracks and vias. A third of
   them are 1 nm from the marker. The generated boards did not change.
 - *Fixtures.* `exclusions` has the cases that match and the cases that do not. `exclusion_pads` has
-  the five pad shapes that HyperDRC can calculate, and each type of hole. On 100 generated boards,
+  five pad shapes and each type of hole. On 100 generated boards,
   HyperDRC made an exclusion for each finding whose marker it can calculate. KiCad agreed on all
   1,204 findings that HyperDRC then excluded. When each second
   marker moved 1 nm, there was also no difference.
@@ -4283,6 +4348,17 @@ seeds 0 to 199 in four parts (`python_metamorphic_seeds_*`).
   compares all the values of a finding before it keeps one.
 
 #### 113. Code that no compared board runs (in progress)
+
+**Local result on 2026-12-29.** On Ubuntu 26.04 x86-64 with GCC 13.4.0 and
+KiCad 10.0.9, the 235 boards on `e53e08c` left 2,165 of 21,273 lines unrun.
+The previous limit was 2,219. Five more boards bring the count and the limit
+to 1,830 (8.6%). `creep_wall_paths` and `creep_round_board` cover 178 more
+lines in the creepage engine and board reader. `glyph_triangle` covers 86 in
+polygon handling, `arc_chord_shorts` covers 42 in the shape tests and
+`netclass_braces` covers 29 in net class patterns. Of the 227 fixtures, 50
+also run in physical mode for coverage only. The comparison with KiCad keeps
+`--creepage-kicad`. Use `--jobs 4` to run four boards at once locally.
+The default remains two.
 
 **Result on 2026-12-27.** The [coverage job on main](https://github.com/lfarrand/hyperdrc/actions/runs/52145053580/job/161242618292)
 ran 196 boards. They did not execute 1,860 of 18,223 lines of `src` (10.2%).

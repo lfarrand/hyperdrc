@@ -4,7 +4,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <random>
+#include <stdexcept>
 #include <sstream>
 
 #include "fixtures.hpp"
@@ -12,6 +14,8 @@
 #include "hd/connectivity.hpp"
 #include "hd/drc.hpp"
 #include "hd/dru.hpp"
+#include "hd/kicad_report.hpp"
+#include "hd/report.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -767,4 +771,86 @@ TEST_CASE("a pad near two edges of one footprint takes the first edge in drawing
     };
     CHECK(reported(a + b) == "first");
     CHECK(reported(b + a) == "second");
+}
+
+TEST_CASE("items survive a missing parent footprint in the checker and reports", "[drc][bounds]") {
+    Pcb pcb;
+    pcb.raw(R"((footprint "X" (layer F.Cu) (at 0 0)
+        (fp_text user "tiny" (layer F.Cu) (effects (font (size 0.2 0.2))))
+        (fp_line (start 0 0) (end 2 0) (layer F.Cu) (width 0.2))
+        (fp_line (start 0 0) (end 0 2) (layer Edge.Cuts) (width 0.1))
+        (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.4) (layers "*.Cu") (net 1))
+        (pad "2" smd rect (at 0.2 0) (size 1 1) (layers F.Cu) (net 2))
+        (zone (layer F.Cu) (keepout (pads not_allowed))
+              (polygon (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1))))))");
+    Board b = read_board(pcb.str());
+    REQUIRE(b.footprints.size() == 1);
+    REQUIRE(b.texts.size() == 1);
+    REQUIRE(b.graphics.size() == 1);
+    REQUIRE(b.edges.size() == 1);
+    REQUIRE(b.pads.size() == 2);
+    REQUIRE(b.zones.size() == 1);
+    SECTION("clear the parent list, leaving all five kinds of child behind") {
+        b.footprints.clear();
+    }
+    SECTION("a nonempty list can also be too short") {
+        b.texts[0].footprint = b.graphics[0].footprint = b.edges[0].footprint = 1;
+        b.pads[0].footprint = b.pads[1].footprint = b.zones[0].footprint = 1;
+    }
+    auto rules = quiet_rules();
+    rules.edge_clearance = 100000;
+    rules.custom = std::make_shared<RuleFile>(parse_rule_file(
+        R"((version 1) (rule tiny (condition "!A.Locked") (constraint text_height (min 1mm))))", {}));
+    REQUIRE(rules.custom->errors.empty());
+    const auto result = run_drc(b, rules);
+    CHECK(count(result, vt::kTextHeight) == 1);
+    CHECK(count(result, vt::kShorting) >= 1);
+    CHECK(count(result, vt::kNotAllowed) == 2);
+    std::ostringstream json;
+    write_json(json, b, rules, result, "missing-parent");
+    CHECK(json.str().find("? pad 1") != std::string::npos);
+    CHECK_FALSE(make_kicad_report(b, rules, result, "missing-parent").violations.empty());
+}
+
+TEST_CASE("invalid board indices fail before derived tables use them", "[drc][bounds]") {
+    Pcb pcb;
+    pcb.edge_rect(0, 0, 10, 10).segment(1, 1, 2, 1, 0.2, "F.Cu", "GND").via(2, 1, 1, 0.4, "GND");
+    pcb.raw(R"((footprint "X" (layer F.Cu) (at 1 1)
+                (pad "1" smd rect (size 1 1) (layers F.Cu) (net 1))))");
+    Board b = read_board(pcb.str());
+    auto& fp = b.footprints.at(0);
+    SECTION("pad vector shortened") { b.pads.clear(); }
+    SECTION("negative start") { fp.first_pad = -1; }
+    SECTION("negative count") { fp.pad_count = -1; }
+    SECTION("signed overflow") { fp.first_pad = std::numeric_limits<int>::max(); }
+    SECTION("track net") { b.tracks.at(0).net = -1; }
+    SECTION("via net") { b.vias.at(0).net = static_cast<int>(b.nets.size()); }
+    SECTION("pad net") { b.pads.at(0).net = 42; }
+    SECTION("zone net") { b.zones.emplace_back().net = 42; }
+    SECTION("graphic net") { b.graphics.emplace_back().net = 42; }
+    SECTION("deleted net table") { b.nets.clear(); }
+    SECTION("outline index") { b.edges.at(0).item = -1; }
+    SECTION("layer count") { b.tech_layers.clear(); b.enabled_other_layers = 1; }
+    SECTION("missing pad shape") { b.pads.at(0).copper.clear(); }
+    SECTION("padstack index") { b.pads.at(0).layer_shape = {1}; }
+    CHECK_THROWS_AS(run_drc(b, quiet_rules()), std::invalid_argument);
+}
+
+TEST_CASE("reports reject stale item and split cluster zone indices", "[drc][bounds]") {
+    Board b;
+    const int net = b.net_id("N");
+    b.zones.resize(1);
+    DrcResult result;
+    std::ostringstream json;
+    SECTION("split cluster zone") {
+        result.split_clusters.push_back({net, {}, {1}});
+    }
+    SECTION("zone finding") {
+        auto& v = result.violations.emplace_back();
+        v.type = vt::kClearance;
+        v.severity = "error";
+        v.items = {{ItemKind::Zone, 0}, {ItemKind::Zone, 1}};
+        CHECK_THROWS_AS(make_kicad_report(b, {}, result, "stale"), std::out_of_range);
+    }
+    CHECK_THROWS_AS(write_json(json, b, {}, result, "stale"), std::out_of_range);
 }

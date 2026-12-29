@@ -482,7 +482,7 @@ public:
             else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly" || h == "gr_curve") read_graphic(c);
             else if (h == "gr_text" || h == "gr_text_box") {
                 read_text_layer(c);
-                if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) unread("text", c.line);
+                if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) unread("text", c.line, reads::kText);
                 if (b_.read & reads::kText) read_text(c, -1, Placement{});
             } else if (unchecked_kind(h)) {
                 read_text_layer(c);
@@ -1690,7 +1690,7 @@ private:
     void add_copper_graphic(const SNode& n, int layer, int footprint, const Placement& place) {
         if (const auto* fill = n.find("fill"); fill && (fill->size() < 2 || fill->items[1].is_list)) {
             if (footprint < 0) b_.unread_connections = true;
-            unread("graphic with an unsupported fill", n.line);
+            unread("graphic with an unsupported fill", n.line, reads::kCopperGraphics);
             return;
         }
         CopperGraphic g;
@@ -1699,7 +1699,7 @@ private:
         g.copper = build_graphic_copper(g.geom);
         if (g.copper.parts.empty()) {
             if (footprint < 0) b_.unread_connections = true;
-            unread("graphic without copper geometry", n.line);
+            unread("graphic without copper geometry", n.line, reads::kCopperGraphics);
             return;
         }
         g.layer = layer;
@@ -1715,7 +1715,8 @@ private:
     }
 
     // Copper that no check reads: it is counted and noted, and the board is not proven clean.
-    void unread(std::string_view what, int line) {
+    void unread(std::string_view what, int line, Reads kind) {
+        b_.copper_graphics_not_checked += kind == reads::kCopperGraphics;
         ++b_.unread_copper;
         ++b_.items_not_checked;
         notes_.add(std::string(what) + " on copper layers not checked yet", line);
@@ -1788,7 +1789,7 @@ private:
     // below the symbol. KiCad puts a table without a layer on F.Cu, and the others not.
     void read_unchecked(const SNode& n, std::string_view owner) {
         if (!on_copper(n) && !(n.head() == "table" && !n.find("layer"))) return;
-        unread(std::string(owner) + n.head() + "s", n.line);
+        unread(std::string(owner) + n.head() + "s", n.line, reads::kText);
     }
 
     // A dimension is a PCB_TEXT even if the file gives no text style.
@@ -3460,6 +3461,7 @@ private:
         fp.tie_copper_count = static_cast<int>(b_.net_tie_copper.size()) - fp.first_tie_copper;
         for (std::size_t i = first_disabled; i < b_.disabled_items.size(); ++i)
             b_.disabled_items[i].label += " of " + (fp.reference.empty() ? std::string("?") : fp.reference);
+        b_.copper_graphics_not_checked += copper_graphics;
         b_.unread_copper += copper_graphics + copper_text;
         b_.items_not_checked += copper_graphics + copper_text;
         if (copper_graphics) notes_.add("footprint graphics on copper layers not checked yet", n.line);

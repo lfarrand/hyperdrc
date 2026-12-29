@@ -240,6 +240,19 @@ TEST_CASE("Outline thickness checks topology before it compares areas", "[text]"
     CHECK_FALSE(polyset::thin_glyph(rectangle(100000, 1000000), 90001));
 }
 
+TEST_CASE("An inscribed hole changes KiCad's glyph topology even at a zero offset", "[text][polyset]") {
+    polyset::Region glyph{{{0, 0}, {4000000, 0}, {4000000, 4000000}, {0, 4000000}},
+                          {{{0, 4000000}, {4000000, 400000}, {400000, 0}}}};
+    // Ordinary polygon operations must still repair the misplaced hole.
+    const auto repaired = polyset::offset({glyph}, 0, polyset::Join::Square);
+    REQUIRE(repaired.size() == 1);
+    CHECK(repaired.front().holes.size() == 1);
+    CHECK(polyset::thin_glyph(glyph, 1));
+    glyph.holes[0][1].x -= 100000;
+    glyph.holes[0][2].y += 100000;
+    CHECK_FALSE(polyset::thin_glyph(glyph, 1));
+}
+
 TEST_CASE("Only a cache that KiCad keeps can decide outline thickness", "[text]") {
     const std::string glyph = "(polygon (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)))";
     auto unchecked = [&](std::string text, std::string cache, std::string suffix = "") {

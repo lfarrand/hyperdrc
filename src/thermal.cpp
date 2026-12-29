@@ -217,6 +217,8 @@ std::vector<kicad_int::P> crossings(const Polygon& fill, const Polygon& pad, boo
 
 Spokes count_spokes(const Board& b, const CopperGraph& graph, std::size_t pad, const Zone& zone,
                     const std::vector<IslandState>& states, int layer, double gap, double minimum, double error) {
+    if (pad >= b.pads.size() || pad >= graph.pads || states.size() != zone.fills.size())
+        return Spokes{0, 0, {}, true};
     const auto& p = b.pads[pad];
     const auto& copper = p.copper_on(layer);
     Spokes result;
@@ -256,7 +258,7 @@ Spokes count_spokes(const Board& b, const CopperGraph& graph, std::size_t pad, c
             const auto& node = graph.nodes[id];
             if (node.kind != CopperKind::Track && node.kind != CopperKind::Via) continue;
             const bool via = node.kind == CopperKind::Via;
-            const Vec a = via ? b.vias[node.index].at : b.tracks[node.index].a;
+            const Vec a = via ? b.vias.at(node.index).at : b.tracks.at(node.index).a;
             const Vec end = via ? a : b.tracks[node.index].b;
             if (outline.contains(a) ? on_fill(end) : outline.contains(end) && on_fill(a)) ++result.count;
         }

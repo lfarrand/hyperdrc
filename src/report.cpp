@@ -77,35 +77,35 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
     auto net = [&](int n) { return n >= 0 && static_cast<std::size_t>(n) < b.nets.size() ? b.nets[static_cast<std::size_t>(n)] : std::string(); };
     switch (r.kind) {
         case ItemKind::Track: {
-            const Track& t = b.tracks[static_cast<std::size_t>(r.index)];
+            const Track& t = b.tracks.at(r.index);
             i = {t.arc ? "arc" : "track", net(t.net), t.uuid, layer_name(b, t.layer), t.line, ""};
             break;
         }
         case ItemKind::Via: {
-            const Via& v = b.vias[static_cast<std::size_t>(r.index)];
+            const Via& v = b.vias.at(r.index);
             i = {"via", net(v.net), v.uuid, layer_name(b, v.layer_from) + "-" + layer_name(b, v.layer_to), v.line, ""};
             break;
         }
         case ItemKind::Edge: {
-            const EdgeSeg& e = b.edges[static_cast<std::size_t>(r.index)];
+            const EdgeSeg& e = b.edges.at(r.index);
             i = {"edge", "", e.uuid, "Edge.Cuts", e.line, ""};
             break;
         }
         case ItemKind::Pad: {
-            const Pad& p = b.pads[static_cast<std::size_t>(r.index)];
+            const Pad& p = b.pads.at(r.index);
             std::string layers;
             for (std::size_t l = 0; l < b.copper_layers.size(); ++l) {
                 if (!p.on_layer(static_cast<int>(l))) continue;
                 if (layers.empty()) layers = b.copper_layers[l];
                 else layers = layers.substr(0, layers.find('-')) + "-" + b.copper_layers[l];
             }
-            const Footprint& f = b.footprints[static_cast<std::size_t>(p.footprint)];
-            std::string label = (f.reference.empty() ? std::string("?") : f.reference) + " pad " + (p.number.empty() ? "(hole)" : p.number);
+            const auto* fp = b.footprint_at(p.footprint);
+            std::string label = (!fp || fp->reference.empty() ? std::string("?") : fp->reference) + " pad " + (p.number.empty() ? "(hole)" : p.number);
             i = {"pad", net(p.net), p.uuid, layers, p.line, label};
             break;
         }
         case ItemKind::Zone: {
-            const Zone& z = b.zones[static_cast<std::size_t>(r.index)];
+            const Zone& z = b.zones.at(r.index);
             std::string layers;
             for (std::size_t l = 0; l < b.copper_layers.size(); ++l)
                 if (l < 64 && (z.layers >> l & 1u)) layers += (layers.empty() ? "" : ",") + b.copper_layers[l];
@@ -116,7 +116,7 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             break;
         }
         case ItemKind::Footprint: {
-            const Footprint& f = b.footprints[static_cast<std::size_t>(r.index)];
+            const Footprint& f = b.footprints.at(r.index);
             const std::string side = f.back ? (b.copper_layers.empty() ? "" : b.copper_layers.back()) : layer_name(b, 0);
             i = {"footprint", "", f.uuid, side, f.line, f.reference.empty() ? "footprint" : "footprint " + f.reference};
             break;
@@ -140,16 +140,15 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             i.kind = "board";
             break;
         case ItemKind::Text: {
-            const Text& t = b.texts[static_cast<std::size_t>(r.index)];
+            const Text& t = b.texts.at(r.index);
             i = {"text", "", t.uuid, layer_name(b, t.layer), t.line, ""};
             break;
         }
         case ItemKind::Graphic: {
-            const CopperGraphic& g = b.graphics[static_cast<std::size_t>(r.index)];
+            const CopperGraphic& g = b.graphics.at(r.index);
             std::string label = "graphic";
-            if (g.footprint >= 0) {
-                const std::string& ref = b.footprints[static_cast<std::size_t>(g.footprint)].reference;
-                label = (ref.empty() ? std::string("?") : ref) + " graphic " + g.kind;
+            if (const auto* fp = b.footprint_at(g.footprint)) {
+                label = (fp->reference.empty() ? std::string("?") : fp->reference) + " graphic " + g.kind;
             }
             i = {"graphic", net(g.net), g.uuid, g.layer < 0 ? g.disabled_layer : layer_name(b, g.layer), g.line, label};
             break;
@@ -390,7 +389,7 @@ std::string describe(const Board& b, const Violation& v) {
     else if (v.type == vt::kMirroredFront) s << "mirrored text";
     else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
     else if (v.type == vt::kTextThickness && !v.items.empty() && v.items.front().kind == ItemKind::Text &&
-             b.texts[static_cast<std::size_t>(v.items.front().index)].outline)
+             b.texts.at(v.items.front().index).outline)
         s << "outline font has insufficient stroke weight for a minimum of " << mm(v.required) << " mm";
     else if (v.type == vt::kShorting && !v.rule_label.empty()) s << "joins pads that are not in one net-tie group";
     else if (v.type == vt::kIsolated) s << "zone fill has no path to a pad";
@@ -512,6 +511,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"items_not_checked\": " << b.items_not_checked
        << ", \"parity_unchecked\": " << r.parity_unchecked
        << ", \"pads_not_checked\": " << r.pads_unchecked << ", \"net_ties_not_checked\": " << r.net_ties_unchecked
+       << ", \"copper_graphics_not_checked\": " << b.copper_graphics_not_checked
        << ", \"courtyards_not_checked\": " << r.courtyards_unchecked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
@@ -563,7 +563,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
             if (!c.zone_links.empty()) {
                 os << "], \"zone_links\": [";
                 for (std::size_t k = 0; k < c.zone_links.size(); ++k)
-                    os << (k ? ", " : "") << json_string(b.zones[c.zone_links[k]].uuid);
+                    os << (k ? ", " : "") << json_string(b.zones.at(c.zone_links[k]).uuid);
             }
             os << "]}";
         }

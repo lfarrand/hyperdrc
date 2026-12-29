@@ -718,6 +718,57 @@ TEST_CASE("creepage: a rule that sets only a maximum doesn't hide an earlier min
     }
 }
 
+TEST_CASE("creepage: a Bezier contributes to KiCad's midpoint test only", "[creepage][drc]") {
+    auto run = [](bool lens, int left, bool kicad, bool reverse = false) {
+        Pcb p(false);
+        p.edge_rect(0, 0, 20, 20);
+        p.raw(lens ? R"((gr_curve (pts (xy 10 9) (xy 9 9) (xy 9 11) (xy 10 11)) (layer "Edge.Cuts")))"
+                   : R"((gr_line (start 10 9) (end 10 11) (layer "Edge.Cuts")))");
+        p.raw(R"((gr_curve (pts (xy 10 9) (xy 11 9) (xy 11 11) (xy 10 11)) (layer "Edge.Cuts")))");
+        p.via(left, 10, 1, 0.3, "HV").via(12, 10, 1, 0.3, "LV");
+        Board b = read_board(p.str());
+        if (reverse) std::reverse(b.edges.begin(), b.edges.end());
+        return creepage(check(b, with_rules(b, kHv), kicad));
+    };
+    // The straight side blocks the direct step and supplies both endpoints.
+    for (bool reverse : {false, true}) {
+        const auto bent = run(false, 8, true, reverse);
+        REQUIRE(bent.size() == 1);
+        CHECK(bent.front().actual == Approx(3472136).margin(1));
+    }
+    const auto physical = run(false, 8, false);
+    REQUIRE(physical.size() == 1);
+    CHECK(physical.front().actual == Approx(3484244).margin(1));
+    // Two Beziers give no corners. The midpoint is in the hole at x=10,
+    // on the board at x=9. The physical path still has to go around it.
+    CHECK(run(true, 8, true).empty());
+    const auto direct = run(true, 6, true);
+    REQUIRE(direct.size() == 1);
+    CHECK(direct.front().actual == Approx(5 * MM));
+    const auto around = run(true, 6, false);
+    REQUIRE(around.size() == 1);
+    CHECK(around.front().actual > 5 * MM);
+}
+
+TEST_CASE("creepage: KiCad tests a step across a Bezier notch against the outer outline", "[creepage][drc]") {
+    auto run = [](int left) {
+        Pcb p(false);
+        p.raw(R"((gr_line (start 0 0) (end 9 0) (layer "Edge.Cuts"))
+                 (gr_curve (pts (xy 9 0) (xy 9 4) (xy 11 4) (xy 11 0)) (layer "Edge.Cuts"))
+                 (gr_line (start 11 0) (end 20 0) (layer "Edge.Cuts"))
+                 (gr_line (start 20 0) (end 20 20) (layer "Edge.Cuts"))
+                 (gr_line (start 20 20) (end 0 20) (layer "Edge.Cuts"))
+                 (gr_line (start 0 20) (end 0 0) (layer "Edge.Cuts")))");
+        p.via(left, 1.5, 1, 0.3, "HV").via(12, 1.5, 1, 0.3, "LV");
+        const Board b = read_board(p.str());
+        return creepage(check(b, with_rules(b, kHv), true));
+    };
+    CHECK(run(8).empty());
+    const auto direct = run(6);
+    REQUIRE(direct.size() == 1);
+    CHECK(direct.front().actual == Approx(5 * MM));
+}
+
 TEST_CASE("creepage: a round board drawn as two arcs has its cutout", "[creepage][drc][review]") {
     auto run = [&](const std::string& outline) {
         Pcb p(false);

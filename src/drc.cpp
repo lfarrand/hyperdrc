@@ -733,7 +733,9 @@ struct Checker {
 
     // The group a condition sees an item in: its own, else its footprint's (KiCad's memberOfGroup).
     int group_of(int own, int footprint) const {
-        return own >= 0 || footprint < 0 ? own : board.footprints[static_cast<std::size_t>(footprint)].group;
+        if (own >= 0) return own;
+        const auto* fp = board.footprint_at(footprint);
+        return fp ? fp->group : own;
     }
 
     std::map<std::size_t, PathChanges> path_changes;
@@ -853,7 +855,8 @@ struct Checker {
 
     // The copper layer of a footprint's side.
     int side_layer(int footprint) const {
-        return board.footprints[static_cast<std::size_t>(footprint)].back ? static_cast<int>(board.copper_layers.size()) - 1 : 0;
+        const auto* fp = board.footprint_at(footprint);
+        return fp && fp->back ? static_cast<int>(board.copper_layers.size()) - 1 : 0;
     }
 
     RuleItem pad_item(std::size_t i) const {
@@ -867,7 +870,7 @@ struct Checker {
         it.layers = p.layers | p.disabled;
         it.absent_inner = p.absent_inner;
         // KiCad's pads have no Layer of their own: A.Layer finds their footprint's.
-        if (p.footprint >= 0) it.layer = side_layer(p.footprint);
+        if (const auto* fp = board.footprint_at(p.footprint)) it.layer = fp->back ? static_cast<int>(board.copper_layers.size()) - 1 : 0;
         else if (std::popcount(p.layers) == 1) it.layer = lowest_layer(p.layers);
         it.footprint = p.footprint;
         it.pad_type = static_cast<int>(p.attr);
@@ -934,8 +937,6 @@ struct Checker {
         } else {
             it.unknown |= unknown::kWidth;
         }
-        it.footprint = e.footprint;
-        it.group = group_of(e.group, e.footprint);
         return it;
     }
 
@@ -1035,7 +1036,8 @@ struct Checker {
     // A pad's own clearance override, or its footprint's (PAD::GetClearanceOverrides).
     std::optional<double> override_of(const Pad& p) const {
         if (p.clearance) return p.clearance;
-        return board.footprints[static_cast<std::size_t>(p.footprint)].clearance;
+        const auto* fp = board.footprint_at(p.footprint);
+        return fp ? fp->clearance : std::nullopt;
     }
 
     // The largest clearance a pad or footprint override can require.
@@ -1276,6 +1278,8 @@ struct Checker {
         }
         for (std::size_t i = 0; i < board.edges.size(); ++i) {
             const EdgeSeg& e = board.edges[i];
+            if (e.item < 0 || static_cast<std::size_t>(e.item) >= std::max(board.edges.size(), board.edge_shapes.size()))
+                throw std::invalid_argument("invalid outline item index");
             if (static_cast<std::size_t>(e.item) >= first_edge.size()) first_edge.resize(static_cast<std::size_t>(e.item) + 1, -1);
             if (first_edge[static_cast<std::size_t>(e.item)] < 0) first_edge[static_cast<std::size_t>(e.item)] = static_cast<int>(i);
             Shape s;
@@ -1474,9 +1478,10 @@ struct Checker {
         graphic_ties.assign(board.graphics.size(), {});
         for (std::size_t i = 0; i < board.graphics.size(); ++i) {
             const CopperGraphic& g = board.graphics[i];
-            if (g.footprint < 0 || g.layer < 0) continue;
-            const Footprint& f = board.footprints[static_cast<std::size_t>(g.footprint)];
-            if (!f.is_net_tie()) continue;
+            if (g.layer < 0) continue;
+            const auto* fp = board.footprint_at(g.footprint);
+            if (!fp || !fp->is_net_tie()) continue;
+            const Footprint& f = *fp;
             for (int p = f.first_pad; p < f.first_pad + f.pad_count; ++p) {
                 bool meets = false;
                 pad_cores(p, g.layer, [&](const CoreShape& core) {
@@ -1900,7 +1905,7 @@ struct Checker {
             const Pad& pad = board.pads[static_cast<std::size_t>(p)];
             if (!pad.on_layer(g.layer)) continue;
             if (pad.net == net) return true;
-            const Footprint& f = board.footprints[static_cast<std::size_t>(g.footprint)];
+            const Footprint& f = board.footprints.at(g.footprint);
             const int group = f.net_tie_group(pad.number);
             if (group < 0) continue;
             for (int q = f.first_pad; q < f.first_pad + f.pad_count; ++q) {
@@ -2313,9 +2318,9 @@ struct Checker {
         int parent = -1;
         if (const Pad* cp = pad_of(colliding)) parent = cp->footprint;
         else if (colliding.src == ItemKind::Graphic) parent = board.graphics[static_cast<std::size_t>(colliding.src_index)].footprint;
-        if (parent < 0) return false;
-        const Footprint& f = board.footprints[static_cast<std::size_t>(parent)];
-        if (!f.is_net_tie()) return false;
+        const auto* fp = board.footprint_at(parent);
+        if (!fp || !fp->is_net_tie()) return false;
+        const Footprint& f = *fp;
         for (int i = f.first_pad; i < f.first_pad + f.pad_count; ++i) {
             const Pad& p = board.pads[static_cast<std::size_t>(i)];
             if (p.net != net || f.net_tie_group(p.number) < 0) continue;
@@ -2346,7 +2351,8 @@ struct Checker {
             int fp = -1;
             if (const Pad* cp = pad_of(s)) fp = cp->footprint;
             else if (s.src == ItemKind::Graphic) fp = board.graphics[static_cast<std::size_t>(s.src_index)].footprint;
-            return fp >= 0 && board.footprints[static_cast<std::size_t>(fp)].is_net_tie();
+            const auto* f = board.footprint_at(fp);
+            return f && f->is_net_tie();
         };
         if (!in_net_tie(a) && !in_net_tie(b)) return false;
 
@@ -2633,9 +2639,10 @@ struct Checker {
             if (!test_clearance && !test_shorts) return;
             if (!both_pads && !test_tracks) return;
             if (both_pads && pa->footprint == pb->footprint) {
-                const Footprint& f = board.footprints[static_cast<std::size_t>(pa->footprint)];
-                const int g = f.net_tie_group(pa->number);
-                if (g >= 0 && g == f.net_tie_group(pb->number)) return;  // a net tie
+                if (const auto* fp = board.footprint_at(pa->footprint)) {
+                    const int g = fp->net_tie_group(pa->number);
+                    if (g >= 0 && g == fp->net_tie_group(pb->number)) return;  // a net tie
+                }
                 if (same_logical_pad(*pa, *pb)) {
                     // One logical pad: its copper must be on one net (it is reported wherever
                     // KiCad looks: logical_reach; see logical_pads). KiCad tests a pair from
@@ -2993,10 +3000,11 @@ struct Checker {
         bool complete = true;
         // Annular ring, on each distinct copper shape of the pad.
         std::vector<const Pad*> same;
-        const Footprint& f = board.footprints[static_cast<std::size_t>(p.footprint)];
-        for (int k = f.first_pad; k < f.first_pad + f.pad_count; ++k)
-            if (static_cast<std::size_t>(k) != i && board.pads[static_cast<std::size_t>(k)].number == p.number)
-                same.push_back(&board.pads[static_cast<std::size_t>(k)]);
+        if (const auto* fp = board.footprint_at(p.footprint)) {
+            for (int k = fp->first_pad; k < fp->first_pad + fp->pad_count; ++k)
+                if (static_cast<std::size_t>(k) != i && board.pads[static_cast<std::size_t>(k)].number == p.number)
+                    same.push_back(&board.pads[static_cast<std::size_t>(k)]);
+        }
         const BBox mine = pad_box(p);
         // The layers KiCad looks at (ForEachUniqueLayer): a padstack's layer that this board
         // doesn't have is one of them.
@@ -3673,8 +3681,8 @@ struct Checker {
     std::string keepout_name(std::size_t zi) const {
         const Zone& z = board.zones[zi];
         std::string s = z.name.empty() ? "keepout area" : "keepout area '" + z.name + "'";
-        if (z.footprint >= 0) {
-            const std::string& ref = board.footprints[static_cast<std::size_t>(z.footprint)].reference;
+        if (const auto* fp = board.footprint_at(z.footprint)) {
+            const std::string& ref = fp->reference;
             s += " of " + (ref.empty() ? std::string("?") : ref);
         }
         return s;
@@ -3691,7 +3699,10 @@ struct Checker {
             case ItemKind::Graphic: return graphic_position(board.graphics[i].geom);
             case ItemKind::Zone:
                 if (!board.zones[i].outline.empty() && !board.zones[i].outline[0].empty()) return board.zones[i].outline[0][0];
-                if (!board.zones[i].fills.empty()) return board.zones[i].fills[0].poly.rings()[0][0];
+                if (!board.zones[i].fills.empty()) {
+                    const auto& rings = board.zones[i].fills.front().poly.rings();
+                    if (!rings.empty() && !rings.front().empty()) return rings.front().front();
+                }
                 return {};
             case ItemKind::Outline:
             case ItemKind::EdgeText:
@@ -4311,7 +4322,10 @@ struct Checker {
                 const std::size_t si = ni / per_sheet, oi = ni % per_sheet;
                 const CreepSheet& sheet = sheets[si];
                 creep::Surface b;
-                if (oi < no) b.outline = body.outlines[oi];
+                if (oi < no) {
+                    b.outline = body.outlines[oi];
+                    b.outline_beziers = body.outline_beziers[oi];
+                }
                 b.obstacles = body.holes;
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;
@@ -4993,7 +5007,7 @@ struct Checker {
             const CourtyardRegion& yard = region[side][static_cast<std::size_t>(f)];
             if (yard.empty()) return false;
             Requirement q;
-            if (!clearance(f, pad.footprint, side, q)) return false;
+            if (board.footprint_at(pad.footprint) && !clearance(f, pad.footprint, side, q)) return false;
             const kicad_int::P a{std::llround(pad.hole.a.x), std::llround(pad.hole.a.y)}, b{std::llround(pad.hole.b.x), std::llround(pad.hole.b.y)};
             return yard.squared_distance(a, b, std::llround(pad.hole.radius)).has_value();
         };
@@ -5684,7 +5698,7 @@ struct Checker {
                 }
                 if (ref.kind == ItemKind::Track) {
                     const int group = board.tracks[ref.index].group;
-                    if (group < 0 || !board.groups[group].tuning) side.tracks.push_back(ref.index);
+                    if (static_cast<std::size_t>(group) >= board.groups.size() || !board.groups[group].tuning) side.tracks.push_back(ref.index);
                 }
             };
             if (has_gap && (check_gap || !named_gap)) add("", {});
@@ -5951,10 +5965,11 @@ struct Checker {
     std::optional<std::pair<double, Resolved>> thermal_rules(std::size_t zi, std::size_t pi, Resolve resolve) {
         const auto& z = board.zones[zi];
         const auto& p = board.pads[pi];
+        const auto* parent = board.footprint_at(p.footprint);
         auto inherited = [&](Constraint c) -> Resolved {
             if (!custom[static_cast<int>(c)]) return {};
             auto r = resolve(c, pad_key[pi]);
-            if (r.rule < 0 && p.footprint >= 0) {
+            if (r.rule < 0 && parent) {
                 const int fp = footprint_key(p.footprint);
                 r = resolve(c, fp);
             }
@@ -5962,7 +5977,7 @@ struct Checker {
         };
         double mode = p.zone_connect;
         if (mode < 0) {
-            const int fp = p.footprint < 0 ? -1 : board.footprints[p.footprint].zone_connect;
+            const int fp = parent ? parent->zone_connect : -1;
             mode = inherited(Constraint::ZoneConnection).min.value_or(fp < 0 ? z.zone_connect : fp);
         }
         if (mode != 1 && !(mode == 3 && p.attr == PadAttr::PTH)) return std::nullopt;
@@ -6146,7 +6161,7 @@ struct Checker {
             for (const auto& [net, ids] : by_net) {
                 auto length = measure_length(board, flash, rules, ids);
                 if (!length) ++res.net_lengths_unchecked;
-                measured.push_back({net, board.nets[static_cast<std::size_t>(net)], &ids, length});
+                measured.push_back({net, world.net_name(net), &ids, length});
             }
             if (want_len) {
                 for (const auto& m : measured) {
@@ -6527,6 +6542,7 @@ class CheckerRules : public MarkerRules {
 public:
     CheckerRules(const Checker& ck, bool all_errors) : ck_(ck), cache_(ck.make_cache()) {
         epsilon = std::llround(ck.rules.epsilon);
+        max_error = ck.rules.max_error;
         shorts = ck.test_shorts;
         clearances = ck.test_clearance;
         holes = ck.rules.severity(vt::kHoleClearance) != "ignore";
@@ -6565,6 +6581,7 @@ private:
         if (r.kind == ItemKind::Track) s.net = ck_.flash.track_net[i], s.rkey = ck_.track_key[i];
         else if (r.kind == ItemKind::Via) s.net = ck_.flash.via_net[i], s.rkey = ck_.via_key[i];
         else if (r.kind == ItemKind::Pad) s.net = ck_.board.pads[i].net, s.rkey = ck_.pad_key[i];
+        else if (r.kind == ItemKind::Graphic) s.net = ck_.flash.graphic_net[i], s.rkey = ck_.graphic_key[i];
         else s.rkey = ck_.edge_key[i];
         return s;
     }
@@ -6575,13 +6592,17 @@ private:
 // stand for more than one marker of KiCad; it is excluded when each of them is.
 class ExclusionPass {
 public:
-    ExclusionPass(const Checker& ck, bool all_track_errors)
-        : board_(ck.board), list_(ck.rules.exclusions), barred_(ck.barred), rules_(ck, all_track_errors), find_(ck.board, ck.flash, rules_) {
+    ExclusionPass(const Checker& ck, bool all_track_errors, const std::vector<SplitCluster>& clusters)
+        : board_(ck.board), list_(ck.rules.exclusions), barred_(ck.barred), rules_(ck, all_track_errors), find_(ck.board, ck.flash, rules_), flash_(ck.flash) {
         for (std::size_t i = 0; i < list_.size(); ++i) {
-            if (list_[i].type == vt::kUnconnected) open_positions_.emplace(list_[i].x, list_[i].y);
+            if (list_[i].type == vt::kUnconnected) {
+                const auto pos = std::pair{list_[i].x, list_[i].y};
+                if (!open_positions_.emplace(pos, static_cast<int>(i)).second) open_positions_[pos] = Violation::kUnconfirmed;
+            }
             by_item_[list_[i].main].push_back(static_cast<int>(i));
             if (list_[i].aux != list_[i].main && list_[i].aux != kNilUuid) by_item_[list_[i].aux].push_back(static_cast<int>(i));
         }
+        if (!open_positions_.empty()) index_connections(clusters);
         if (std::any_of(list_.begin(), list_.end(), [](const Exclusion& e) { return e.type == vt::kCreepage; })) index_pad_paths();
         for (std::size_t i = 0; i < barred_.size(); ++i) barred_by_[ref_key(barred_[i].first)].push_back(i);
     }
@@ -6613,36 +6634,70 @@ public:
                 if (v.type == vt::kStarved && e.layer != board_.copper_layers.at(static_cast<std::size_t>(v.layer))) continue;
                 if (((e.main == a && e.aux == b) || (e.main == b && e.aux == a)) && covers(v, e.type)) named.push_back(i);
             }
+        // CONNECTIVITY stops at the first qualifying neighbour in memory order.
+        // An exclusion may name a different neighbour from the one we report.
+        if (v.type == vt::kViaCentre || v.type == vt::kPostMachined) {
+            const auto it = by_item_.find(a);
+            if (it == by_item_.end()) return Violation::kNotExcluded;
+            auto candidate = [&](ItemRef item) {
+                const auto id = item_uuid(board_, item);
+                for (int i : it->second) {
+                    const auto& e = list_[static_cast<std::size_t>(i)];
+                    if (e.type == v.type && e.main == a && e.aux == id) return true;
+                }
+                return false;
+            };
+            if (v.type == vt::kViaCentre) {
+                const int track = v.items[0].index;
+                const auto& links = flash_.track_vias;
+                auto first = std::lower_bound(links.begin(), links.end(), std::pair{track, 0});
+                for (; first != links.end() && first->first == track; ++first)
+                    if (first->second != v.items[1].index && (candidate(v.items[1]) || candidate({ItemKind::Via, first->second})))
+                        return Violation::kUnconfirmed;
+            } else if (v.items.size() > 2) {
+                return std::any_of(v.items.begin() + 1, v.items.end(), candidate) ? Violation::kUnconfirmed : Violation::kNotExcluded;
+            }
+        }
         if (v.type == vt::kUnconnected) {
             // BOARD::ResolveDRCExclusions consumes one marker at the source
             // position, regardless of the IDs. A different tree or direction
             // can change that position and which edge consumes the marker.
+            const auto known = sources_.find(v.nets.front());
+            if (known != sources_.end()) {
+                const auto it = open_positions_.find(known->second);
+                return it == open_positions_.end() ? Violation::kNotExcluded : it->second;
+            }
             const auto pos = whole(v.pos);
             return !named.empty() || open_positions_.contains({pos.x, pos.y}) ? Violation::kUnconfirmed : Violation::kNotExcluded;
         }
         if (!named.empty()) {
             if (v.items.size() > 2) return Violation::kUnconfirmed;
+            if (v.type == vt::kCourtyardsOverlap) {
+                if (v.required != 0 || a == b || a.empty() || b.empty() || a == kNilUuid || b == kNilUuid)
+                    return Violation::kUnconfirmed;
+                ItemRef first = v.items[0], second = v.items[1];
+                if (a > b) std::swap(first, second);
+                const auto pos = courtyard_marker(board_.footprints[static_cast<std::size_t>(first.index)],
+                                                  board_.footprints[static_cast<std::size_t>(second.index)],
+                                                  v.layer == kBackCourtyard ? 1 : 0);
+                if (!pos) return Violation::kUnconfirmed;
+                return exact({vt::kCourtyardsOverlap, *pos, first, second}, named);
+            }
             if (v.type == vt::kClearance) {
                 if (const auto marker = find_.arc_clearance(v)) return exact(*marker, named);
             }
-            // DRC_TEST_PROVIDER_DISALLOW uses GetPosition() for a custom rule.
-            // A footprint line uses its start and a polygon its first vertex.
-            // A three-point arc uses the centre placed with the footprint.
-            // A collision has a separate marker, even on the same graphic.
-            for (const auto& item : v.items) {
-                if (item.kind == ItemKind::Graphic) {
-                    const auto& g = board_.graphics[static_cast<std::size_t>(item.index)];
-                    if (v.type != vt::kNotAllowed || g.geom.position_uncertain) return Violation::kUnconfirmed;
-                    const bool placed_arc = g.geom.shape == GraphicShape::Arc && g.geom.arc_centre && !g.geom.legacy_arc;
-                    if (g.footprint >= 0 && g.geom.shape != GraphicShape::Line && g.geom.shape != GraphicShape::Poly && !placed_arc)
-                        return Violation::kUnconfirmed;
-                }
-                if (item.kind == ItemKind::Text) {
-                    const auto& t = board_.texts[static_cast<std::size_t>(item.index)];
-                    // TEXT_DIMS and TEXT_MIRRORING mark the text or box anchor,
-                    // even when a saved glyph supplied the thickness test.
-                    if (t.kind != Text::Plain && t.kind != Text::Box) return Violation::kUnconfirmed;
-                }
+            // EDA_SHAPE::getPosition gives the arc centre, first polygon vertex
+            // or start (including the centre of a circle). Collisions use the
+            // effective copper instead. Text and dimensions already have the
+            // GetPosition() of the item, including a table cell's box anchor.
+            if (v.type == vt::kNotAllowed && v.items[0].kind == ItemKind::Graphic &&
+                board_.graphics[static_cast<std::size_t>(v.items[0].index)].geom.position_uncertain)
+                return Violation::kUnconfirmed;
+            if (v.type == vt::kMalformedCourtyard) {
+                const auto& fp = board_.footprints[static_cast<std::size_t>(v.items[0].index)];
+                const auto& shapes = fp.courtyard[v.layer == kBackCourtyard ? 1 : 0];
+                if (std::fmod(fp.angle, 90.0) != 0 || !std::all_of(shapes.begin(), shapes.end(), courtyard_marker_line))
+                    return Violation::kUnconfirmed;
             }
             return decide(markers(v), named);
         }
@@ -6660,12 +6715,40 @@ private:
     const std::vector<std::pair<ItemRef, int>>& barred_;
     CheckerRules rules_;
     MarkerFinder find_;
+    const Connectivity& flash_;
     std::unordered_map<std::string, std::vector<int>> by_item_;
     std::map<std::tuple<int, int>, std::vector<std::size_t>> barred_by_;
     std::vector<ItemRef> outline_;
     using PathKey = std::tuple<int, int, std::uint64_t, double>;  // nets in KiCad order, layer mask, distance
     std::set<PathKey> pad_paths_;
-    std::set<std::pair<std::int64_t, std::int64_t>> open_positions_;
+    using Position = std::pair<std::int64_t, std::int64_t>;
+    std::map<Position, int> open_positions_;
+    std::map<int, Position> sources_;
+
+    // RN_NET::compute takes the first node in CN_PTR_CMP order for a
+    // two-anchor net. No other edge may consume that position first.
+    void index_connections(const std::vector<SplitCluster>& clusters) {
+        std::map<int, std::vector<Position>> anchors;
+        std::map<Position, int> counts;
+        for (const auto& c : clusters) {
+            if (c.items.size() != 1) return;
+            const auto r = c.items.front();
+            if (r.kind == ItemKind::Pad) {
+                const auto& pad = board_.pads[static_cast<std::size_t>(r.index)];
+                if (pad.copper.size() != 1 || pad.copper[0].offset.x || pad.copper[0].offset.y) return;
+            } else if (r.kind != ItemKind::Via) {
+                return;
+            }
+            const auto p = find_.position(r);
+            anchors[c.net].emplace_back(p.x, p.y);
+            ++counts[{p.x, p.y}];
+        }
+        for (const auto& [net, points] : anchors) {
+            if (points.size() != 2) continue;
+            const auto source = std::min(points[0], points[1]);
+            if (counts[source] == 1) sources_.emplace(net, source);
+        }
+    }
 
     PathKey path_key(const MarkerFinder::PadPath& path) const {
         const Pad& x = board_.pads[static_cast<std::size_t>(path.marker.main.index)];
@@ -6734,10 +6817,7 @@ private:
     Markers markers(const Violation& v) const {
         Markers m;
         if (copper_type(v.type) || hole_type(v.type)) {
-            if (is(v, ItemKind::Zone)) {
-                m.complete = false;
-                return m;
-            }
+            if (is(v, ItemKind::Zone)) return find_.zone(v);
             m = find_.copper(v.items[0], v.items[1]);
             if (separate(v)) std::erase_if(m.list, [&](const Marker& k) { return hole_type(k.type) != hole_type(v.type); });
         } else if (v.type == vt::kHoleToHole) {
@@ -6758,18 +6838,17 @@ private:
                 }
         } else if (v.type == vt::kCreepage) {
             m = find_.creepage(v);
-        } else if (v.type == vt::kCourtyardsOverlap || v.type == vt::kPthInCourtyard || v.type == vt::kNpthInCourtyard ||
-                   v.type == vt::kMalformedCourtyard || v.type == vt::kMissingCourtyard ||
-                   v.type == vt::kPostMachined || v.type == vt::kViaCentre ||
-                   v.type == vt::kInvalidOutline || v.type == vt::kTextOnEdge || v.type == vt::kDisabledLayer ||
+        } else if (v.type == vt::kPostMachined) {
+            m = find_.post_machined(v);
+        } else if (v.type == vt::kInvalidOutline || v.type == vt::kTextOnEdge || v.type == vt::kDisabledLayer ||
                    v.type == vt::kAssertion || v.type == vt::kPadstack || v.type == vt::kPadstackInvalid ||
                    v.type == vt::kPadWithoutHole || v.type == vt::kFootprint ||
                    v.type == vt::kFootprintTypeMismatch || v.type == vt::kDuplicateFootprints ||
                    v.type == vt::kExtraFootprint ||
                    v.type == vt::kNetConflict || v.type == vt::kSymbolMismatch ||
                    v.type == vt::kFieldMismatch || v.type == vt::kFiltersMismatch) {
-            // Marker positions for courtyard, post-machined, via-centre, outline, disabled-layer,
-            // assertion, padstack, footprint and parity findings are not yet confirmed.
+            // Marker positions for outline, disabled-layer, assertion, padstack, footprint and
+            // parity findings are not yet confirmed.
             m.complete = false;
         } else if (v.type == vt::kLength || v.type == vt::kSkew || v.type == vt::kViaCount || v.type == vt::kDiffPairUncoupled) {
             // A unique connection uses GetPosition(), the centre for an arc.
@@ -6802,7 +6881,7 @@ private:
             if (e.main == own_id) for_own.push_back(i);
         }
         if (track ? for_own.empty() : named.empty()) return Violation::kNotExcluded;
-        if (item.kind == ItemKind::Zone || item.kind == ItemKind::Graphic || item.kind == ItemKind::Text) return Violation::kUnconfirmed;
+        if (item.kind == ItemKind::Zone || item.kind == ItemKind::Text) return Violation::kUnconfirmed;
         const Markers mine = find_.edge(item, own);
         if (track && rules_.all_track_errors) return decide(mine, for_own);
         int best = Violation::kNotExcluded;
@@ -7356,7 +7435,7 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
                                         }),
                          res.violations.end());
     if (!rules.exclusions.empty()) {
-        ExclusionPass pass(ck, opt.all_track_errors);
+        ExclusionPass pass(ck, opt.all_track_errors, res.split_clusters);
         for (auto& v : res.violations) {
             v.exclusion = pass.match(v);
             if (v.exclusion == Violation::kUnconfirmed && v.excluded()) v.exclusion = Violation::kNotExcluded;  // by its rule
@@ -7465,6 +7544,26 @@ bool same_result(const DrcResult& a, const DrcResult& b) {
 }  // namespace
 
 DrcResult run_drc(const Board& input, const Rules& rules, const DrcOptions& opt) {
+    // These indices also address derived tables in the pair and zone checks.
+    // Check them once, before propagation or a replay can obscure their source.
+    auto check_nets = [&](const auto& items) {
+        for (const auto& item : items)
+            if (item.net != 0 && static_cast<std::size_t>(item.net) >= input.nets.size())
+                throw std::invalid_argument("board item has an invalid net index");
+    };
+    check_nets(input.tracks);
+    check_nets(input.vias);
+    check_nets(input.pads);
+    check_nets(input.graphics);
+    check_nets(input.zones);
+    for (const Footprint& fp : input.footprints) {
+        if (fp.first_pad < 0 || fp.pad_count < 0 || fp.pad_count > std::numeric_limits<int>::max() - fp.first_pad ||
+            static_cast<std::size_t>(fp.first_pad + fp.pad_count) > input.pads.size())
+            throw std::invalid_argument("footprint has an invalid pad range");
+    }
+    if (input.enabled_other_layers > input.tech_layers.size())
+        throw std::invalid_argument("invalid number of enabled board layers");
+
     TrackOrder order;
     auto result = check_order(input, rules, opt, order);
     if (order.too_many) {

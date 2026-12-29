@@ -1897,3 +1897,32 @@ TEST_CASE("failed thermal property read on a zone aborts in both evaluators", "[
         CHECK_FALSE(reference_condition(text, w, zone_item, nullptr, 0, Constraint::Other, -1));
     }
 }
+
+TEST_CASE("source properties stop at stale parents, groups and source indices", "[dru][bounds]") {
+    Board b;
+    b.tracks.emplace_back().group = 0;
+    b.groups.resize(2);
+    b.groups[0].parent = 1;
+    b.groups[1].locked = true;
+    RuleItem item = track(1, 0);
+    item.board = &b;
+    CHECK(eval("A.Locked", item));
+    b.groups.pop_back();
+    CHECK_FALSE(eval("A.Locked", item));
+    b.groups.clear();
+    CHECK_FALSE(eval("A.Locked", item));
+    b.tracks[0].locked = true;
+    CHECK(eval("A.Locked", item));
+
+    b.zones.emplace_back().footprint = 0;
+    item.type = RuleItemType::Zone;
+    item.footprint = 0;
+    CHECK(eval("A.Position_X == 0mm", item));
+    b.zones.clear();
+    CHECK_FALSE(eval("A.Position_X == 0mm", item));
+    item.index = 1;
+    for (auto kind : {RuleItemType::Track, RuleItemType::Via, RuleItemType::Pad, RuleItemType::Graphic}) {
+        item.type = kind;
+        CHECK_FALSE(eval("A.Locked", item));
+    }
+}

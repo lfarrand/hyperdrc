@@ -851,17 +851,17 @@ class CompareTests(unittest.TestCase):
              "items": [{"uuid": "t1", "description": "Track [LV] on F.Cu"}, {"uuid": "p1", "description": "Pad 1 [HV2] of P1 on F.Cu"}]},
             {"type": "creepage", "severity": "warning",
              "description": "Creepage violation (rule 'w' creepage 6.0000 mm; actual 3.0000 mm)",
-             "items": [{"uuid": "t1", "description": "Track [<no net>] on F.Cu"}, {"uuid": "p1", "description": "Pad"}]},
+             "items": [{"uuid": "t1", "description": "Track [<no net>] on F.Cu"}, {"uuid": "p1", "description": "Pad 1 [DATA[0]/EN] of P[1] on F.Cu"}]},
             {"type": "creepage", "severity": "error",                  # an unplated pad: no net, none named
              "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 0.0006 mm)",
              "items": [{"uuid": "t1", "description": "Track [HV2] on F.Cu"}, {"uuid": "p1", "description": "NPTH pad of P38"}]},
             {"type": "clearance", "items": [{"uuid": "t1"}]}]}
         scope = {"t1", "p1"}
         self.assertEqual(bench.kicad_creepage(kicad, scope), [
-            (("HV", "LV"), "hv", 4.8, "error"), (("HV2", "LV"), "hv", 1e-06, "error"), (("<no net>", "?"), "w", 3.0, "warning"),
+            (("HV", "LV"), "hv", 4.8, "error"), (("HV2", "LV"), "hv", 1e-06, "error"), (("<no net>", "DATA[0]/EN"), "w", 3.0, "warning"),
             (("<no net>", "HV2"), "hv", 0.0006, "error")])
         # a creepage finding that can't be read is an error, not a finding left out
-        unreadable = {"violations": [{"type": "creepage", "description": "Creepage violation", "items": [{"uuid": "t1"}]}]}
+        unreadable = {"violations": [{"type": "creepage", "description": "Creepage violation", "items": [{"uuid": "t1"}, {"uuid": "p1"}]}]}
         with self.assertRaises(RuntimeError) as e:
             bench.kicad_creepage(unreadable, scope)
         self.assertIn("not understood", str(e.exception))
@@ -876,6 +876,22 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(bench.hyperdrc_creepage(ours), [(("HV", "LV"), "hv", 4.8004, "error"),
                                                          (("<no net>", "HV"), "hv", 2.0, "error")])
         self.assertEqual(bench.hyperdrc_findings(ours), set())
+
+    def test_creepage_nets(self):
+        self.assertEqual(bench.creepage_net("Track [DATA[0]/EN] on F.Cu [top]"), "DATA[0]/EN")
+        self.assertEqual(bench.creepage_net("Track [DATA[0] on bus] on F.Cu"), "DATA[0] on bus")
+        self.assertEqual(bench.creepage_net("Zone 'GND [1]' [BUS[2]] on F.Cu, priority 1"), "BUS[2]")
+        self.assertEqual(bench.creepage_net("PTH pad [1] [BUS[2]] of U[3]"), "BUS[2]")
+        self.assertEqual(bench.creepage_net("NPTH pad of H[1]"), bench.NO_NET)
+        with self.assertRaisesRegex(RuntimeError, "net not understood"):
+            bench.creepage_net("Pad")
+        for items in ([], [{"uuid": "a"}], [{"uuid": "a"}, {}]):
+            with self.assertRaisesRegex(RuntimeError, "witnesses"):
+                bench.kicad_creepage({"violations": [{"type": "creepage", "items": items}]}, {"a", "b"})
+
+        for items in ([], [{"net": "A"}, {}], [{"net": None}, {"net": "B"}]):
+            with self.assertRaisesRegex(ValueError, "HyperDRC creepage nets"):
+                bench.hyperdrc_creepage({"violations": [{"type": "creepage", "items": items}]})
 
     def test_creepage_keys_tie_aware(self):
         k = [(("A", "B"), "r", 4.8, "error"), (("A", "B"), "r", 5.0, "error"), (("A", "C"), "r", 1.0, "warning")]
@@ -914,26 +930,31 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (1, 1, 0))
         kk, ok, _, _ = bench.creepage_keys(two, two)
         self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 0, 0))
-        # touching copper: ours is exactly 0, KiCad's some small number: matched by rule and nets
-        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.0315, None), (("A", "B"), "r", 2.0, None)],
-                                           [(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 2.0, None)])
-        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 0, 0))
-        # only at exactly 0, only once each, and an exact match is used first
-        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.0315, None), (("A", "B"), "r", 0.5, None)],
-                                           [(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 0.002, None)])
-        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (1, 1, 1))
+
+    def test_creepage_distance_tolerance(self):
+        # KiCad's model also reproduces the small, nonzero distances on overlapping pads.
+        for ref, actual, matches in [(0.0315, 0, False), (4.8, 0, False), (0, 0.001, True),
+                                     (4.8, 4.801, True), (4.8, 4.801001, False)]:
+            for a, b in ((ref, actual), (actual, ref)):
+                with self.subTest(a=a, b=b):
+                    kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", a, "error")],
+                                                       [(("A", "B"), "r", b, "error")])
+                    self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)),
+                                     (1, 0, 0) if matches else (0, 1, 1))
+        for bad in (-1, float("nan"), float("inf")):
+            with self.assertRaisesRegex(ValueError, "invalid creepage distance"):
+                bench.creepage_keys([], [(("A", "B"), "r", bad, "error")])
+        # One zero on each side matches once. The other zero cannot hide the longer path.
         kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 0.3, None)],
                                            [(("A", "B"), "r", 0.0, None), (("A", "B"), "r", 0.0, None)])
-        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (2, 0, 0))
-        kk, ok, _, _ = bench.creepage_keys([(("A", "B"), "r", 0.3, None)], [(("A", "C"), "r", 0.0, None)])
-        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (0, 1, 1))
+        self.assertEqual((len(kk & ok), len(kk - ok), len(ok - kk)), (1, 1, 1))
 
     def test_compare_reports_creepage(self):
         kicad = {"violations": [{"type": "creepage", "severity": "error",
                                  "description": "Creepage violation (rule 'hv' creepage 6.0000 mm; actual 4.8000 mm)",
-                                 "items": [{"uuid": "a", "description": "Track [HV]"}, {"uuid": "b", "description": "Track [LV]"}]}]}
+                                 "items": [{"uuid": "a", "description": "Track [DATA[0]/EN]"}, {"uuid": "b", "description": "Track [LV]"}]}]}
         ours = {"violations": [{"type": "creepage", "rule": "hv", "actual": 4.8, "severity": "error",
-                                "items": [{"uuid": "c", "net": "HV"}, {"uuid": "b", "net": "LV"}]}]}
+                                "items": [{"uuid": "c", "net": "DATA[0]{slash}EN"}, {"uuid": "b", "net": "LV"}]}]}
         c = bench.compare_reports(kicad, ours, {"a", "b", "c"})
         self.assertEqual((c["both"], c["missed"], c["extra"], c["severity_diff"]), (1, 0, 0, 0))
         self.assertEqual(c["by_type"]["creepage"]["both"], 1)
@@ -1854,6 +1875,28 @@ class RunTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.tmp)), ["b.kicad_pcb", "out"])
         self.assertFalse(os.path.exists(seen["board"]))
 
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_creepage_rule_status(self):
+        pcb = os.path.join(ROOT, "tests", "kicad", "creep_slot.kicad_pcb")
+        stripped = bench.without_creepage(pcb, self.tmp)
+        for board, args, code in [(pcb, [], 2), (pcb, ["--creepage-kicad"], 2),
+                                  (pcb, ["--no-creepage"], 3), (stripped, [], 0)]:
+            with self.subTest(board=board, args=args):
+                proc = subprocess.run([os.environ["HD_BIN"], "--input", board, "--report", "-", "-q", "--timing"] + args,
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                report = json.loads(proc.stdout)
+                self.assertEqual(report["complete"], code != 3)
+                self.assertEqual(report["custom_rules"]["complete"], code != 3)
+                self.assertEqual(report["counts"], {"creepage": 1} if code == 2 else {})
+                rules = report["custom_rules"]["rules"]
+                self.assertEqual([(r["name"], r["status"]) for r in rules],
+                                 [] if not code else [("hv", "applied" if code == 2 else "not applied")])
+                if code == 3:
+                    self.assertIn("--no-creepage", rules[0]["why"][0])
+                ok, _ = creepage_summary.checked_row("Pinned", "model", code, report, 1, 2, require_search=True)
+                self.assertEqual(ok, code == 2)
+
     def test_no_creepage_runs_both_on_a_stripped_copy(self):
         with open(os.path.join(self.tmp, "b.kicad_dru"), "w") as f:
             f.write(DRU)
@@ -2540,7 +2583,7 @@ CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchec
            "pair_lengths_unchecked": 0, "track_lengths_unchecked": 0,
            "track_joints_unchecked": 0, "annular_widths_unchecked": 0, "parity_unchecked": 0,
            "pads_not_checked": 0, "net_ties_not_checked": 0, "courtyards_not_checked": 0,
-           "items_not_checked": 0, "text_thickness_unchecked": 0}
+           "items_not_checked": 0, "copper_graphics_not_checked": 0, "text_thickness_unchecked": 0}
 
 
 class PrivateSummaryTests(unittest.TestCase):
@@ -2643,7 +2686,7 @@ class PrivateSummaryTests(unittest.TestCase):
         zone = dict(type="items_not_allowed", severity="error", items=[dict(kind="zone", uuid=secret)],
                     rule=secret, exclusion_unconfirmed=True, exclusion_rule_index=0)
         report = dict(complete=True, custom_rules=rules, checks=ALL_CHECKS, seconds=0, threads=1,
-                      stats=dict(CHECKED, pairs_tested=0, creepage_pairs=0, creepage_searches=0), timing={"creepage": 0},
+                      stats=dict(CHECKED, pairs_tested=0, creepage_pairs=1, creepage_searches=1), timing={"creepage": 0},
                       exclusions=dict(NO_EXCLUSIONS, unconfirmed=1), violations=[zone], counts={"items_not_allowed": 1})
         row = dict(hyperdrc_exit_code=2, hyperdrc_s=0, kicad_s=0,
                    compare=dict(both=1, missed=0, extra=0, severity_diff=0, capped=0, overlap=0, creepage_unchecked=0))
@@ -2729,8 +2772,9 @@ class PrivateSummaryTests(unittest.TestCase):
         secret = "synthetic-private-text"
         finding = {"type": "missing_tuning_profile", "severity": "warning", "items": [],
                    "net_class": secret, "tuning_profile": secret}
-        report = {"complete": True, "custom_rules": None, "checks": ALL_CHECKS, "seconds": 0, "threads": 1,
-                  "stats": dict(CHECKED, pairs_tested=0, creepage_pairs=0, creepage_searches=0), "timing": {"creepage": 0},
+        rules = dict(complete=True, errors=[], rules=[dict(status="applied")])
+        report = {"complete": True, "custom_rules": rules, "checks": ALL_CHECKS, "seconds": 0, "threads": 1,
+                  "stats": dict(CHECKED, pairs_tested=0, creepage_pairs=1, creepage_searches=1), "timing": {"creepage": 0},
                   "exclusions": NO_EXCLUSIONS, "counts": {"missing_tuning_profile": 1}, "violations": [finding]}
         row = dict(hyperdrc_exit_code=2, hyperdrc_s=0, kicad_s=0,
                    compare=dict(both=1, missed=0, extra=0, severity_diff=0, capped=0, overlap=0, creepage_unchecked=0))
@@ -2812,6 +2856,80 @@ class PrivateSummaryTests(unittest.TestCase):
                 ok, _ = creepage_summary.checked_row("Test", "KiCad", proc.returncode, report, 1, 1)
                 self.assertIs(ok, expected)
 
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_unchecked_copper_graphics_count_items_even_when_notes_are_grouped(self):
+        # One supported line, two empty polygons, two unsupported fills and
+        # two copper lines in one scaled footprint. Neither text counts.
+        board = """(kicad_pcb (version 20241229)
+          (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+          (gr_text "private" (at 0 0) (layer "F.Cu"))
+          (gr_line (start 0 0) (end 1 0) (layer "F.Cu"))
+          (gr_poly (pts) (layer "F.Cu"))
+          (gr_rect (start 0 0) (end 2 2) (fill) (layer "B.Cu"))
+          (footprint "F" (layer "F.Cu") (at 0 0)
+            (fp_poly (pts) (layer "B.Cu"))
+            (fp_rect (start 0 0) (end 2 2) (fill (solid)) (layer "F.Cu")))
+          (footprint "S" (layer "F.Cu") (transform (translate 1 1) (scale 2 2))
+            (fp_line (start 0 0) (end 1 0) (layer "F.Cu"))
+            (fp_line (start 0 0) (end 1 0) (layer "B.Cu"))
+            (fp_line (start 0 0) (end 1 0) (layer "F.CrtYd"))
+            (fp_text user "private" (at 0 0) (layer "F.Cu"))))"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = private_summary.Path(folder, "graphics.kicad_pcb")
+            path.write_text(board, encoding="utf-8")
+            proc = subprocess.run([os.environ["HD_BIN"], "--input", path, "--report", "-", "-q"],
+                                  capture_output=True, text=True)
+        self.assertIn(proc.returncode, (2, 3))
+        report = json.loads(proc.stdout)
+        self.assertIs(report["complete"], False)
+        self.assertEqual(report["stats"]["graphics"], 1)
+        self.assertEqual(report["stats"]["items_not_checked"], 9)
+        self.assertEqual(report["stats"]["copper_graphics_not_checked"], 6)
+        with mock.patch.object(bench, "bench_board", return_value=dict(hyperdrc_exit_code=proc.returncode)), \
+                mock.patch.object(bench, "read_report", return_value=report):
+            self.assertEqual(private_summary.comparison(path),
+                             (False, "Comparison incomplete. Unchecked copper graphics 6."))
+
+    def test_partial_comparisons_publish_only_valid_graphics_totals(self):
+        secret = "synthetic-private-text"
+        stats = dict(items_not_checked=5, copper_graphics_not_checked=0)
+        report = dict(complete=False, checks=ALL_CHECKS, stats=stats, source=secret,
+                      notes=["footprint graphics on copper layers not checked yet " + secret,
+                             "creepage not fully checked: 42 graphics or text item(s) on copper layers " + secret],
+                      custom_rules=dict(rules=[dict(name=secret)]), violations=[])
+        finding = dict(type="track_dangling", severity="warning", pos=[123, 456],
+                       items=[dict(net=secret, uuid=secret)], rule=secret)
+        live = dict(report, stats=dict(stats, copper_graphics_not_checked=5), violations=[finding])
+        row = dict(hyperdrc_exit_code=3)
+
+        def compare(first, pinned):
+            out = io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                    mock.patch.object(bench, "bench_board", side_effect=[first, dict(hyperdrc_exit_code=2)]), \
+                    mock.patch.object(bench, "read_report", side_effect=[pinned, live]), \
+                    redirect_stdout(out), redirect_stderr(out):
+                self.assertEqual(private_summary.main("compare"), 1)
+            self.assertNotIn(secret, out.getvalue())
+            return out.getvalue().splitlines()
+
+        self.assertEqual(compare(row, report), [
+            "### Pinned", "Comparison incomplete. Unchecked copper graphics 0.",
+            "### Live", "Comparison incomplete. Unchecked copper graphics 5."])
+        for key in stats:
+            for bad in (None, False, -1, 1.5, secret, 2**64):
+                invalid = dict(report, stats=dict(stats, **{key: bad}))
+                self.assertEqual(compare(row, invalid)[0], "Pinned check failed.")
+            missing = dict(report, stats={k: v for k, v in stats.items() if k != key})
+            self.assertEqual(compare(row, missing)[0], "Pinned check failed.")
+        inconsistent = dict(report, stats=dict(stats, copper_graphics_not_checked=6))
+        self.assertEqual(compare(row, inconsistent)[0], "Pinned check failed.")
+        for bad in (dict(row, error=secret), *(dict(hyperdrc_exit_code=c) for c in (0, 1, 2.0, 5, False, None))):
+            self.assertEqual(compare(bad, report)[1], "Comparison incomplete.")
+        for invalid in (dict(report, complete=0), dict(report, checks=None), dict(report, baseline={}),
+                        dict(report, checks=dict(ALL_CHECKS, not_checked=[secret])),
+                        dict(report, checks=dict(ALL_CHECKS, checked=["track_width"]))):
+            self.assertEqual(compare(row, invalid)[1], "Comparison incomplete.")
+
     def test_comparison_rejects_bad_results_and_keeps_the_next_row(self):
         secret = "synthetic-private-text"
         report = {"complete": True, "counts": {}, "violations": [], "custom_rules": None,
@@ -2832,6 +2950,7 @@ class PrivateSummaryTests(unittest.TestCase):
             text = out.getvalue()
             self.assertNotIn(secret, text)
             self.assertEqual(text.count("Matched 0"), 1)
+            self.assertEqual(text.count("Unchecked copper graphics 0."), 1)
             self.assertIn("### Live\nMatched 0", text)
         with mock.patch.object(private_summary.Path, "rglob") as scan:
             self.assertEqual(private_summary.main(secret), 1)
@@ -2852,6 +2971,33 @@ class PrivateSummaryTests(unittest.TestCase):
                 self.assertEqual(text.count("| check failed |"), 4)
                 self.assertEqual(text.count("| physical |"), 2)
                 self.assertEqual(text.count("| KiCad's model |"), 2)
+
+    def test_pinned_creepage_requires_evidence_of_a_search(self):
+        secret = "synthetic-private-text"
+        rules = dict(complete=True, errors=[], rules=[dict(status="applied", name=secret)])
+        stats = dict(CHECKED, creepage_pairs=1, creepage_searches=2)
+        clean = dict(complete=True, counts={}, violations=[], seconds=1, custom_rules=rules,
+                     checks=ALL_CHECKS, exclusions=NO_EXCLUSIONS, stats=stats, timing={"creepage": 0.5})
+        for change in ({}, dict(custom_rules=None), dict(custom_rules=dict(rules, rules=[])),
+                       dict(stats=dict(stats, creepage_pairs=0)), dict(stats=dict(stats, creepage_searches=0)),
+                       dict(custom_rules=None, stats=dict(stats, creepage_pairs=0, creepage_searches=0))):
+            result = (0, dict(clean, **change), 1.25, 32)
+            out = io.StringIO()
+            with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
+                    mock.patch.object(creepage_summary, "run", return_value=result), redirect_stdout(out):
+                self.assertEqual(private_summary.main("creepage"), int(bool(change)))
+            self.assertNotIn(secret, out.getvalue())
+            pinned, live = out.getvalue().splitlines()[2:4], out.getvalue().splitlines()[4:]
+            self.assertEqual(len(pinned), 2)
+            self.assertEqual(len(live), 2)
+            for line in pinned:
+                if change:
+                    self.assertIn("| incomplete (no creepage search confirmed) | | | | 1.25 | 32 | |", line)
+                else:
+                    self.assertIn("| 0 | 1 | 2 |", line)
+            for line in live:
+                self.assertEqual(line.split("|")[3].strip(), "0")
+            self.assertTrue(creepage_summary.checked_row("Public", "physical", *result)[0])
 
     def test_creepage_failures_keep_each_row_private(self):
         secret = "synthetic-private-text"
@@ -2923,7 +3069,7 @@ class PrivateSummaryTests(unittest.TestCase):
                   "counts": {"creepage": 1},
                   "violations": [{"type": "creepage", "severity": "error", "items": [{"uuid": "a"}, {"uuid": "b"}]}],
                   "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS,
-                  "stats": dict(CHECKED, pairs_tested=17, creepage_pairs=0, creepage_searches=0),
+                  "stats": dict(CHECKED, pairs_tested=17, creepage_pairs=1, creepage_searches=1),
                   "timing": {"creepage": 0.0},
                   "notes": [secret], "custom_rules": {"complete": True, "errors": [],
                                                      "rules": [{"name": secret, "status": "applied"}]}}
@@ -2946,14 +3092,16 @@ class PrivateSummaryTests(unittest.TestCase):
                 mock.patch.object(bench, "bench_board", side_effect=compare), \
                 mock.patch.object(bench, "read_report", return_value=report), \
                 mock.patch.object(creepage_summary, "run", return_value=(2, report, 1.0, 2.0)):
-            self.assertIn("pairs tested 17", check("compare", 0))
+            comparison = check("compare", 0)
+            self.assertIn("pairs tested 17", comparison)
+            self.assertEqual(comparison.count("Unchecked copper graphics 0."), 2)
             self.assertIn("1 applied", check("creepage", 0))
             for result, status in [((1, None, 1, 1), "failed (exit 1)"), ((secret, None, 1, 1), "check failed"),
                                    ((None, None, -1, 1), "check failed"), ((2, report, 1, float("nan")), "check failed")]:
                 with mock.patch.object(creepage_summary, "run", return_value=result):
                     self.assertIn(status, check("creepage", 1))
             with mock.patch.dict(report, custom_rules=None):
-                self.assertIn("0 applied", check("creepage", 0))
+                self.assertIn("no creepage search confirmed", check("creepage", 1))
             for rules in ({"complete": True, "rules": []}, {"complete": True, "rules": [], "errors": False},
                           {}, {"complete": True}, {"rules": []}, {"complete": True, "errors": [], "rules": [{"status": secret}]},
                           {"complete": True, "errors": [], "rules": [{"status": "partly applied"}]},
@@ -3075,8 +3223,9 @@ class CreepageSummaryTests(unittest.TestCase):
         self.assertIn("invalid report", creepage_summary.row("y", "m", 0, {}, 0, 0))
     def test_both_summaries_require_complete_measurements(self):
         secret = "synthetic-private-text"
-        clean = {"complete": True, "counts": {}, "violations": [], "seconds": 0, "custom_rules": None,
-                 "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "stats": dict(CHECKED, creepage_pairs=0, creepage_searches=0),
+        rules = dict(complete=True, errors=[], rules=[dict(status="applied")])
+        clean = {"complete": True, "counts": {}, "violations": [], "seconds": 0, "custom_rules": rules,
+                 "checks": ALL_CHECKS, "exclusions": NO_EXCLUSIONS, "stats": dict(CHECKED, creepage_pairs=1, creepage_searches=1),
                  "timing": {"creepage": 0.0}, "notes": [secret]}
 
         def check(result, valid=False, active=0):
@@ -3092,7 +3241,7 @@ class CreepageSummaryTests(unittest.TestCase):
             for line in rows:
                 self.assertEqual(line.count("|"), 10)
                 if valid:
-                    self.assertIn("| %d | 0 | 0 | 0.00 | 0.00 | 0 | 0 applied, 0 not applied |" % active, line)
+                    self.assertIn("| %d | 1 | 1 | 0.00 | 0.00 | 0 | 1 applied, 0 not applied |" % active, line)
                 else:
                     self.assertNotIn("applied", line)
                     self.assertFalse(line.split("|")[3].strip().isdigit())

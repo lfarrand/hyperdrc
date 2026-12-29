@@ -9,10 +9,11 @@ Usage:
   python3 tools/thread_sweep.py --hyperdrc build/hyperdrc --max-threads 8 board.kicad_pcb
 
 For each board and thread count, this tool runs `hyperdrc --timing --threads T` repeatedly,
-checks that every report is byte-identical once run-specific fields are removed, computes the
+checks that reports agree once run-specific fields are removed, computes the
 median time, speedup ratio against the baseline thread count (T=1 when present) and stage share
 percentage for every stage, and flags stages that do not scale at the focus thread count
-(default: 8 threads, flagging stages over 15% share or below 1.5x speedup).
+(default: 8 threads, flagging stages over 15% share or below 1.5x speedup). The Item 34
+summary always uses >15% at 8 threads, independently of the configurable flags.
 """
 import argparse
 import json
@@ -23,7 +24,8 @@ import subprocess
 import sys
 import time
 
-READING_STAGES = ("map_file", "scan", "parse", "build_board", "read_fills", "read_rules")
+# Match kStageNames and is_check_stage in include/hd/timing.hpp.
+READING_STAGES = ("map_file", "scan", "parse", "build_board", "read_fills", "read_rules", "read_netlist")
 CHECKING_STAGES = (
     "connectivity",
     "area_classes",
@@ -32,8 +34,11 @@ CHECKING_STAGES = (
     "narrow_phase",
     "zones",
     "single_item_checks",
+    "dangling",
     "keepouts",
+    "courtyards",
     "creepage",
+    "schematic_parity",
     "sort",
 )
 CANONICAL_STAGES = READING_STAGES + CHECKING_STAGES + ("write",)
@@ -112,26 +117,23 @@ def run_once(binary, board_path, threads, all_track_errors=False, runner=subproc
     timing = report.get("timing")
     if not isinstance(timing, dict) or not _is_number(timing.get("total")):
         raise RuntimeError("report from %s lacks valid timing.total" % binary)
-    stages_ms = {}
+    # timing_json writes nine decimal places in seconds. Keep nanoseconds through
+    # the median and share calculations so rounding cannot move a stage across 15%.
+    stages_ns = {}
     for key, val in timing.items():
         if key == "total":
             continue
         if not _is_number(val):
             raise RuntimeError("stage %r has non-numeric timing: %r" % (key, val))
-        stages_ms[key] = round(float(val) * 1000.0, 3)
+        if key not in CANONICAL_STAGES:
+            raise RuntimeError("unclassified timing stage %r from %s; update thread_sweep.py" % (key, binary))
+        stages_ns[key] = round(val * 1e9)
     return {
         "wall_ms": round(wall_ms, 3),
-        "total_ms": round(float(timing["total"]) * 1000.0, 3),
-        "stages_ms": stages_ms,
+        "total_ns": round(timing["total"] * 1e9),
+        "stages_ns": stages_ns,
         "signature": stable_signature(proc.returncode, report),
     }
-
-
-def order_stages(stage_names):
-    """Order stage names canonically, appending any unknown stages sorted."""
-    known = [s for s in CANONICAL_STAGES if s in stage_names]
-    extra = sorted(s for s in stage_names if s not in CANONICAL_STAGES)
-    return known + extra
 
 
 def pick_focus_thread(thread_counts, requested):
@@ -168,36 +170,37 @@ def sweep_board(
                 reference = run["signature"]
             elif run["signature"] != reference:
                 raise RuntimeError("report differed on %s at %d threads" % (board_path, threads))
-            all_stage_names.update(run["stages_ms"].keys())
+            all_stage_names.update(run["stages_ns"])
             samples.append(run)
         raw[threads] = samples
 
-    stages = order_stages(all_stage_names)
+    stages = [st for st in CANONICAL_STAGES if st in all_stage_names]
     baseline_t = 1 if 1 in raw else thread_counts[0]
 
     per_thread = {}
+    stage_times_ns = {}
     for threads in thread_counts:
         samples = raw[threads]
         walls = [s["wall_ms"] for s in samples]
-        totals = [s["total_ms"] for s in samples]
-        total_med = round(statistics.median(totals), 3)
-        stage_meds = {}
-        for st in stages:
-            vals = [s["stages_ms"].get(st, 0.0) for s in samples]
-            stage_meds[st] = round(statistics.median(vals), 3)
-        reading_med = round(sum(stage_meds.get(st, 0.0) for st in READING_STAGES), 3)
-        checking_med = round(sum(stage_meds.get(st, 0.0) for st in CHECKING_STAGES), 3)
+        totals = [s["total_ns"] for s in samples]
+        total_ns = statistics.median(totals)
+        medians_ns = {
+            st: statistics.median(s["stages_ns"].get(st, 0) for s in samples) for st in stages
+        }
+        stage_times_ns[threads] = medians_ns
         per_thread[threads] = {
             "threads": threads,
             "wall_median_ms": round(statistics.median(walls), 3),
             "wall_min_ms": round(min(walls), 3),
-            "total_median_ms": total_med,
-            "total_min_ms": round(min(totals), 3),
-            "reading_median_ms": reading_med,
-            "checking_median_ms": checking_med,
-            "stage_median_ms": stage_meds,
+            "total_median_ms": total_ns / 1e6,
+            "total_min_ms": min(totals) / 1e6,
+            "reading_median_ms": sum(medians_ns.get(st, 0) for st in READING_STAGES) / 1e6,
+            "checking_median_ms": sum(medians_ns.get(st, 0) for st in CHECKING_STAGES) / 1e6,
+            "stage_median_ms": {st: med / 1e6 for st, med in medians_ns.items()},
+            "stage_share_pct": {st: 100 * med / total_ns if total_ns > 0 else 0.0
+                                for st, med in medians_ns.items()},
             "wall_ms": walls,
-            "total_ms": totals,
+            "total_ms": [t / 1e6 for t in totals],
         }
 
     base = per_thread[baseline_t]
@@ -207,14 +210,11 @@ def sweep_board(
         entry = per_thread[threads]
         total_med = entry["total_median_ms"]
         entry["speedup"] = round(base_total / total_med, 2) if base_total > 0 and total_med > 0 else None
-        stage_share = {}
         stage_speedup = {}
         for st in stages:
-            med = entry["stage_median_ms"][st]
-            bmed = base["stage_median_ms"][st]
-            stage_share[st] = round(100.0 * med / total_med, 1) if total_med > 0 else 0.0
-            stage_speedup[st] = round(bmed / med, 2) if bmed > 0 and med > 0 else None
-        entry["stage_share_pct"] = stage_share
+            med = stage_times_ns[threads][st]
+            bmed = stage_times_ns[baseline_t][st]
+            stage_speedup[st] = bmed / med if bmed > 0 and med > 0 else None
         entry["stage_speedup"] = stage_speedup
         rows.append(entry)
 
@@ -224,10 +224,10 @@ def sweep_board(
     for st in stages:
         share = focus["stage_share_pct"][st]
         speedup = focus["stage_speedup"][st]
-        if share < 1.0:
+        over_limit = share > share_threshold
+        if share < 1.0 and not over_limit:
             continue
         poor_scaling = (focus_t > baseline_t) and (speedup is None or speedup < speedup_threshold)
-        over_limit = share >= share_threshold
         if poor_scaling or over_limit:
             flagged.append({
                 "stage": st,
@@ -240,6 +240,11 @@ def sweep_board(
             })
     flagged.sort(key=lambda item: (-item["share_pct"], item["stage"]))
 
+    over_15 = None
+    if 8 in per_thread and per_thread[8]["total_median_ms"] > 0:
+        shares = per_thread[8]["stage_share_pct"]
+        over_15 = sorted((st for st in stages if shares[st] > 15), key=lambda st: (-shares[st], st))
+
     return {
         "board": os.path.splitext(os.path.basename(board_path))[0],
         "path": board_path,
@@ -248,12 +253,27 @@ def sweep_board(
         "focus_threads": focus_t,
         "stages": stages,
         "runs": rows,
+        "over_15_pct_at_8_threads": over_15,
         "flagged": flagged,
     }
 
 
+def metric_text(value, digits, *cutoffs):
+    """Don't display a value on one side of a cutoff as exactly the cutoff."""
+    rounded = round(value, digits)
+    if rounded in cutoffs and rounded != value:
+        return str(value)
+    return "%.*f" % (digits, value)
+
+
 def format_markdown(result):
     """Render thread-scaling summary tables and flagged non-scaling stages in Markdown."""
+    def share_text(share):
+        return metric_text(share, 1, 15, result["share_threshold"]) + "%"
+
+    def speedup_text(speedup):
+        return metric_text(speedup, 2, result["speedup_threshold"]) + "x"
+
     out = []
     for board in result["boards"]:
         out.append("### %s (%.1f MB)" % (board["board"], board["mb"]))
@@ -280,19 +300,30 @@ def format_markdown(result):
             max_ms = max(r["stage_median_ms"][st] for r in board["runs"])
             if max_ms < 0.1:
                 continue
-            cells = ["%.1f (%.1f%%)" % (r["stage_median_ms"][st], r["stage_share_pct"][st]) for r in board["runs"]]
+            cells = ["%.1f (%s)" % (r["stage_median_ms"][st], share_text(r["stage_share_pct"][st]))
+                     for r in board["runs"]]
             sp = focus_run["stage_speedup"][st]
-            cells.append(("%.2fx" % sp) if sp is not None else "-")
+            cells.append(speedup_text(sp) if sp is not None else "-")
             out.append("| `%s` | %s |" % (st, " | ".join(cells)))
         out.append("")
+        over_15 = board["over_15_pct_at_8_threads"]
+        if over_15 is None:
+            summary = "unavailable (requires a positive total at T=8)"
+        elif over_15:
+            shares = next(r["stage_share_pct"] for r in board["runs"] if r["threads"] == 8)
+            summary = ", ".join("`%s` (%s)" % (st, share_text(shares[st])) for st in over_15)
+        else:
+            summary = "none"
+        out.append("**Stages >15% of total at T=8** — " + summary)
+        out.append("")
         if board["flagged"]:
-            out.append("Flagged stages at T=%d (share >= %.1f%% or speedup < %.2fx):"
+            out.append("Flagged stages at T=%d (share > %g%% or speedup < %.2fx):"
                        % (board["focus_threads"], result["share_threshold"], result["speedup_threshold"]))
             for item in board["flagged"]:
-                sp = ("%.2fx" % item["speedup"]) if item["speedup"] is not None else "n/a"
-                tag = " **[>%.0f%% share]**" % result["share_threshold"] if item["over_share_threshold"] else ""
-                out.append("- `%s`: %.1f ms (%.1f%% of total, speedup %s)%s" % (
-                    item["stage"], item["median_ms"], item["share_pct"], sp, tag))
+                sp = speedup_text(item["speedup"]) if item["speedup"] is not None else "n/a"
+                tag = " **[>%g%% share]**" % result["share_threshold"] if item["over_share_threshold"] else ""
+                out.append("- `%s`: %.1f ms (%s of total, speedup %s)%s" % (
+                    item["stage"], item["median_ms"], share_text(item["share_pct"]), sp, tag))
         else:
             out.append("No non-scaling stages flagged at T=%d." % board["focus_threads"])
         out.append("")
@@ -410,7 +441,7 @@ def main(argv=None, runner=subprocess.run):
                     runner=runner,
                 )
             )
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError, OverflowError) as exc:
         print("thread_sweep: %s" % exc, file=sys.stderr)
         return 1
 

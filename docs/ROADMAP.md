@@ -68,18 +68,19 @@ Items 1 to 20 (planned 2026-11-18):
   reader (item 5); a reader that builds less (item 6). Targets, not measurements: the MPS board's
   check at 150 ms or less (557 ms before item 4), the Jetson board at 0.5 s or less end to end
   (0.66 s before item 5).
-- **C. Connectivity** (7 to 9): dangling tracks and vias, missing connections,
-  isolated copper and starved thermals. CI passed on `271cac2c`. Items 7 to 9
-  stay open for the checks in [the plan](PLAN.md).
+- **C. Connectivity** (7 to 9). Dangling tracks and vias, missing connections,
+  isolated copper and starved thermals matched KiCad on the
+  [235 public boards](BENCHMARKS.md#public-board-comparison-on-2026-12-28).
+  Item 7 still needs the private comparison counts. Items 8 and 9 depend on it.
 - **D. Copper graphics and text** (10 to 12). Item 10 needs a complete comparison
-  of the private board (`complete: true`). Alternatively, add a dedicated counter
-  to `tools/private_summary.py` and verify that it reports 0 unchecked copper graphics.
+  of the private board (`complete: true`) or a verified total of 0 unchecked copper
+  graphics in the `mps-board` comparison summary.
   HyperDRC checks text height, mirroring and stroke thickness. Item 11 remains
   open for outline fonts when KiCad regenerates the glyphs. Copper text
   geometry awaits item 11.
-- **E. Courtyards** (13, in progress): `courtyards_overlap`, `pth_inside_courtyard`,
-  `npth_inside_courtyard`, `malformed_courtyard`, `missing_courtyard`, and the
-  `courtyard_clearance` custom rule constraint.
+- **E. Courtyards** (13, in progress). All five courtyard types and the
+  `courtyard_clearance` custom rule matched KiCad on the public boards.
+  The new `fuzz_courtyard` step still needs a successful run in CI.
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
@@ -130,8 +131,9 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 - **O. Polygon sets** (79 to 83). Lee approved [Clipper2](research/polygon-union/README.md)
   on 2026-12-24. The polygon set operations are in test. The copper sliver and silkscreen
   checks that use them are still to come.
-- **P. Item kinds of KiCad 9 and 10** (84 to 86): backdrills and post-machined layers (84, in progress),
-  `track_not_centered_on_via` (85, in progress), and a note for each item kind that the reader skips (86, done).
+- **P. Item kinds of KiCad 9 and 10** (84 to 86, done). HyperDRC checks backdrills
+  and post-machined layers, reports track ends off a via centre when enabled
+  and notes item kinds the reader skips. See the [comparison and bore limits](BENCHMARKS.md#public-board-comparison-on-2026-12-28).
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.

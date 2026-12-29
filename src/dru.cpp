@@ -1447,14 +1447,20 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
     if (!it.board) return {};
     const Board& board = *it.board;
     const auto i = it.index;
-    const auto* fp = it.footprint < 0 ? nullptr : &board.footprints[static_cast<std::size_t>(it.footprint)];
+    const auto* fp = board.footprint_at(it.footprint);
     auto locked = [&](bool own, int group) {
-        for (int g = group; g >= 0; g = board.groups[static_cast<std::size_t>(g)].parent)
-            if (board.groups[static_cast<std::size_t>(g)].locked) return number(1);
+        for (std::size_t depth = 0; depth < board.groups.size(); ++depth) {
+            const auto i = static_cast<std::size_t>(group);
+            if (i >= board.groups.size()) break;
+            if (board.groups[i].locked) return number(1);
+            group = board.groups[i].parent;
+        }
         return number(own);
     };
     auto position = [&](Vec at) { return number(p == Prop::PositionX ? at.x : at.y); };
     const bool pos = p == Prop::PositionX || p == Prop::PositionY;
+    if ((it.type == RuleItemType::Pad && i >= board.pads.size()) ||
+        (it.type == RuleItemType::Via && i >= board.vias.size())) return {};
     if (p >= Prop::EnableTeardrops && (it.connected || it.net_props)) {
         static constexpr Teardrops defaults;
         const auto& td = it.type == RuleItemType::Pad ? board.pads[i].teardrops :
@@ -1473,6 +1479,7 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
         }
     }
     if (it.type == RuleItemType::Track || it.type == RuleItemType::Arc) {
+        if (i >= board.tracks.size()) return {};
         const auto& track = board.tracks[i];
         switch (p) {
             case Prop::StartX: return number(track.a.x);
@@ -1497,12 +1504,13 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
         if (pos) return position(pad.at);
         v = pad_property(pad, p);
     } else if (it.type == RuleItemType::Zone) {
+        if (i >= board.zones.size()) return {};
         const auto& z = board.zones[i];
         if (pos) return position(z.outline.empty() || z.outline.front().empty() ? Vec{} : z.outline.front().front());
         if (p == Prop::Locked) return locked(z.locked, z.group);
         v = zone_property(z, p);
     } else if (it.type == RuleItemType::Graphic) {
-        if (it.edge && i >= board.edges.size()) return {};
+        if (i >= (it.edge ? board.edges.size() : board.graphics.size())) return {};
         const EdgeSeg* edge = it.edge ? &board.edges[i] : nullptr;
         const auto source = edge ? static_cast<std::size_t>(edge->item) : i;
         if (edge && source >= board.edge_shapes.size()) return {};
