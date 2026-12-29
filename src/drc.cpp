@@ -705,7 +705,9 @@ struct Checker {
 
     // The group a condition sees an item in: its own, else its footprint's (KiCad's memberOfGroup).
     int group_of(int own, int footprint) const {
-        return own >= 0 || footprint < 0 ? own : board.footprints[static_cast<std::size_t>(footprint)].group;
+        if (own >= 0) return own;
+        const auto* fp = board.footprint_at(footprint);
+        return fp ? fp->group : own;
     }
 
     std::map<std::size_t, PathChanges> path_changes;
@@ -794,7 +796,7 @@ struct Checker {
             it.layers = p.layers;
             it.all_copper = p.all_copper;
             // PAD masks Layer. PCBEXPR_VAR_REF then tries the parent footprint.
-            if (p.footprint >= 0) it.layer = board.footprints[static_cast<std::size_t>(p.footprint)].back ? nl - 1 : 0;
+            if (const auto* fp = board.footprint_at(p.footprint)) it.layer = fp->back ? nl - 1 : 0;
             else if (std::popcount(p.layers) == 1) it.layer = lowest_layer(p.layers);
             it.footprint = p.footprint;
             it.pad_type = static_cast<int>(p.attr);
@@ -956,7 +958,8 @@ struct Checker {
     // A pad's own clearance override, or its footprint's (PAD::GetClearanceOverrides).
     std::optional<double> override_of(const Pad& p) const {
         if (p.clearance) return p.clearance;
-        return board.footprints[static_cast<std::size_t>(p.footprint)].clearance;
+        const auto* fp = board.footprint_at(p.footprint);
+        return fp ? fp->clearance : std::nullopt;
     }
 
     // The largest clearance a pad or footprint override can require.
@@ -1166,6 +1169,8 @@ struct Checker {
         }
         for (std::size_t i = 0; i < board.edges.size(); ++i) {
             const EdgeSeg& e = board.edges[i];
+            if (e.item < 0 || static_cast<std::size_t>(e.item) >= std::max(board.edges.size(), board.edge_shapes.size()))
+                throw std::invalid_argument("invalid outline item index");
             if (static_cast<std::size_t>(e.item) >= first_edge.size()) first_edge.resize(static_cast<std::size_t>(e.item) + 1, -1);
             if (first_edge[static_cast<std::size_t>(e.item)] < 0) first_edge[static_cast<std::size_t>(e.item)] = static_cast<int>(i);
             Shape s;
@@ -1361,9 +1366,9 @@ struct Checker {
         graphic_ties.assign(board.graphics.size(), {});
         for (std::size_t i = 0; i < board.graphics.size(); ++i) {
             const CopperGraphic& g = board.graphics[i];
-            if (g.footprint < 0) continue;
-            const Footprint& f = board.footprints[static_cast<std::size_t>(g.footprint)];
-            if (!f.is_net_tie()) continue;
+            const auto* fp = board.footprint_at(g.footprint);
+            if (!fp || !fp->is_net_tie()) continue;
+            const Footprint& f = *fp;
             for (int p = f.first_pad; p < f.first_pad + f.pad_count; ++p) {
                 bool meets = false;
                 pad_cores(p, g.layer, [&](const CoreShape& core) {
@@ -1785,7 +1790,7 @@ struct Checker {
             const Pad& pad = board.pads[static_cast<std::size_t>(p)];
             if (!pad.on_layer(g.layer)) continue;
             if (pad.net == net) return true;
-            const Footprint& f = board.footprints[static_cast<std::size_t>(g.footprint)];
+            const Footprint& f = board.footprints.at(g.footprint);
             const int group = f.net_tie_group(pad.number);
             if (group < 0) continue;
             for (int q = f.first_pad; q < f.first_pad + f.pad_count; ++q) {
@@ -2194,9 +2199,9 @@ struct Checker {
         int parent = -1;
         if (const Pad* cp = pad_of(colliding)) parent = cp->footprint;
         else if (colliding.src == ItemKind::Graphic) parent = board.graphics[static_cast<std::size_t>(colliding.src_index)].footprint;
-        if (parent < 0) return false;
-        const Footprint& f = board.footprints[static_cast<std::size_t>(parent)];
-        if (!f.is_net_tie()) return false;
+        const auto* fp = board.footprint_at(parent);
+        if (!fp || !fp->is_net_tie()) return false;
+        const Footprint& f = *fp;
         for (int i = f.first_pad; i < f.first_pad + f.pad_count; ++i) {
             const Pad& p = board.pads[static_cast<std::size_t>(i)];
             if (p.net != net || f.net_tie_group(p.number) < 0) continue;
@@ -2351,7 +2356,6 @@ struct Checker {
             if (!test_clearance && !test_shorts) return;
             if (!both_pads && !test_tracks) return;
             if (both_pads && pa->footprint == pb->footprint) {
-                const Footprint& f = board.footprints[static_cast<std::size_t>(pa->footprint)];
                 if (same_logical_pad(*pa, *pb)) {
                     // One logical pad: its copper must be on one net (it is reported wherever
                     // KiCad looks, within the largest clearance).
@@ -2363,9 +2367,9 @@ struct Checker {
                     measure(largest);
                     if (gap >= largest) return;
                     type = vt::kShorting;
-                } else {
-                    int g = f.net_tie_group(pa->number);
-                    if (g >= 0 && g == f.net_tie_group(pb->number)) return;  // a net tie
+                } else if (const auto* fp = board.footprint_at(pa->footprint)) {
+                    int g = fp->net_tie_group(pa->number);
+                    if (g >= 0 && g == fp->net_tie_group(pb->number)) return;  // a net tie
                 }
             }
             if (!type) {
@@ -2708,10 +2712,11 @@ struct Checker {
         if (!parts.annular || p.attr != PadAttr::PTH) return;
         // Annular ring, on each distinct copper shape of the pad.
         std::vector<const Pad*> same;
-        const Footprint& f = board.footprints[static_cast<std::size_t>(p.footprint)];
-        for (int k = f.first_pad; k < f.first_pad + f.pad_count; ++k)
-            if (static_cast<std::size_t>(k) != i && board.pads[static_cast<std::size_t>(k)].number == p.number)
-                same.push_back(&board.pads[static_cast<std::size_t>(k)]);
+        if (const auto* fp = board.footprint_at(p.footprint)) {
+            for (int k = fp->first_pad; k < fp->first_pad + fp->pad_count; ++k)
+                if (static_cast<std::size_t>(k) != i && board.pads[static_cast<std::size_t>(k)].number == p.number)
+                    same.push_back(&board.pads[static_cast<std::size_t>(k)]);
+        }
         const BBox mine = pad_box(p);
         std::vector<int> seen;
         const int nl = static_cast<int>(board.copper_layers.size());
@@ -3326,8 +3331,8 @@ struct Checker {
     std::string keepout_name(std::size_t zi) const {
         const Zone& z = board.zones[zi];
         std::string s = z.name.empty() ? "keepout area" : "keepout area '" + z.name + "'";
-        if (z.footprint >= 0) {
-            const std::string& ref = board.footprints[static_cast<std::size_t>(z.footprint)].reference;
+        if (const auto* fp = board.footprint_at(z.footprint)) {
+            const std::string& ref = fp->reference;
             s += " of " + (ref.empty() ? std::string("?") : ref);
         }
         return s;
@@ -3344,7 +3349,10 @@ struct Checker {
             case ItemKind::Graphic: return graphic_position(board.graphics[i].geom);
             case ItemKind::Zone:
                 if (!board.zones[i].outline.empty() && !board.zones[i].outline[0].empty()) return board.zones[i].outline[0][0];
-                if (!board.zones[i].fills.empty()) return board.zones[i].fills[0].poly.rings()[0][0];
+                if (!board.zones[i].fills.empty()) {
+                    const auto& rings = board.zones[i].fills.front().poly.rings();
+                    if (!rings.empty() && !rings.front().empty()) return rings.front().front();
+                }
                 return {};
             case ItemKind::Edge: return {};
         }
@@ -4614,7 +4622,7 @@ struct Checker {
             const CourtyardRegion& yard = region[side][static_cast<std::size_t>(f)];
             if (yard.empty()) return false;
             Requirement q;
-            if (!clearance(f, pad.footprint, side, q)) return false;
+            if (board.footprint_at(pad.footprint) && !clearance(f, pad.footprint, side, q)) return false;
             const kicad_int::P a{std::llround(pad.hole.a.x), std::llround(pad.hole.a.y)}, b{std::llround(pad.hole.b.x), std::llround(pad.hole.b.y)};
             return yard.squared_distance(a, b, std::llround(pad.hole.radius)).has_value();
         };
@@ -5187,7 +5195,7 @@ struct Checker {
                 }
                 if (ref.kind == ItemKind::Track) {
                     const int group = board.tracks[ref.index].group;
-                    if (group < 0 || !board.groups[group].tuning) side.tracks.push_back(ref.index);
+                    if (static_cast<std::size_t>(group) >= board.groups.size() || !board.groups[group].tuning) side.tracks.push_back(ref.index);
                 }
             };
             if (has_gap && (check_gap || !named_gap)) add("", {});
@@ -5456,10 +5464,11 @@ struct Checker {
     std::optional<std::pair<double, Resolved>> thermal_rules(std::size_t zi, std::size_t pi, Resolve resolve) {
         const auto& z = board.zones[zi];
         const auto& p = board.pads[pi];
+        const auto* parent = board.footprint_at(p.footprint);
         auto inherited = [&](Constraint c) -> Resolved {
             if (!custom[static_cast<int>(c)]) return {};
             auto r = resolve(c, pad_key[pi]);
-            if (r.rule < 0 && p.footprint >= 0) {
+            if (r.rule < 0 && parent) {
                 const int fp = footprint_key(p.footprint);
                 r = resolve(c, fp);
             }
@@ -5467,7 +5476,7 @@ struct Checker {
         };
         double mode = p.zone_connect;
         if (mode < 0) {
-            const int fp = p.footprint < 0 ? -1 : board.footprints[p.footprint].zone_connect;
+            const int fp = parent ? parent->zone_connect : -1;
             mode = inherited(Constraint::ZoneConnection).min.value_or(fp < 0 ? z.zone_connect : fp);
         }
         if (mode != 1 && !(mode == 3 && p.attr == PadAttr::PTH)) return std::nullopt;
@@ -5651,7 +5660,7 @@ struct Checker {
             for (const auto& [net, ids] : by_net) {
                 auto length = measure_length(board, flash, rules, ids);
                 if (!length) ++res.net_lengths_unchecked;
-                measured.push_back({net, board.nets[static_cast<std::size_t>(net)], &ids, length});
+                measured.push_back({net, world.net_name(net), &ids, length});
             }
             if (want_len) {
                 for (const auto& m : measured) {
@@ -6719,6 +6728,26 @@ bool same_result(const DrcResult& a, const DrcResult& b) {
 }  // namespace
 
 DrcResult run_drc(const Board& input, const Rules& rules, const DrcOptions& opt) {
+    // These indices also address derived tables in the pair and zone checks.
+    // Check them once, before propagation or a replay can obscure their source.
+    auto check_nets = [&](const auto& items) {
+        for (const auto& item : items)
+            if (item.net != 0 && static_cast<std::size_t>(item.net) >= input.nets.size())
+                throw std::invalid_argument("board item has an invalid net index");
+    };
+    check_nets(input.tracks);
+    check_nets(input.vias);
+    check_nets(input.pads);
+    check_nets(input.graphics);
+    check_nets(input.zones);
+    for (const Footprint& fp : input.footprints) {
+        if (fp.first_pad < 0 || fp.pad_count < 0 || fp.pad_count > std::numeric_limits<int>::max() - fp.first_pad ||
+            static_cast<std::size_t>(fp.first_pad + fp.pad_count) > input.pads.size())
+            throw std::invalid_argument("footprint has an invalid pad range");
+    }
+    if (input.enabled_other_layers > input.other_layers.size())
+        throw std::invalid_argument("invalid number of enabled board layers");
+
     TrackOrder order;
     auto result = check_order(input, rules, opt, order);
     if (order.too_many) {

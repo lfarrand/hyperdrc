@@ -75,7 +75,8 @@ bool MarkerFinder::in_reach(ItemRef r) const {
 // Solve walks the path back from its destination. The destination pad is thus
 // the first item, and the point on that pad is the position of the marker.
 std::optional<MarkerFinder::PadPath> MarkerFinder::pad_path(ItemRef a, ItemRef b) const {
-    if (a.kind != ItemKind::Pad || b.kind != ItemKind::Pad) return std::nullopt;
+    if (a.kind != ItemKind::Pad || b.kind != ItemKind::Pad ||
+        at(a.index) >= b_.pads.size() || at(b.index) >= b_.pads.size()) return std::nullopt;
     const Pad& x = b_.pads[at(a.index)];
     const Pad& y = b_.pads[at(b.index)];
     auto round_pad = [](const Pad& p) {
@@ -85,6 +86,7 @@ std::optional<MarkerFinder::PadPath> MarkerFinder::pad_path(ItemRef a, ItemRef b
                std::fmod(c.size.x, 2) == 0;
     };
     if (!round_pad(x) || !round_pad(y) || !in_reach(a) || !in_reach(b) || x.layers != y.layers || x.net == y.net) return std::nullopt;
+    if (at(x.net) >= b_.nets.size() || at(y.net) >= b_.nets.size()) return std::nullopt;
     const auto& names = b_.declared_nets;
     const auto first = std::find(names.begin(), names.end(), b_.nets[at(x.net)]);
     const auto second = std::find(names.begin(), names.end(), b_.nets[at(y.net)]);
@@ -99,7 +101,7 @@ std::optional<MarkerFinder::PadPath> MarkerFinder::pad_path(ItemRef a, ItemRef b
 }
 
 std::optional<MarkerFinder::PadPath> MarkerFinder::pad_path(const Violation& v) const {
-    if (v.path.size() != 2) return std::nullopt;
+    if (v.items.size() != 2 || v.path.size() != 2) return std::nullopt;
     const auto path = pad_path(v.items[0], v.items[1]);
     if (!path || path->distance != v.actual || path->from != to_p(v.path.front()) || path->to != to_p(v.path.back())) return std::nullopt;
     return path;
@@ -309,17 +311,16 @@ void MarkerFinder::pad_test(ItemRef pad, ItemRef other, int layer, Markers& out)
     if (other.kind == ItemKind::Track || !in_tree(other, layer)) return;
     bool copper = q != nullptr, holes = r_.holes && (p.has_hole() || !q || q->has_hole());
     const bool one_pad = q && same_logical_pad(p, *q);
-    if (q && p.footprint == q->footprint) {
-        const Footprint& f = b_.footprints[at(p.footprint)];
-        const int g = f.net_tie_group(p.number);
-        if (g >= 0 && g == f.net_tie_group(q->number)) copper = false;
+    if (const auto* fp = b_.footprint_at(p.footprint); fp && q && p.footprint == q->footprint) {
+        const int g = fp->net_tie_group(p.number);
+        if (g >= 0 && g == fp->net_tie_group(q->number)) copper = false;
     }
     if (p.attr == PadAttr::NPTH && !has_pad(pad, layer)) copper = false;
     if (q && q->attr == PadAttr::NPTH && !has_pad(other, layer)) copper = false;
     const int na = p.net, nb = net(other);
     if (nb && na == nb) return;
     if (one_pad) {
-        auto unconnected = [&](int n) { return short_net_name(b_.nets[at(n)]).rfind("unconnected-(", 0) == 0; };
+        auto unconnected = [&](int n) { return at(n) < b_.nets.size() && short_net_name(b_.nets[at(n)]).rfind("unconnected-(", 0) == 0; };
         if (copper && r_.shorts && na && !(unconnected(na) && unconnected(nb))) add(out, {vt::kShorting, to_p(q->at), pad, other});
         return;
     }
@@ -522,6 +523,7 @@ Markers MarkerFinder::edge(ItemRef item, ItemRef edge) const {
 
 Markers MarkerFinder::keepout(ItemRef item, std::size_t zone) const {
     Markers out;
+    if (zone >= b_.zones.size()) return {{}, false};
     const auto& rings = b_.zones[zone].outline;
     out.complete = is_track(item) && in_reach(item) && rings.size() == 1 && std::all_of(rings[0].begin(), rings[0].end(), near_origin);
     auto s = out.complete ? shape(item, 0, true) : std::nullopt;

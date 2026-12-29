@@ -1172,6 +1172,13 @@ gives a note, and the board is not fully checked (exit 3):
 
 ## Robustness
 
+- Code that edits a `Board` in memory can remove a parent footprint or group.
+  An out-of-range parent supplies no inherited properties. A length that needs
+  the missing footprint's side stays unchecked. Invalid net indices, pad ranges,
+  pad shape indices, outline indices and enabled layer counts stop `run_drc`
+  with `std::invalid_argument`. Rebuild connectivity and findings after edits.
+  An index still in range can refer to a different item.
+
 - The input files are never written. The report is written to a temporary file and renamed
   into place; `--report` may not name the board or its project.
 - Coordinates beyond ±1 km and negative sizes are rejected as corrupt input.

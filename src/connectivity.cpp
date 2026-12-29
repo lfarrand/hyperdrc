@@ -10,6 +10,7 @@
 #include <exception>
 #include <map>
 #include <numeric>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 
@@ -149,7 +150,8 @@ bool npth_has_copper(const Pad& p, const PadCopper& c) {
 bool removes_unused(UnusedLayers u) { return u == UnusedLayers::RemoveAll || u == UnusedLayers::RemoveExceptStartEnd; }
 
 bool is_free_pad(const Board& b, const Pad& p) {
-    return p.free && p.net != 0 && short_net_name(b.nets[static_cast<std::size_t>(p.net)]).starts_with("unconnected-(");
+    return p.free && p.net > 0 && static_cast<std::size_t>(p.net) < b.nets.size() &&
+           short_net_name(b.nets[static_cast<std::size_t>(p.net)]).starts_with("unconnected-(");
 }
 
 class Pass {
@@ -232,6 +234,9 @@ private:
         }
         for (std::size_t i = 0; i < b_.pads.size(); ++i) {
             const Pad& p = b_.pads[i];
+            if (p.copper.empty() || std::any_of(p.layer_shape.begin(), p.layer_shape.end(),
+                                                [&](auto variant) { return variant >= p.copper.size(); }))
+                throw std::invalid_argument("pad has an invalid copper shape index");
             bored_layers_ |= p.bores.layers;
             BBox box = p.has_hole() ? segment_box(p.hole.a, p.hole.b, p.hole.radius) : p.copper[0].box;
             for (const auto& c : p.copper) {
@@ -927,7 +932,7 @@ private:
 void zone_witnesses(const Board& board, const CopperGraph& g, Anchor& a, Anchor& b) {
     auto polygon = [&](std::uint32_t id) -> const Polygon& {
         const auto& n = g.nodes[id];
-        return board.zones[n.index].fills[n.fill].poly;
+        return board.zones.at(n.index).fills.at(n.fill).poly;
     };
     auto zones = [&](const Anchor& p) {
         std::vector<std::uint32_t> result;
@@ -946,18 +951,18 @@ void zone_witnesses(const Board& board, const CopperGraph& g, Anchor& a, Anchor&
             if (n.kind == Kind::Island) {
                 if (polygon(id).contains(p.pos)) return true;
             } else if (n.kind == Kind::Via) {
-                const auto& via = board.vias[n.index];
+                const auto& via = board.vias.at(n.index);
                 if (length(via.at - p.pos) <= std::floor(via.widest() / 2)) return true;
             } else if (n.kind == Kind::Graphic) {
                 shapes.clear();
-                graphic_shapes(board.graphics[n.index], shapes);
+                graphic_shapes(board.graphics.at(n.index), shapes);
                 for (const auto& s : shapes)
                     if (closest_cores(point, s).dist <= s.r) return true;
             } else if (n.kind == Kind::Track) {
-                const auto t = track_shape(board.tracks[n.index]);
+                const auto t = track_shape(board.tracks.at(n.index));
                 if (closest_cores(point, t).dist <= t.r) return true;
             } else {
-                const auto& pad = board.pads[n.index];
+                const auto& pad = board.pads.at(n.index);
                 shapes.clear();
                 for (std::size_t i = 0; i < pad.copper.size(); ++i) pad_shapes(pad, static_cast<int>(i), shapes);
                 for (const auto& s : shapes)
@@ -970,7 +975,7 @@ void zone_witnesses(const Board& board, const CopperGraph& g, Anchor& a, Anchor&
         double best = dot(p.pos - q.pos, p.pos - q.pos);
         for (auto id : candidates) {
             if (!(g.nodes[id].layers & g.nodes[p.node].layers)) continue;
-            for (Vec v : polygon(id).rings().front()) {
+            for (Vec v : polygon(id).rings().at(0)) {
                 const double d = dot(v - p.pos, v - p.pos);
                 if (d < best) {
                     best = d;
@@ -1033,12 +1038,12 @@ std::vector<std::vector<IslandState>> island_states(const Board& b, const Copper
     for (const auto& z : b.zones) states.emplace_back(z.fills.size(), IslandState::Connected);
     std::vector<bool> has_pad(graph.clusters);
     for (const auto& node : graph.nodes)
-        if (node.kind == CopperKind::Pad && node.cluster >= 0 && !is_free_pad(b, b.pads[node.index]))
+        if (node.kind == CopperKind::Pad && node.cluster >= 0 && !is_free_pad(b, b.pads.at(node.index)))
             has_pad[node.cluster] = true;
     for (std::uint32_t i = 0; i < graph.nodes.size(); ++i) {
         const auto& node = graph.nodes[i];
-        if (node.kind != CopperKind::Island || b.zones[node.index].teardrop) continue;
-        auto& state = states[node.index][node.fill];
+        if (node.kind != CopperKind::Island || b.zones.at(node.index).teardrop) continue;
+        auto& state = states[node.index].at(node.fill);
         if (node.cluster < 0 || !has_pad[node.cluster]) state = IslandState::Isolated;
         else if (graph.neighbours(i).size() == 1) state = IslandState::Single;
     }
@@ -1050,7 +1055,7 @@ RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
     std::vector<std::vector<std::uint32_t>> members(g.clusters);
     std::map<int, std::vector<int>> nets;
     auto pad_on_copper = [&](int idx) {
-        const Pad& p = b.pads[static_cast<std::size_t>(idx)];
+        const Pad& p = b.pads.at(static_cast<std::size_t>(idx));
         if (!p.all_copper) return false;
         if (p.attr == PadAttr::NPTH)
             for (const PadCopper& c : p.copper)
@@ -1079,14 +1084,14 @@ RatsnestResult find_unconnected(const Board& b, const CopperGraph& g) {
                 const auto& n = g.nodes[id];
                 auto add = [&](Vec pos) { tree.points.push_back({pos, id, k}); };
                 if (n.kind == Kind::Track) {
-                    add(b.tracks[n.index].a);
-                    add(b.tracks[n.index].b);
+                    add(b.tracks.at(n.index).a);
+                    add(b.tracks.at(n.index).b);
                 } else if (n.kind == Kind::Via) {
-                    add(b.vias[n.index].at);
+                    add(b.vias.at(n.index).at);
                 } else if (n.kind == Kind::Graphic) {
-                    for (Vec p : graphic_anchors(b.graphics[n.index].geom)) add(p);
+                    for (Vec p : graphic_anchors(b.graphics.at(n.index).geom)) add(p);
                 } else if (n.kind == Kind::Pad) {
-                    const auto& pad = b.pads[n.index];
+                    const auto& pad = b.pads.at(n.index);
                     for (const auto& shape : pad.copper) add(pad.at + rotate_board(shape.offset, pad.angle));
                 }
             }
@@ -1210,7 +1215,7 @@ void compare_paths(const Board& b, const CopperGraph& g, const PadPairs& pairs, 
     // first island, but keep the original nodes in the graph-order path.
     std::vector<std::uint32_t> first(b.zones.size());
     for (std::size_t i = g.nodes.size(); i-- > 0;)
-        if (g.nodes[i].kind == Kind::Island) first[g.nodes[i].index] = static_cast<std::uint32_t>(i);
+        if (g.nodes[i].kind == Kind::Island) first.at(g.nodes[i].index) = static_cast<std::uint32_t>(i);
     std::vector<bool> present(g.nodes.size()), possible(g.nodes.size()), required(g.nodes.size());
     std::vector<std::uint32_t> items, common;
     for (const auto& group : path_groups(g, pairs)) {
@@ -1263,6 +1268,7 @@ void compare_paths(const Board& b, const CopperGraph& g, const PadPairs& pairs, 
 
 std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::string_view from, std::string_view to,
                                    std::vector<std::uint32_t>* changed) {
+    if (b.pads.size() != g.pads) throw std::invalid_argument("board and copper graph have different pad counts");
     PadPairs pairs;
     std::vector<bool> seen(g.nodes.size()), selected(g.nodes.size());
     std::vector<PathNode> tree(g.nodes.size());
@@ -1284,9 +1290,10 @@ std::vector<std::uint32_t> from_to(const Board& b, const CopperGraph& g, std::st
                 component.push_back(v);
             }
             if (g.nodes[u].kind != Kind::Pad) continue;
-            const auto& pad = b.pads[g.nodes[u].index];
-            if (pad.footprint < 0) continue;
-            const auto& ref = b.footprints[pad.footprint].reference;
+            const auto& pad = b.pads.at(g.nodes[u].index);
+            const auto* fp = b.footprint_at(pad.footprint);
+            if (!fp) continue;
+            const auto& ref = fp->reference;
             const auto name = ref + "-" + pad.number;
             if (kicad_matches(from, ref, false) || kicad_matches(from, name, false)) starts.push_back(u);
             // KiCad counts both names if the pattern matches both.

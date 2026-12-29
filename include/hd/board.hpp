@@ -391,6 +391,12 @@ struct Board {
     // each kind. A board that has any is not proven clean.
     std::size_t items_not_checked = 0;
 
+    // A board assembled or edited in memory can have an absent parent.
+    const Footprint* footprint_at(int index) const {
+        const auto i = static_cast<std::size_t>(index);
+        return i < footprints.size() ? &footprints[i] : nullptr;
+    }
+
     int copper_index(std::string_view name) const;  // -1 if not a copper layer of this board
     int net_id(const std::string& name);             // interns; "" -> 0
 

@@ -520,6 +520,7 @@ PadFinder::PadFinder(const Board& board, double max_error) : board_(board), max_
 }
 
 PadHit PadFinder::at(P p, int layer) const {
+    if (entries_.size() != board_.pads.size()) return PadHit::Unsure;
     const Vec v = to_vec(p);
     PadHit found = PadHit::No;
     auto it = std::upper_bound(entries_.begin(), entries_.end(), v.x, [](double x, const Entry& e) { return x < e.box.minx; });

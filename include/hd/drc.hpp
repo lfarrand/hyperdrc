@@ -236,7 +236,8 @@ struct DrcResult {
 };
 
 // Throws std::logic_error when `board` was read without an item kind that a selected check or a
-// custom rule reads (Board::read).
+// custom rule reads (Board::read). Invalid net indices, footprint pad ranges,
+// pad shapes, outline indices and enabled layer counts throw std::invalid_argument.
 DrcResult run_drc(const Board& board, const Rules& rules, const DrcOptions& opt = {});
 
 // Apply the list limit after baseline matching and severity selection.

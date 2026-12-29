@@ -428,3 +428,18 @@ TEST_CASE("skew: combined length and skew rule and incomplete measurement", "[le
     CHECK(hr.net_lengths_unchecked == 1);
     CHECK(std::none_of(hr.violations.begin(), hr.violations.end(), [](const auto& v) { return v.type == vt::kSkew; }));
 }
+
+TEST_CASE("length cannot infer a through pad side after its footprint disappears", "[length][bounds]") {
+    Pcb p(false);
+    p.via(5, 0, 0.6, 0.3, "N").segment(5, 0, 10, 0, 0.1, "B.Cu", "N");
+    p.raw(R"((footprint X (layer F.Cu) (at 5 0)
+        (pad 1 thru_hole circle (size 1 1) (drill 0.4) (layers "*.Cu") (net N))))");
+    Board b = read_board(p.str());
+    const auto c = compute_connectivity(b);
+    REQUIRE(net_length(b, c, {}, 1));
+    SECTION("missing parent") { b.footprints.clear(); }
+    SECTION("missing track") { b.tracks.clear(); }
+    SECTION("missing via") { b.vias.clear(); }
+    SECTION("missing pad") { b.pads.clear(); }
+    CHECK_FALSE(net_length(b, c, {}, 1));
+}

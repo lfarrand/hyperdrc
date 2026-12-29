@@ -470,7 +470,7 @@ TEST_CASE("the pad at a point, on a layer", "[track_checks]") {
     Pcb p(false);
     for (int i = 0; i < 20; ++i) p.raw(pad_at(3 * i, 0, "rect", "(size 1 1)", i % 2 ? "B.Cu" : "F.Cu"));
     p.raw(pad_at(6, 0, "rect", "(size 40 0.2)"));  // a long one over the others
-    const Board b = read_board(p.str());
+    Board b = read_board(p.str());
     const PadFinder pads(b, 5000);
     CHECK(pads.at({0, 0}, 0) == PadHit::Yes);
     CHECK(pads.at({0, 0}, 1) == PadHit::No);
@@ -480,6 +480,8 @@ TEST_CASE("the pad at a point, on a layer", "[track_checks]") {
     CHECK(pads.at({27000000, 400000}, 1) == PadHit::Yes);
     CHECK(pads.at({-20000000, 0}, 0) == PadHit::No);
     CHECK(pads.at({90000000, 0}, 0) == PadHit::No);
+    b.pads.clear();
+    CHECK(pads.at({0, 0}, 0) == PadHit::Unsure);
 }
 
 TEST_CASE("connectivity lists the pairs of tracks that meet when asked", "[track_checks]") {
