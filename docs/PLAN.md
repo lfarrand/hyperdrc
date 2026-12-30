@@ -505,7 +505,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | done 2026-12-31 |
 | 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | done 2026-12-25 |
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | 88 | in progress |
-| 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | in progress |
+| 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | done 2026-12-31 |
 | 65 | `memberOfGroup()`, `memberOfSheet()` and `memberOfSheetOrChildren()` | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-27 |
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
@@ -513,13 +513,13 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` | 10, 11 | done 2026-12-31 |
 | 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/rule_parity.py`, `src/dru.cpp` | 69 | done 2026-12-31 |
 | 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | done 2026-12-31 |
-| 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | in progress |
-| 73 | `length_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 72 | in progress |
-| 74 | `skew_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 73, 76 | in progress |
-| 75 | `too_many_vias` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 8 | in progress |
-| 76 | Differential pairs and `diff_pair_gap_out_of_range` | agent, CI | `src/diffpair.cpp` (new), `src/drc.cpp` | 8 | in progress |
-| 77 | `diff_pair_uncoupled_length_too_long` | agent, CI | `src/diffpair.cpp`, `src/drc.cpp` | 76, 72 | in progress |
-| 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | in progress |
+| 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | done 2026-12-31 |
+| 73 | `length_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 72 | done 2026-12-31 |
+| 74 | `skew_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 73, 76 | done 2026-12-31 |
+| 75 | `too_many_vias` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 8 | done 2026-12-31 |
+| 76 | Differential pairs and `diff_pair_gap_out_of_range` | agent, CI | `src/diffpair.cpp` (new), `src/drc.cpp` | 8 | done 2026-12-31 |
+| 77 | `diff_pair_uncoupled_length_too_long` | agent, CI | `src/diffpair.cpp`, `src/drc.cpp` | 76, 72 | done 2026-12-31 |
+| 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | done 2026-12-31 |
 | 79 | A polygon union: the options, measured | agent, CI | `src/polyset.cpp` (new), `third_party` (new), `NOTICE` | none | done 2026-12-25 |
 | 80 | `copper_sliver` | agent, CI | `src/sliver.cpp`, `src/polyset.cpp`, `src/drc.cpp` | 79 | done 2026-12-30 |
 | 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
@@ -642,7 +642,7 @@ dependency is open. Keep the item open until its dependencies and tests pass.
 **After Batch 2.** Keep the checks from PRs #35, #47, #31 and #37. Check
 the private comparison counts for 7 before closing 8 and 9 in order.
 Item 13 is complete after `fuzz_courtyard` passed in CI on PRs #60 and #61.
-Check the evidence for graphics (10) and routing (64 and 72 to 78).
+Check the evidence for graphics (10).
 The Car 3 dates cover the public KiCad 10.0.9 tests for 11, 56, 61 and 69 to 71.
 The separate private board comparison for 10 stays open.
 
@@ -758,7 +758,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-160 items: 71 done, 24 in progress, 4 ready, 61 waiting. In progress: 4, 5, 7, 8, 9, 10, 15, 24, 26, 27, 34, 63, 64, 72, 73, 74, 75, 76, 77, 78, 113, 121, 122, 128. Ready now: 12, 87, 133, 155.
+160 items: 79 done, 16 in progress, 4 ready, 61 waiting. In progress: 4, 5, 7, 8, 9, 10, 15, 24, 26, 27, 34, 63, 113, 121, 122, 128. Ready now: 12, 87, 133, 155.
 
 ```mermaid
 flowchart LR
@@ -855,7 +855,7 @@ flowchart LR
     i63["63 Scaled footprints"]:::busy
   end
   subgraph gM ["M: The rule language"]
-    i64["64 fromTo()"]:::busy
+    i64["64 fromTo()"]:::done
     i65["65 memberOfGroup(), memberOfSheet() and..."]:::done
     i66["66 getField() and footprint fields"]:::done
     i67["67 Component classes"]:::done
@@ -865,13 +865,13 @@ flowchart LR
     i71["71 disallow for text and graphics"]:::done
   end
   subgraph gN ["N: Length and differential pairs"]
-    i72["72 The length of a net as KiCad measures it"]:::busy
-    i73["73 length_out_of_range"]:::busy
-    i74["74 skew_out_of_range"]:::busy
-    i75["75 too_many_vias"]:::busy
-    i76["76 Differential pairs and..."]:::busy
-    i77["77 diff_pair_uncoupled_length_too_long"]:::busy
-    i78["78 Tuning profiles"]:::busy
+    i72["72 The length of a net as KiCad measures it"]:::done
+    i73["73 length_out_of_range"]:::done
+    i74["74 skew_out_of_range"]:::done
+    i75["75 too_many_vias"]:::done
+    i76["76 Differential pairs and..."]:::done
+    i77["77 diff_pair_uncoupled_length_too_long"]:::done
+    i78["78 Tuning profiles"]:::done
   end
   subgraph gO ["O: Polygon sets"]
     i79["79 A polygon union: the options, measured"]:::done
@@ -3683,7 +3683,7 @@ A rule that uses an unknown function is reported as not applied, and the exit co
 items remove each cause of that note. Read `pcbnew/pcbexpr_functions.cpp` and
 `pcbnew/drc/drc_rule_condition.cpp` at the tag first.
 
-#### 64. `fromTo()` (in progress)
+#### 64. `fromTo()` (done 2026-12-31)
 
 **Why:** KiCad answers `fromTo()` from a cache of the paths between pads
 (`pcbnew/connectivity/from_to_cache.cpp`). HyperDRC now uses the copper graph.
@@ -3692,7 +3692,9 @@ are several paths, the selected items can differ. HyperDRC marks the check
 incomplete if changing the order of the neighbours changes the answer
 to a call that the rule evaluates. Pad pairs in each connected component
 share one order. Disconnected components are checked independently.
-Other orders can still give different results. See item 73.
+A search that reaches its limit also marks evaluated calls on uncertain
+items incomplete. The report keeps the findings and gives exit code 3.
+See item 73.
 
 **Do:**
 - Read that file at the tag.
@@ -3913,7 +3915,14 @@ The 68 findings in the original comparison were all on vme-wren (section 1.1). R
 `drc_test_provider_matched_length.cpp` and `drc_test_provider_diff_pair_coupling.cpp` at the tag
 first.
 
-#### 72. The length of a net as KiCad measures it (in progress)
+**Car 4b.** The dates for 64 and 72 to 78 cover the public routing tests.
+Item 8 stays open for the separate connectivity checks. Item 73 describes
+the effect of path selection on the result.
+The `from_to_cap` fixture checks that an uncertain path does not hide a finding
+on a separate route. The `via_count_limits` and `tuning` fixtures check large
+limits and division by zero. The tuning profile still sets the gap severity.
+
+#### 72. The length of a net as KiCad measures it (done 2026-12-31)
 
 **Why:** The length checks, the skew check and the uncoupled length all use KiCad's length
 calculation. It counts the height of a via from the stackup, the pad-to-die length, and the part
@@ -3931,7 +3940,7 @@ pad-to-die length.
 the last digit that KiCad prints. This includes the additional finding in item 73
 when KiCad reports it.
 
-#### 73. `length_out_of_range` (in progress)
+#### 73. `length_out_of_range` (done 2026-12-31)
 
 **Why:** KiCad 10.0.9 reported 34 and 35 length findings on successive runs on the
 same vme-wren file. The strict comparison missed one finding when KiCad reported
@@ -3942,9 +3951,11 @@ KiCad visits connected items in memory address order. HyperDRC uses graph order.
 temporary copy of that net. The path in graph order measures 31.904442 mm.
 Two other paths measure 32.002112 mm and 32.002059 mm. Each rounds to the
 length in KiCad's finding. Both programs check the demo limits, the exact
-length and limits 1 nm above and below it. The test also checks the warning
-when the rule selects a different path in another neighbour order. The live
-comparison still requires zero missed findings.
+length and limits 1 nm above and below it. The probe reproduces 34 printed
+lengths in graph order and 35 in reverse order. It checks each live printed
+length separately. On A13, two independent choices also give 17.6196 and
+17.6197 mm. The test checks the warning and exit 3 on A13 and DM1. The
+live comparison still requires zero missed findings.
 
 **Do:**
 - Add the `length` constraint with its minimum and its maximum.
@@ -3955,7 +3966,7 @@ comparison still requires zero missed findings.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 74. `skew_out_of_range` (in progress)
+#### 74. `skew_out_of_range` (done 2026-12-31)
 
 **Why:** The `skew` constraint compares the lengths of the nets that one rule selects, and the
 two nets of a differential pair.
@@ -3968,11 +3979,12 @@ two nets of a differential pair.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 75. `too_many_vias` (in progress)
+#### 75. `too_many_vias` (done 2026-12-31)
 
 **Why:** The `via_count` constraint sets limits on the number of vias on a net.
 HyperDRC now checks those limits. The `via_count_limits` fixture also checks
-that division by zero does not suppress the other rules.
+that division by zero in a count, length or skew limit does not suppress
+the other rules.
 
 **Do:**
 - Count the vias of each net that a rule selects.
@@ -3982,7 +3994,7 @@ that division by zero does not suppress the other rules.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 76. Differential pairs and `diff_pair_gap_out_of_range` (in progress)
+#### 76. Differential pairs and `diff_pair_gap_out_of_range` (done 2026-12-31)
 
 **Why:** 28 findings on vme-wren. KiCad finds the two nets of a pair by their names, and then
 the segments that are coupled.
@@ -3996,7 +4008,7 @@ the segments that are coupled.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 77. `diff_pair_uncoupled_length_too_long` (in progress)
+#### 77. `diff_pair_uncoupled_length_too_long` (done 2026-12-31)
 
 **Why:** 6 findings on vme-wren.
 
@@ -4008,7 +4020,7 @@ the segments that are coupled.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 78. Tuning profiles (in progress)
+#### 78. Tuning profiles (done 2026-12-31)
 
 **Why:** A KiCad 10 tuning profile can specify a delay. KiCad can report a
 `missing_tuning_profile` finding. The `tuning_profile_track_geometries` setting gives the

@@ -79,7 +79,9 @@ std::set<std::string> same_alone(const fs::path& board, std::vector<std::string>
         const bool active = std::any_of(want.begin(), want.end(), [](const std::string& row) {
             return !parse_json(row).get("excluded");
         });
-        CHECK(r.rc == (active ? kExitViolations : kExitIncomplete));
+        // An ambiguous path takes precedence over active findings.
+        const bool ambiguous = r.out.find("\"ambiguous_paths\": true") != std::string::npos;
+        CHECK(r.rc == (active && !ambiguous ? kExitViolations : kExitIncomplete));
         for (const Check& other : all_checks())
             if (std::strcmp(other.type, c.type) != 0) CHECK(findings(r.out, other.type).empty());
         if (!want.empty()) found.insert(c.type);

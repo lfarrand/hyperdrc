@@ -118,14 +118,14 @@ See [the plan](PLAN.md) for the status of items 21 to 160.
   (all seven types, done), net-class microvia sizes (done), and a unit scale check (63 in progress).
   Full scaled geometry waits for KiCad 11 in items 87 and 88. HyperDRC checks text
   variables (56, done) and physical clearance (61, done).
-- **M. The rule language** (64 to 71): `fromTo()` (in progress; the report is incomplete if
-  changing the neighbour order changes the answer to a `fromTo()` call that a rule evaluates),
-  groups and sheets (done), `getField()` (done), component classes (done), the `'A'` and `'B'`
+- **M. The rule language** (64 to 71): `fromTo()` (64, done). The report is incomplete if
+  the neighbour order can change an evaluated call or the search limit prevents a decision.
+  Groups and sheets (done), `getField()` (done), component classes (done), the `'A'` and `'B'`
   forms and old names (done), [rule properties](../tools/kicad_properties.json) (69, done).
   The [rule file comparison](../tools/rule_parity.py) checks acceptance and
   rule selection (70, done). All 5,000 seeds matched KiCad 10.0.9.
   The `disallow` check includes text and graphics (71, done).
-- **N. Length and differential pairs** (72 to 78, in progress): net length as KiCad measures it,
+- **N. Length and differential pairs** (72 to 78, done): net length as KiCad measures it,
   `length_out_of_range`, `skew_out_of_range`, `too_many_vias`, `diff_pair_gap_out_of_range`,
   `diff_pair_uncoupled_length_too_long`, and tuning profiles.
   The [path selection on vme-wren](BENCHMARKS.md#path-selection-on-vme-wren)

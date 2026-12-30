@@ -1,5 +1,55 @@
 # Benchmarks
 
+## Routing on 2026-12-31
+
+We compared Car 4b with `72b5ff0a` on Ubuntu 26.04 x86-64. We used
+GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0 for both Release builds.
+We disabled tests and outline fonts for these counts. Each run used one
+checker thread, `--all-track-errors` and `--creepage-kicad`. All input
+hashes matched the budget. We kept the budget and its 2% limit.
+
+| Board | Main (`72b5ff0a`) | Car 4b | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 587,424,012 | 586,390,846 | −0.176% | −19.633% |
+| vme-wren | 6,259,793,926 | 6,230,521,718 | −0.468% | −5.115% |
+| jetson-agx-thor-baseboard | 5,974,415,613 | 5,972,592,152 | −0.031% | −1.824% |
+
+KiCad 10.0.9 and HyperDRC matched 7,218 findings on 370 fixtures and
+1,507 on 13 demos. We checked 16 schematics. We found no missed findings,
+extra findings or severity differences in scope. KiCad stopped before
+we could compare 233 more findings. The report check matched 7,309
+entries. The cluster check matched 1,601 copper clusters on split nets.
+
+The two builds gave the same 383 reports with the default options.
+Of these, 333 were complete. The `from_to` fixture now reports an
+uncertain path. The new `from_to_cap` fixture keeps the finding on
+the independent route. On `vme-wren`, all 34 printed lengths matched
+verified paths. The paths for A3, A7 and BA1 differed from graph order.
+The demo also had 28 gap findings and six uncoupled length findings.
+The length probe matched all 35 printed lengths in reverse order.
+It checked both mixed paths on A13. It checked all three DM1 paths
+at the demo limits, the exact length and offsets of 1 nm on each side.
+See [path selection](#path-selection-on-vme-wren) for the DM1 limit.
+
+The live comparison adds temporary exclusions to check edge markers.
+With `--kicad-reports`, the comparison lacks the list of exclusions
+that it added. Replay gave 78 severity differences on 18 fixtures on
+both builds and on the parent. We ran those fixtures again with KiCad.
+All three runs matched 437 findings with no differences.
+
+On the 37 open hardware boards and five KiCad QA boards, both versions
+of HyperDRC gave the same reports after we removed the run fields.
+The same 13 open hardware boards had incomplete checks. KiCad 10.0.9
+matched 4,911 open hardware findings and 11 QA findings on Car 4b.
+On `ulx3s`, one more finding matched on the parent run. One fewer
+exceeded KiCad's limits. Neither run had a missed finding, an extra
+finding or a severity difference in scope.
+
+With `--fontconfig`, all 13 demos and 42 corpus boards kept the same
+routing findings, path warnings and counts of unchecked routes.
+All 1,140 reports from `tools/platform_reports.py` agreed with one and
+eight threads after we removed the run fields.
+
 ## Text and physical clearances on 2026-12-31
 
 On Ubuntu 26.04 x86-64, Callgrind 3.26.0 counted one run per board with
@@ -969,6 +1019,98 @@ shared macOS arm64 host. Both used one thread. Compared with tree
 on vme-wren (−0.78%), from 301.83 to 300.38 ms on Jetson (−0.48%)
 and from 47.32 to 46.15 ms on video (−2.47%). The measurements include
 process startup. Other jobs ran on the same host.
+
+A further KiCad 10.0.9 run on macOS gave 35 length findings. In 29,
+the rule, net and printed length matched graph order. Five lengths differed
+on the paths from IC13 to IC5 (A3, A7, A13, BA1 and WEN). KiCad also
+reported DM1 at 32.0021 mm. The length probe reproduced all 35 printed
+lengths in reverse neighbour order. The strict comparison checks the rule,
+net, bound and number of witnesses. It counts the missing DM1 finding
+but cannot show the other five differences. HyperDRC now returns 3 on
+the original board and keeps the findings in graph order.
+
+On 2026-12-27, KiCad 10.0.9 on Ubuntu x86-64 gave 34 length findings
+on the original vme-wren board. All 34 printed lengths matched graph order.
+The 254 fixtures and 13 demos gave 7,835 matching findings in scope, with
+no misses, extras or differences in severity. A further 233 findings were
+beyond KiCad's limits. This run used fresh reports and netlists from the
+same KiCad installation. It did not test synthetic exclusions.
+
+On 2026-12-28, seven runs of KiCad 10.0.9 on the unchanged demo in Ubuntu
+24.04 x86-64 Docker gave 34 length findings each. We varied the allocator
+settings. Between 30 and 34 printed lengths per run matched graph order.
+With `GLIBC_TUNABLES=glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0`,
+31 matched. A3, A7 and BA1 matched reverse order. All seven reports
+passed the length test against the verified values for each rule and net.
+A separate run of `bench.py` with schematic parity matched 426 findings
+in scope with zero misses, extras or severity differences. It also matched
+31 of 34 printed lengths in graph order. A3, A13 and BA1 matched reverse
+order in that run.
+
+On a copy with just the A13 copper and the two endpoint pads, KiCad also
+printed 17.6196 and 17.6197 mm with `fromTo()`. The two bends on In9.Cu
+can select a segment at one bend and an arc at the other. Fixing those
+selections gave 17.619646 and 17.619667 mm at the exact limits. Graph
+order on the original board selects both segments (17.588287 mm). Reverse
+order selects both arcs (17.651026 mm). All four exceed 17.5 mm.
+HyperDRC returned 3 on both copies with the path condition.
+
+For the changes to path selection and rule checks, we ran
+`tools/bench.py --no-kicad` with one thread on a shared macOS arm64 host.
+We alternated the order of two Release builds in four pairs. The median
+elapsed time on vme-wren decreased from 7.514 s at `8cc2bb4b` to 7.426 s
+(1.18%). The host was busy. These times do not establish a speed gain.
+
+### Routing checks on Ubuntu x86-64 on 2026-12-30
+
+With the routing changes on `5f07aab`, KiCad 10.0.9 and HyperDRC agreed
+on 7,599 findings on 258 fixtures and 13 demos. There were no missed or
+extra findings and no severity differences. Another 233 findings exceeded
+KiCad's limits. On vme-wren, 32 of 34 printed lengths matched graph order.
+A7 and WEN matched reverse order. All 34 matched verified paths.
+
+The report check found one difference in 6,268 findings. On
+`diff_uncoupled_min_clr`, KiCad listed the two D+ tracks in reverse file
+order for one uncoupled length. The same difference occurred on `5f07aab`.
+KiCad reads each polarity from a set of pointers in
+`drc_test_provider_diff_pair_coupling.cpp`. We ran KiCad again on this
+fixture with `GLIBC_TUNABLES=glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0`.
+Only the date and the order of these two items changed. With this second
+report, all 6,268 findings passed the same report check.
+
+Callgrind 3.26.0 counted instructions with one checker thread. Both
+Release builds used GCC 15.2.0. On vme-wren, `copper_path` used 9.56
+million instructions, up from 2.24 million. All three boards stayed
+below their budgets. The budgets use GCC 13.3.0 and Callgrind 3.22.0.
+
+| Board | Base `5f07aab` | With the routing changes | Change |
+|---|---:|---:|---:|
+| video | 638,314,643 | 638,356,888 | +0.007% |
+| vme-wren | 6,094,872,804 | 6,193,787,367 | +1.623% |
+| jetson-agx-thor-baseboard | 5,165,610,244 | 5,165,386,165 | −0.004% |
+
+### Routing cache and assertions on 2026-12-30
+
+Items with the same uncertain calls can now share rule keys. The
+checker can still use cached expressions without `fromTo()` on those
+items. The length, skew and via count checks reuse the resolved rule
+for each item key and layer. Assertions record ambiguous calls in
+both the rule condition and the assertion expression.
+
+On Ubuntu x86-64 with GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0,
+the Release build used 133,709,368 fewer instructions on vme-wren than
+`814cc5f` (6,570,273,429 instructions). Each run used one checker thread.
+The input hashes matched the budget. The budget uses GCC 13.3.0,
+glibc 2.39 and Callgrind 3.22.0.
+
+| Board | Base `5f07aab` | Revised | Change from base | Budget | Change from budget |
+|---|---:|---:|---:|---:|---:|
+| video | 681,879,705 | 680,869,052 | −0.148% | 729,641,082 | −6.684% |
+| vme-wren | 6,471,073,118 | 6,436,564,061 | −0.533% | 6,566,395,545 | −1.977% |
+| jetson-agx-thor-baseboard | 5,426,426,139 | 5,419,092,040 | −0.135% | 6,083,579,883 | −10.923% |
+
+With GCC 15.2.0 on the same host, vme-wren used 6,076,783,491
+instructions against 6,096,325,027 on `5f07aab`, a decrease of 0.321%.
 
 ## KiCad 10.0.9 comparison for item 25
 

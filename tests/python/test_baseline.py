@@ -554,7 +554,10 @@ class BaselineTests(unittest.TestCase):
                 counted = [v for v in found if not v.get("excluded")]
                 with_findings += bool(found)
                 clean = 0 if plain["complete"] else 3
-                self.assertEqual(code, 2 if counted else clean)
+                ambiguous = plain.get("ambiguous_paths", False)
+                if ambiguous:
+                    self.assertFalse(plain["complete"])
+                self.assertEqual(code, 2 if counted and not ambiguous else clean)
 
                 # Its own report as the baseline: nothing is new, for any number of threads.
                 reports = []
@@ -575,7 +578,7 @@ class BaselineTests(unittest.TestCase):
                 new = [v for v in some["violations"] if not v["known"]]
                 self.assertEqual(places(new), places(found[::3]))
                 new = [v for v in new if not v.get("excluded")]
-                self.assertEqual(code, 2 if new else clean)
+                self.assertEqual(code, 2 if new and not ambiguous else clean)
                 self.assertEqual(some["baseline"], {"file": self.baseline, "new": len(new), "known": len(counted) - len(new)})
 
                 # Less the marks, the report is the one without a baseline.

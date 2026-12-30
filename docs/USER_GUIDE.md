@@ -240,6 +240,8 @@ By default, active findings give exit code 2, even if the check is incomplete.
 With no active findings, a complete check returns 0 and an incomplete one returns 3.
 Use `-v` to see why. Common causes include unfilled zones, omitted checks, unsupported
 custom rules and items HyperDRC cannot fully read. See [What it doesn't check yet](#what-it-doesnt-check-yet).
+An ambiguous `fromTo()` call gives exit code 3 even with findings and even
+with `--exit-code-violations`. Look for `"ambiguous_paths": true` in the JSON report.
 
 HyperDRC accepts one `(scale 1 1)` inside a single footprint transform. It skips the
 footprint pads and graphics if the scale is different, repeated or outside the transform.
@@ -802,8 +804,9 @@ project. HyperDRC ignores them too, and says so in a note.
   heights and pad-to-die lengths; time-domain limits (`ps`, `fs`) are marked not applied.
   `too_many_vias` counts selected vias per net when `use_height_for_length_calcs` is enabled
   (zero when disabled). Use finite, unitless count limits. For `via_count`,
-  KiCad 10.0.9 accepts division by zero. HyperDRC uses the Linux x86-64 result
-  of −2147483648. KiCad on macOS arm64 gives 2147483647 for `2 / 0` and zero
+  `length`, `skew`, `diff_pair_gap` and `diff_pair_uncoupled`, KiCad 10.0.9
+  accepts division by zero. HyperDRC uses the Linux x86-64 result of
+  −2147483648 counts or nm. KiCad on macOS arm64 gives 2147483647 for `2 / 0` and zero
   for `0 / 0`. The other rules still apply.
 - `fromTo()` selects items on paths between matching pads. You can use it in a rule
   condition or an assertion.
@@ -812,9 +815,10 @@ project. HyperDRC ignores them too, and says so in a note.
   on successive runs. HyperDRC uses a fixed order. It marks the report
   incomplete if changing the neighbour order changes the answer to a
   `fromTo()` call that a rule evaluates. A skipped branch does not cause
-  this warning. HyperDRC tries the reverse order
-  and all orders of up to four competing nodes in each connected component.
-  It can miss other paths in larger sets.
+  this warning. HyperDRC tries the reverse order and up to 24 trials per
+  connected component. Each trial can order up to eight competing items.
+  If a limit stops the search, a call on an item whose membership is still
+  uncertain also gives this warning and exit code 3.
   On `vme-wren`, HyperDRC can miss
   a [length finding on `/DDR4-PS.DM1`](BENCHMARKS.md#path-selection-on-vme-wren).
 - Mixed `intersectsArea()` and `intersectsKeepout()` rules on the same area can
@@ -1458,7 +1462,8 @@ with this option. Only HyperDRC JSON accepts `--timing`.
 Read these limits before you use one of these reports as a sign-off:
 
 - **An incomplete check.** KiCad's formats have no field for it. HyperDRC gives a warning on
-  stderr, and the exit code is 3 if there are no findings. Read the exit code and stderr, or use
+  stderr. The exit code is 3 if there are no findings or if a `fromTo()` call is ambiguous.
+  Read the exit code and stderr, or use
   HyperDRC's own format, which has the `complete` field.
 - **Checks that HyperDRC does not have.** `ignored_checks` lists the checks that the project
   ignores, as KiCad does. It also lists each KiCad check that HyperDRC does not do, with

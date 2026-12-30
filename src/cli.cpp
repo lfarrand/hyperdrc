@@ -206,6 +206,7 @@ Other options:
 Exit codes (exclusions count only if requested, and with --baseline only new findings count):
 0 no violations, 2 violations found, 3 no violations but incomplete checks, 5 violations found
 with --exit-code-violations, 1 error, 64 bad command line.
+An ambiguous fromTo() call gives 3 even when the report contains violations.
 )";
 
 // The names of the checks, in lines of at most 90 characters.
@@ -881,7 +882,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         DrcResult r = run_drc(b, rules, dopt);
         if (r.ambiguous_paths) {
             incomplete = true;
-            b.notes.push_back("fromTo() selected different items in another search order. "
+            b.notes.push_back("fromTo() selected different items in another search order or reached the search limit. "
                               "KiCad can select a different path. HyperDRC used graph order.");
         }
         if (r.parity_unchecked) {
@@ -1167,6 +1168,8 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 out << "\n";
             }
         }
+        // A different path can change the verdict. Keep all graph-order findings.
+        if (r.ambiguous_paths) return kExitIncomplete;
         if (fresh) return o.exit_code_violations ? kExitKicadViolations : kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {

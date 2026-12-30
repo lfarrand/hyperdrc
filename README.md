@@ -38,9 +38,10 @@ first gives tracks, vias and board graphics the net of the pads they touch. It d
 have copper. For a net with separate copper clusters, it reports one missing
 connection for each link needed to join the clusters. Board graphics connect
 tracks, vias, pads and zone fills on the same copper layer.
-A `fromTo()` rule can select different paths in KiCad. If changing the order
-of the neighbours changes the answer to a call that a rule evaluates, HyperDRC marks
-the check incomplete. When two tracks near a pour can query the same area
+A `fromTo()` rule can select different paths in KiCad. When the order of
+connected items can change an evaluated call, or the search limit prevents
+a decision, HyperDRC marks the check incomplete and returns 3. It keeps
+the findings from graph order. When two tracks near a pour can query the same area
 with `intersectsArea()` and `intersectsKeepout()` and a different track
 order changes a reported finding, HyperDRC reports board order and marks
 the check incomplete. See `docs/USER_GUIDE.md` for these limits.
@@ -249,7 +250,8 @@ a footprint whose nets can't be compared with the netlist, or an omitted check),
 `1` error (nothing written), `64` bad command line. Exclusions count only with `--severity-exclusions` or `--severity-all`. With
 `--baseline`, only new violations count. With `--exit-code-violations`, the exit code for violations is `5`, not `2`. The other exit codes do
 not change, so `3` still tells you that the check is not complete (`kicad-cli` uses `3` for a
-board that it cannot read).
+board that it cannot read). An ambiguous `fromTo()` call always gives `3`, even
+with findings. The JSON report includes `"ambiguous_paths": true` in this case.
 
 ### In KiCad: the action plugin
 

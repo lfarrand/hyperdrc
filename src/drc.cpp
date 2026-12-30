@@ -703,7 +703,7 @@ struct Checker {
     BoardWorld world;
     ConstraintResolver resolver;
     std::vector<RuleItem> rule_items;            // interned: what conditions see of an item
-    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int, bool, int, int, std::string_view, std::uint32_t, std::vector<FromTo>>, int> rule_index;
+    std::map<std::tuple<int, bool, int, int, std::uint64_t, int, double, double, double, int, int, int, std::string, double, int, int, bool, int, int, std::string_view, std::uint32_t, std::vector<FromTo>, const PathChanges*>, int> rule_index;
     std::vector<int> track_key, via_key, pad_key, zone_key, graphic_key, edge_key;
     PadOutlines outlines;
     Connectivity flash;                          // propagated nets; where vias and pads have copper
@@ -800,7 +800,7 @@ struct Checker {
     bool source_matters = false;
     bool zones_matter = false;   // a condition asks about the zone of the pair itself
     int intern(const RuleItem& it) {
-        if (source_matters || it.path_changes) {
+        if (source_matters) {
             rule_items.push_back(it);
             rule_items.back().board = &board;
             return static_cast<int>(rule_items.size() - 1);
@@ -809,7 +809,8 @@ struct Checker {
                                    sizes_matter ? it.width : 0.0, sizes_matter ? it.diameter : 0.0, sizes_matter ? it.hole : 0.0,
                                    footprints_matter ? it.footprint : -1, it.pad_type, it.pad_shape,
                                    footprints_matter ? std::string(it.pad_number) : std::string(), it.local_clearance, it.area_class,
-                                   it.fab_property, it.net_props, groups_matter ? it.group : -1, zones_matter ? it.zone : -1, it.type_name, it.absent_inner, it.paths);
+                                   it.fab_property, it.net_props, groups_matter ? it.group : -1, zones_matter ? it.zone : -1, it.type_name,
+                                   it.absent_inner, it.paths, it.path_changes);
         auto [pos, added] = rule_index.emplace(key, static_cast<int>(rule_items.size()));
         if (added) rule_items.push_back(it);
         return pos->second;
@@ -822,7 +823,9 @@ struct Checker {
         return fp ? fp->group : own;
     }
 
-    std::map<std::size_t, PathChanges> path_changes;
+    // Only the board-wide result needs the flag. Equal lists of order-sensitive
+    // calls share a record so otherwise identical items can share a rule key.
+    std::map<std::vector<FromTo>, PathChanges> path_changes;
 
     void make_rule_items() {
         // Track, via, pad, zone, graphic and edge rule items.
@@ -858,23 +861,31 @@ struct Checker {
             if (node.kind == CopperKind::Graphic) return graph.nodes.size() + board.zones.size() + node.index;
             return id;
         };
-        std::map<std::size_t, std::vector<FromTo>> paths;
-        std::vector<std::uint32_t> changed;
+        std::map<std::size_t, std::vector<FromTo>> paths, changes;
+        std::vector<std::uint32_t> changed, uncertain;
         for (const auto& call : calls) {
-            for (auto id : from_to(board, graph, call.first, call.second, &changed)) {
+            for (auto id : from_to(board, graph, call.first, call.second, &changed, &uncertain)) {
                 auto& list = paths[item_id(id)];
                 if (list.empty() || list.back() != call) list.push_back(call);
             }
-            for (auto id : changed) path_changes[item_id(id)].calls.push_back(call);
+            changed.insert(changed.end(), uncertain.begin(), uncertain.end());
+            for (auto id : changed) {
+                auto& list = changes[item_id(id)];
+                if (list.empty() || list.back() != call) list.push_back(call);
+            }
         }
         auto key = [&](RuleItem it, std::size_t id) {
             if (!paths.empty()) {
                 auto pos = paths.find(id);
                 if (pos != paths.end()) it.paths = std::move(pos->second);
             }
-            if (!path_changes.empty()) {
-                auto pos = path_changes.find(id);
-                if (pos != path_changes.end()) it.path_changes = &pos->second;
+            if (!changes.empty()) {
+                auto pos = changes.find(id);
+                if (pos != changes.end()) {
+                    auto [record, added] = path_changes.try_emplace(pos->second);
+                    if (added) record->second.calls = std::move(pos->second);
+                    it.path_changes = &record->second;
+                }
             }
             return intern(it);
         };
@@ -7541,6 +7552,7 @@ struct Checker {
             (!any_skew || rules.severity(vt::kSkew) == "ignore") &&
             (!any_via || rules.severity(vt::kViaCount) == "ignore"))
             return;
+        ResolveCache cache = make_cache();
         const auto& graph = flash.graph;
         std::map<int, std::map<int, std::vector<std::uint32_t>>> groups;
         auto layer = [&](const CopperNode& n) {
@@ -7569,12 +7581,11 @@ struct Checker {
             if (!n.layers) continue;
             const int key = n.kind == CopperKind::Track ? track_key[n.index] :
                             n.kind == CopperKind::Via ? via_key[n.index] : pad_key[n.index];
-            const RuleItem& item = rule_items[key];
             const int l = layer(n);
             std::array<int, 3> matched{-1, -1, -1};
             int nmatch = 0;
             auto pick = [&](Constraint c) {
-                const auto match = resolver.resolve(c, item, nullptr, l);
+                const auto& match = resolved(c, key, -1, l, cache);
                 if (match.rule < 0 || match.severity == "ignore") return;
                 for (int j = 0; j < nmatch; ++j)
                     if (matched[static_cast<std::size_t>(j)] == match.rule) return;
@@ -7821,8 +7832,10 @@ struct Checker {
             }
         };
         auto classed = [&](RuleItem it, int key) {
-            it.area_class = rule_items[static_cast<std::size_t>(key)].area_class;
-            it.paths = rule_items[static_cast<std::size_t>(key)].paths;
+            const auto& cached = rule_items[static_cast<std::size_t>(key)];
+            it.area_class = cached.area_class;
+            it.paths = cached.paths;
+            it.path_changes = cached.path_changes;
             return it;
         };
         for (std::size_t i = 0; i < board.tracks.size(); ++i) {

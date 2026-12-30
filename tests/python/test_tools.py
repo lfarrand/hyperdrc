@@ -2808,7 +2808,7 @@ class RunTests(unittest.TestCase):
                 ("text_visibility", True, 0, {"items_not_allowed": 3}),
                 ("text_slash", True, 0, {"items_not_allowed": 1}),
                 ("rule_file_selectors", False, 5, {"track_dangling": 1}),
-                ("rule_file_units", False, 6, {"track_dangling": 2, "track_width": 1}),
+                ("rule_file_units", False, 5, {"track_dangling": 2, "track_width": 1}),
                 ("text_indirect", True, 0, {"unresolved_variable": 3}),
                 ("text_pad_fields", True, 0, {"unresolved_variable": 2}),
                 ("physical_drawings", True, 0, {"clearance": 3, "items_not_allowed": 1, "via_dangling": 1})):
@@ -2827,6 +2827,10 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(len(custom["errors"]), errors)
                 if errors:
                     self.assertTrue(all(rule["status"] == "not applied" for rule in custom["rules"]))
+                if name == "rule_file_units":
+                    # KiCad limits the 3000 mm value to the largest signed 32-bit distance.
+                    self.assertEqual([e.split(":")[0] for e in custom["errors"]],
+                                     ["line 3", "line 4", "line 5", "line 7", "line 8"])
                 if name == "drawing_context":
                     self.assertEqual([rule["status"] for rule in custom["rules"]],
                                      ["applied", "applied", "not applied"])

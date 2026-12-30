@@ -595,6 +595,8 @@ TEST_CASE("fromTo follows a branch and changes layers through a via", "[connecti
     CHECK(from_to(b, g, "missing", "*").empty());
     CHECK(from_to(b, g, "*", "missing").empty());
     b.footprints[0].reference = "J1";
+    b.pads[2].footprint = static_cast<int>(b.footprints.size());
+    CHECK(from_to(b, g, "J1-A", "J1") == ab);
     b.pads[2].footprint = -1;
     CHECK(from_to(b, g, "J1-A", "J1") == ab);  // omit the start pad and pads without a parent
     CHECK(from_to(b, g, "J1-A", "J1*").empty());  // J1 and J1-B both match
@@ -983,4 +985,130 @@ TEST_CASE("rounded gr_rect connectivity uses EDA_SHAPE::getBoundingBox", "[conne
     CHECK(connected(R"((gr_line (start 46.499038 55.201246) (end 46.499038 54.798754) (stroke (width 0.15)) (layer "B.Cu") (net 1)))"));
     // When bounding boxes do overlap, KiCad tests the snapped arc and connects across the 1 nm gap.
     CHECK(connected(R"((gr_line (start 46.499039 55.0) (end 46.4 57.0) (stroke (width 0.15)) (layer "B.Cu") (net 1)))"));
+}
+
+TEST_CASE("fromTo live-queue explores five parallel tracks and marks overflow uncertain", "[connectivity]") {
+    Board b;
+    b.footprints.resize(2);
+    b.footprints[0].reference = "U1";
+    b.footprints[1].reference = "J1";
+    b.pads.resize(2);
+    b.pads[0].footprint = 0;
+    b.pads[1].footprint = 1;
+    b.pads[0].number = b.pads[1].number = "1";
+
+    auto make_parallel = [&](unsigned n_tracks) {
+        CopperGraph g;
+        g.tracks = n_tracks;
+        g.pads = 2;
+        g.nodes.resize(n_tracks + 2);
+        for (auto& n : g.nodes) n.net = 1;
+        for (unsigned i = 0; i < n_tracks; ++i) g.nodes[i].index = i;
+        g.nodes[n_tracks].kind = g.nodes[n_tracks + 1].kind = CopperKind::Pad;
+        g.nodes[n_tracks].index = 0;
+        g.nodes[n_tracks + 1].index = 1;
+        for (unsigned i = 0; i < n_tracks; ++i) {
+            g.start.push_back(g.links.size());
+            g.links.push_back(n_tracks);
+            g.links.push_back(n_tracks + 1);
+        }
+        for (unsigned p = 0; p < 2; ++p) {
+            g.start.push_back(g.links.size());
+            for (unsigned i = 0; i < n_tracks; ++i) g.links.push_back(i);
+        }
+        g.start.push_back(g.links.size());
+        return g;
+    };
+
+    // Five parallel tracks (route0 geometry): all 5 tracks change without hitting the cap.
+    std::vector<std::uint32_t> changed, uncertain;
+    const auto g5 = make_parallel(5);
+    const auto path5 = from_to(b, g5, "U1-1", "J1-1", &changed, &uncertain);
+    CHECK(path5 == std::vector<std::uint32_t>{0, 5, 6});
+    CHECK(changed == std::vector<std::uint32_t>{0, 1, 2, 3, 4});
+    CHECK(uncertain.empty());
+
+    // Nine parallel tracks exceed the 8-competitor limit and populate uncertain so callers fail closed.
+    const auto g9 = make_parallel(9);
+    const auto path9 = from_to(b, g9, "U1-1", "J1-1", &changed, &uncertain);
+    CHECK(path9 == std::vector<std::uint32_t>{0, 9, 10});
+    CHECK(changed == std::vector<std::uint32_t>{0, 8});
+    const std::vector<std::uint32_t> tracks{0, 1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(uncertain == tracks);
+    uncertain.clear();
+    CHECK(from_to(b, g9, "U1-1", "J1-1", nullptr, &uncertain) == path9);
+    CHECK(uncertain == tracks);
+    CHECK(from_to(b, g9, "missing", "J1-1", &changed, &uncertain).empty());
+    CHECK(changed.empty());
+    CHECK(uncertain.empty());
+}
+
+TEST_CASE("fromTo discards a trial when competitors exceed eight across two forks", "[connectivity]") {
+    Board b;
+    b.footprints.resize(1);
+    b.footprints[0].reference = "U";
+    b.pads.resize(2);
+    b.pads[0].footprint = b.pads[1].footprint = 0;
+    b.pads[0].number = "1";
+    b.pads[1].number = "2";
+    CopperGraph g;
+    g.tracks = 11;
+    g.pads = 2;
+    g.nodes.resize(13);
+    for (auto& n : g.nodes) n.net = 1;
+    for (std::uint32_t i = 0; i < 11; ++i) g.nodes[i].index = i;
+    g.nodes[11].kind = g.nodes[12].kind = CopperKind::Pad;
+    g.nodes[11].index = 0;
+    g.nodes[12].index = 1;
+    auto link = [&](std::initializer_list<std::uint32_t> adj) {
+        g.start.push_back(g.links.size());
+        g.links.insert(g.links.end(), adj.begin(), adj.end());
+    };
+    for (unsigned i = 0; i < 4; ++i) link({4, 9});
+    link({0, 1, 2, 3, 11});
+    for (unsigned i = 5; i < 9; ++i) link({10, 11});
+    link({0, 1, 2, 3, 12});
+    link({5, 6, 7, 8, 12});
+    link({4, 5, 6, 7, 8});
+    link({9, 10});
+    g.start.push_back(g.links.size());
+    std::vector<std::uint32_t> changed, uncertain;
+    const std::vector<std::uint32_t> path{5, 10, 11, 12};
+    CHECK(from_to(b, g, "U-1", "U-2", &changed, &uncertain) == path);
+    CHECK(changed == std::vector<std::uint32_t>{3, 4, 5, 9, 10});
+    CHECK(uncertain == std::vector<std::uint32_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+}
+
+TEST_CASE("fromTo keeps fixed endpoints and a shared zone when the trial limit stops one component", "[connectivity]") {
+    Board b;
+    b.footprints.resize(2);
+    b.footprints[0].reference = "P";
+    b.footprints[1].reference = "Q";
+    b.pads.resize(4);
+    b.zones.resize(2);
+    CopperGraph g;
+    g.tracks = 6;
+    g.pads = 4;
+    g.nodes.resize(13);
+    for (auto& node : g.nodes) node.net = 1;
+    for (int i = 0; i < 4; ++i) {
+        b.pads[i].footprint = i / 2;
+        b.pads[i].number = i % 2 ? "2" : "1";
+        g.nodes[g.pad(i)].kind = CopperKind::Pad;
+        g.nodes[g.pad(i)].index = i;
+    }
+    // P has four tracks in a chain. Island 10 touches all four and
+    // both pads. There are only seven nodes, but more than 24 trials.
+    // Q always takes island 11 or 12 ahead of its two-track chain.
+    g.nodes[10].kind = g.nodes[11].kind = g.nodes[12].kind = CopperKind::Island;
+    g.start = {0, 3, 6, 9, 12, 14, 16, 18, 20, 23, 26, 32, 34, 36};
+    g.links = {1, 6, 10, 0, 2, 10, 1, 3, 10, 2, 7, 10, 5, 8, 4, 9,
+               0, 10, 3, 10, 4, 11, 12, 5, 11, 12, 0, 1, 2, 3, 6, 7, 8, 9, 8, 9};
+    std::vector<std::uint32_t> changed, uncertain;
+    const std::vector<std::uint32_t> path{6, 7, 8, 9, 10, 11};
+    CHECK(from_to(b, g, "?-1", "?-2", &changed, &uncertain) == path);
+    CHECK(uncertain == std::vector<std::uint32_t>{0, 1, 2, 3});
+    g.nodes[11].index = g.nodes[12].index = 1;
+    CHECK(from_to(b, g, "?-1", "?-2", &changed, &uncertain) == path);
+    CHECK(uncertain == std::vector<std::uint32_t>{0, 1, 2, 3, 10});
 }

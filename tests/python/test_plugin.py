@@ -157,6 +157,18 @@ class HelperTests(unittest.TestCase):
             self.action.run_check("hd", "b", None, run=lambda *a, **k: Proc(0))
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_ambiguous_route_keeps_independent_finding(self):
+        board = os.path.join(ROOT, "tests", "kicad", "from_to_cap.kicad_pcb")
+        report = self.action.run_check(os.environ["HD_BIN"], board, None)
+        self.assertIs(report["ambiguous_paths"], True)
+        self.assertIs(report["complete"], False)
+        self.assertEqual([v["rule"] for v in report["violations"]], ["fixed"])
+        summary = self.action.summary(report)
+        self.assertIn("The check is incomplete.", summary)
+        self.assertIn("reached the search limit", summary)
+        self.assertIn("length_out_of_range: 1", summary)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_run_check_with_real_hyperdrc(self):
         board = os.path.join(self.tmp, "b.kicad_pcb")
         with open(board, "w") as f:

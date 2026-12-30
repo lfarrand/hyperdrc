@@ -55,6 +55,15 @@ fs::path write_board(const std::string& name, const std::string& text) {
     hd::test::write_tmp(hd::test::project_path(in).filename().string(), hd::test::kIgnoreDanglingProject);
     return in;
 }
+Pcb parallel_routes() {
+    Pcb p;
+    p.raw(R"((footprint "Test" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
+                (pad "1" smd circle (at 0 0) (size 2 2) (layers "F.Cu") (net 1 "GND"))
+                (pad "2" smd circle (at 10 0) (size 2 2) (layers "F.Cu") (net 1 "GND"))))");
+    p.segment(0, -0.5, 10, -0.5, 0.4, "F.Cu", "GND");
+    p.segment(0, 0.5, 10, 0.5, 0.2, "F.Cu", "GND");
+    return p;
+}
 std::string bad_board() {
     Pcb p;
     p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND").segment(0, 0.4, 10, 0.4, 0.25, "F.Cu", "+5V");
@@ -1610,12 +1619,7 @@ TEST_CASE("cli applies fromTo to routed pads and reports a malformed call", "[cl
 }
 
 TEST_CASE("cli cannot call a board clean when fromTo depends on search order", "[cli][length]") {
-    Pcb p;
-    p.raw(R"((footprint "Test" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
-                (pad "1" smd circle (at 0 0) (size 2 2) (layers "F.Cu") (net 1 "GND"))
-                (pad "2" smd circle (at 10 0) (size 2 2) (layers "F.Cu") (net 1 "GND"))))");
-    p.segment(0, -0.5, 10, -0.5, 0.4, "F.Cu", "GND");
-    p.segment(0, 0.5, 10, 0.5, 0.2, "F.Cu", "GND");
+    Pcb p = parallel_routes();
     auto in = write_board("path_order.kicad_pcb", p.str());
     auto check = [&](const std::string& width) {
         hd::test::write_tmp("path_order.kicad_dru",
@@ -1632,18 +1636,33 @@ TEST_CASE("cli cannot call a board clean when fromTo depends on search order", "
     CHECK_THAT(clean.out, ContainsSubstring("fromTo() selected different items"));
     CHECK_THAT(clean.out, ContainsSubstring("\"complete\": false"));
     auto hit = check("0.5");
-    CHECK(hit.rc == kExitViolations);
+    CHECK(hit.rc == kExitIncomplete);
+    CHECK_THAT(hit.out, ContainsSubstring("\"ambiguous_paths\": true"));
+    CHECK(run({"--input", in.string(), "--exit-code-violations"}).rc == kExitIncomplete);
     CHECK_THAT(hit.out, ContainsSubstring("\"rule\": \"route\""));
     CHECK_THAT(hit.out, ContainsSubstring("\"complete\": false"));
 }
 
+TEST_CASE("cli reports ambiguous fromTo calls in assertion conditions and tests", "[cli][length]") {
+    const auto in = write_board("path_assertion.kicad_pcb", parallel_routes().str());
+    const std::string call = "A.fromTo('J1-1', 'J1-2')";
+    const std::string track = "A.Type == 'Track'";
+    auto check = [&](const std::string& condition, const std::string& test, bool ambiguous) {
+        CAPTURE(condition, test);
+        hd::test::write_tmp("path_assertion.kicad_dru",
+            "(version 1) (rule route (condition \"" + condition + "\") (constraint assertion \"" + test + "\"))");
+        const auto result = run({"--input", in.string(), "--report", "-"});
+        CHECK(result.rc == (ambiguous ? kExitIncomplete : kExitClean));
+        CHECK_THAT(result.out, ContainsSubstring(ambiguous ? "\n  \"complete\": false" : "\n  \"complete\": true"));
+        CHECK((result.out.find("\"ambiguous_paths\": true") != std::string::npos) == ambiguous);
+    };
+    check(track + " && " + call, track, true);
+    check(track, call, true);
+    check(track, track + " || " + call, false);
+}
+
 TEST_CASE("cli checks path order only when the rule reads the changed item", "[cli][length]") {
-    Pcb p;
-    p.raw(R"((footprint "Test" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
-                (pad "1" smd circle (at 0 0) (size 2 2) (layers "F.Cu") (net 1 "GND"))
-                (pad "2" smd circle (at 10 0) (size 2 2) (layers "F.Cu") (net 1 "GND"))))");
-    p.segment(0, -0.5, 10, -0.5, 0.4, "F.Cu", "GND");
-    p.segment(0, 0.5, 10, 0.5, 0.2, "F.Cu", "GND");
+    Pcb p = parallel_routes();
     const auto in = write_board("path_condition.kicad_pcb", p.str());
     const std::string call = "A.fromTo('J1-1', 'J1-2')";
     auto check = [&](const std::string& expr, const std::string& constraint, bool warn,
@@ -1655,6 +1674,8 @@ TEST_CASE("cli checks path order only when the rule reads the changed item", "[c
         const auto result = run({"--input", in.string(), "--report", "-"});
         CHECK((result.out.find("fromTo() selected different items") != std::string::npos) == warn);
         if (warn) CHECK_THAT(result.out, ContainsSubstring("\"complete\": false"));
+        if (constraint == "physical_clearance (min 0.8mm)")
+            CHECK_THAT(result.out, ContainsSubstring("\"clearance\": 5"));
         return result.rc;
     };
     const std::string width = "track_width (min 0.1mm)";
@@ -1672,7 +1693,7 @@ TEST_CASE("cli checks path order only when the rule reads the changed item", "[c
     CHECK(check("A.Width == 0.2mm && " + call, width, true) == kExitIncomplete);
     CHECK(check("A.Width == 0.4mm && " + call, width, true) == kExitIncomplete);
     // Both routes touch the terminal pads. Physical clearance tests the same net.
-    CHECK(check(call, "physical_clearance (min 0.8mm)", true) == kExitViolations);
+    CHECK(check(call, "physical_clearance (min 0.8mm)", true) == kExitIncomplete);
     // The other route can set a larger clearance. Only the narrow track
     // lies within 0.8 mm of the pad. Its gap exceeds the default clearance.
     const std::string clearance = "clearance (min 0.8mm)";
@@ -1704,7 +1725,7 @@ TEST_CASE("cli checks fromTo when a physical area query can affect a keepout", "
                 "(version 1) (rule route (layer In1.Cu) (condition \"" + condition +
                 "\") (constraint " + kind + " (min 0.12mm)))");
             auto r = run({"--input", in.string(), "--report", "-"});
-            CHECK(r.rc == (asked ? kExitViolations : distance ? kExitIncomplete : kExitClean));
+            CHECK(r.rc == ((asked || distance) ? kExitIncomplete : kExitClean));
             CHECK((r.out.find("fromTo() selected different items") != std::string::npos) == (asked || distance));
             CHECK((r.out.find("\"type\": \"items_not_allowed\"") != std::string::npos) == asked);
             CHECK_THAT(r.out, ContainsSubstring((asked || distance) ? "\"complete\": false" : "\"complete\": true"));
@@ -1783,7 +1804,7 @@ TEST_CASE("cli limits fromTo order warnings to the kinds a constraint checks", "
                       "annular_width (min 1mm)", "hole_to_hole (min 1mm)", "diff_pair_gap (min 1mm)",
                       "diff_pair_uncoupled (max 1mm)"})
         check(pads, kind, kExitClean);
-    check(pads, "disallow pad", kExitViolations);
+    check(pads, "disallow pad", kExitIncomplete);
 
     // Either through via connects the front pad to the back pad.
     Pcb vias;
@@ -1797,11 +1818,11 @@ TEST_CASE("cli limits fromTo order warnings to the kinds a constraint checks", "
         check(vias, kind, kExitClean);
     for (auto kind : {"disallow via", "disallow hole", "via_diameter (min 1mm)", "hole_size (min 1mm)",
                       "annular_width (min 1mm)"})
-        check(vias, kind, kExitViolations);
+        check(vias, kind, kExitIncomplete);
     // Both vias have the same net. The clearance check skips this pair.
     check(vias, "clearance (min 1mm)", kExitClean);
     // A condition used for track width can also apply to the via diameter.
-    check(vias, "via_diameter (min 1mm)", kExitViolations, "track_width (min 1mm)");
+    check(vias, "via_diameter (min 1mm)", kExitIncomplete, "track_width (min 1mm)");
 }
 
 TEST_CASE("cli marks ambiguous track order on shared zone queries incomplete", "[cli][area][keepout]") {
@@ -2029,4 +2050,60 @@ TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliv
     Run r = run({"--input", in.string(), "--no-project", "--only", "copper_sliver", "-v"});
     CHECK(r.rc == kExitIncomplete);
     CHECK_THAT(r.err, ContainsSubstring("copper_sliver not fully checked"));
+}
+
+TEST_CASE("cli reports ambiguous length and skew even with an independent finding", "[cli][length]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto in = write_board("route_limits.kicad_pcb", hd::test::read_file(dir / "from_to_cap.kicad_pcb"));
+    hd::test::write_tmp("route_limits.kicad_pro", hd::test::read_file(dir / "from_to_cap.kicad_pro"));
+    for (const std::string constraint : {"length", "skew"}) {
+        const std::string call = "A.fromTo('J?-1', 'U?-1')";
+        auto check = [&](const std::string& expr, bool ambiguous) {
+            CAPTURE(expr, constraint);
+            hd::test::write_tmp("route_limits.kicad_dru",
+                "(version 1) (rule route (condition \"" + expr + "\") (constraint " + constraint + " (max 25mm)))"
+                " (rule fixed (condition \"A.fromTo('J2-1','U2-1')\") (constraint length (max 9mm)))");
+            auto result = run({"--input", in.string(), "--report", "-"});
+            CHECK(result.rc == (ambiguous ? kExitIncomplete : kExitViolations));
+            CHECK_THAT(result.out, ContainsSubstring("\"rule\": \"fixed\""));
+            CHECK_THAT(result.out, ContainsSubstring(ambiguous ? "\"complete\": false" : "\"complete\": true"));
+        };
+        check(call, true);
+        check("A.Type == 'Pad' && " + call, false);
+        check("A.NetName == 'FIXED' && " + call, false);
+        check("A.fromTo('X','Y') && " + call, false);
+    }
+}
+
+TEST_CASE("cli fails closed on five-track and nine-track fromTo forks", "[cli]") {
+    auto make_fork_board = [](int inner_tracks) {
+        std::string pcb =
+            "(kicad_pcb (version 20241229) (layers (0 \"F.Cu\" signal) (25 \"Edge.Cuts\" user))\n"
+            "  (net 1 \"BRANCH\")\n"
+            "  (gr_rect (start -5 -12) (end 25 12) (stroke (width 0.05)) (fill no) (layer \"Edge.Cuts\") (uuid \"e0\"))\n"
+            "  (footprint \"U\" (layer \"F.Cu\") (at 0 0) (uuid \"f1\") (property \"Reference\" \"U1\")\n"
+            "    (pad \"1\" smd rect (at 0 0) (size 1 20) (layers \"F.Cu\") (net 1 \"BRANCH\") (uuid \"p1\")))\n"
+            "  (footprint \"J\" (layer \"F.Cu\") (at 20 0) (uuid \"f2\") (property \"Reference\" \"J1\")\n"
+            "    (pad \"1\" smd rect (at 0 0) (size 1 20) (layers \"F.Cu\") (net 1 \"BRANCH\") (uuid \"p2\")))\n"
+            "  (segment (start 0 -8) (end 20 -8) (width 0.4) (layer \"F.Cu\") (net 1) (uuid \"outer0\"))\n";
+        for (int i = 0; i < inner_tracks; ++i) {
+            const double y = -6.0 + i * 1.5;
+            pcb += "  (segment (start 0 " + std::to_string(y) + ") (end 20 " + std::to_string(y) +
+                   ") (width 0.2) (layer \"F.Cu\") (net 1) (uuid \"in" + std::to_string(i) + "\"))\n";
+        }
+        pcb += "  (segment (start 0 8) (end 20 8) (width 0.4) (layer \"F.Cu\") (net 1) (uuid \"outer1\"))\n)\n";
+        return pcb;
+    };
+    const auto fork_in = write_board("fork_cap.kicad_pcb", make_fork_board(3));
+    hd::test::write_tmp("fork_cap.kicad_pro", "{}");
+    hd::test::write_tmp("fork_cap.kicad_dru",
+                        "(version 1)\n(rule narrow (condition \"A.Width == 0.2mm && A.fromTo('U1-1','J1-1')\") "
+                        "(constraint track_width (min 0.3mm)))\n");
+    for (int inner : {3, 7}) {
+        hd::test::write_tmp("fork_cap.kicad_pcb", make_fork_board(inner));
+        Run r = run({"--input", fork_in.string(), "--report", "-"});
+        CHECK(r.rc == kExitIncomplete);
+        CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(r.out, ContainsSubstring("fromTo() selected different items"));
+    }
 }
