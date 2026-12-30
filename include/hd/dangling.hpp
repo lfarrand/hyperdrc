@@ -26,6 +26,6 @@ struct Dangling {
 
 // Every dangling track, then every dangling via, in board order. `c` is the board's own
 // connectivity.
-std::vector<Dangling> find_dangling(const Board& b, const Connectivity& c);
+std::vector<Dangling> find_dangling(const Board& b, const Connectivity& c, double max_error = kDefaultMaxError);
 
 }  // namespace hd

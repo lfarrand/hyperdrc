@@ -27,6 +27,9 @@ struct PadFaults {
     bool complete = true;
 };
 
+// PAD::GetEffectiveHoleShape rounds both half sizes before rotating the slot.
+HoleShape effective_pad_hole(const Pad& pad);
+
 // `max_error`: how far KiCad's polygons may be from a round shape (Rules::max_error), nm.
 PadFaults check_pad(const Pad& pad, double max_error);
 

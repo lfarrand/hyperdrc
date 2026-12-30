@@ -2008,11 +2008,13 @@ class KicadVariesTests(Tmp):
         with mock.patch.dict(os.environ, {"GLIBC_TUNABLES": "set.outside=1"}):
             self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner))
         self.assertEqual(len(envs), len(pf.VARIANTS))
-        self.assertEqual(envs[0]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
-        self.assertEqual(envs[2]["GLIBC_TUNABLES"], "set.outside=1")      # None: as it is
-        self.assertEqual(envs[3]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
-        self.assertEqual(envs[4]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0")
-        self.assertEqual(envs[8]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        tunables = {length: env["GLIBC_TUNABLES"] for length, env in zip(lengths, envs)}
+        self.assertEqual(tunables[1], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertEqual(tunables[2], "set.outside=1")
+        self.assertEqual(tunables[6], "set.outside=1")
+        self.assertEqual(tunables[10], "glibc.malloc.tcache_count=1")
+        self.assertEqual(tunables[15], "glibc.malloc.tcache_count=0")
+        self.assertEqual(tunables[45], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
 
     def test_a_severity_difference_is_not_a_match(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
@@ -2364,7 +2366,13 @@ class MainTests(Tmp):
         }
         # The scheduled runs on 24 and 25 December added six cases to issue 22.
         later = {104056793, 104056804, 104058521, 104058549, 104061373, 104064934}
-        self.assertEqual((original | later).difference(seeds), set())
+        # The scheduled runs on 28 and 29 December added nine cases.
+        december_28 = {104075323, 104075687, 104076049, 104076777, 104078339, 104078831}
+        december_29 = {104082728, 104084320, 104084936}
+        december_30 = {104085100, 104085579, 104086574, 104086718, 104087070, 104087228,
+                       104087252, 104087897, 104088804, 104088922, 104089145}
+        self.assertEqual((original | later | december_28 | december_29 | december_30).difference(seeds), set())
+        self.assertTrue({502, 1884, 2470, 5319}.issubset(seeds))
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             job = f.read().split("  kicad-compare:", 1)[1].split("  mps-token:", 1)[0]
         self.assertLess(job.index("--seeds 0:200"), job.index("--seed-file tools/parity_seeds.json"))

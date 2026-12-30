@@ -395,6 +395,43 @@ I arc_distance(const Ring& a, const Ring& b, double ar, double br) {
     return best.adjusted(a.width, b.width);
 }
 
+// SHAPE_ARC::NearestPoints(SEG) adjusts the first point for the stroke.
+// When the projection of the centre wins, that point is on the segment.
+Pair arc_side(const Ring& a, P p, P q, bool& overlap) {
+    Pair best;
+    if (arc_intersection(a, p, q, [&](P x) {
+            if (!a.contains(x)) return false;
+            best = {x, x, 0};
+            return true;
+        })) return best;
+    for (P x : {p, q})
+        if (a.contains(x)) best.keep(on_circle(a.c, a.r, x), x);
+    for (P x : {a.s, a.e}) best.keep(x, nearest_point(p, q, x));
+    const P x = nearest_point(p, q, a.c);
+    if (a.contains(x)) best.keep(x, on_circle(a.c, a.r, x));
+    overlap = best.distance < sq(a.width);
+    best.x = add(best.x, resize(sub(best.y, best.x), a.width));
+    best.distance = norm2(sub(best.x, best.y));
+    return best;
+}
+
+// SHAPE_RECT::Outline starts at the top left. The line chain ranks an
+// overlap as zero and keeps the first such side. SHAPE_ARC then measures
+// the adjusted points again, even when the stroke went past that side.
+Pair arc_rect_pair(const Ring& arc, const BBox& box) {
+    const P lo = ip({box.minx, box.miny}), hi = ip({box.maxx, box.maxy});
+    P from = lo;
+    Pair best;
+    for (P to : {P{hi.x, lo.y}, hi, P{lo.x, hi.y}, lo}) {
+        bool overlap = false;
+        const Pair side = arc_side(arc, from, to, overlap);
+        if (overlap || !side.distance) return side;
+        if (side.distance < best.distance) best = side;
+        from = to;
+    }
+    return best;
+}
+
 }  // namespace
 
 std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segment, I limit, double actual) {
@@ -443,7 +480,7 @@ std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segme
 // SHAPE_ARC::Collide reports the point on the arc for its last colliding
 // candidate. A closed line chain keeps the first side at the least distance.
 std::optional<P> arc_pad_position(const CoreShape& arc, const CoreShape& pad, double clearance) {
-    if (!arc.curved || arc.arc.line || pad.curved || pad.circle || pad.rect || kicad_large_circle(arc.arc.r)) return std::nullopt;
+    if (!arc.curved || arc.arc.line || pad.curved || pad.circle || kicad_large_circle(arc.arc.r)) return std::nullopt;
     if (!(clearance >= 0 && clearance + arc.r + pad.r <= 1e9)) return std::nullopt;
     for (const BBox& box : {core_box(arc, 0), core_box(pad, 0)})
         if (box.minx < -1e9 || box.miny < -1e9 || box.maxx > 1e9 || box.maxy > 1e9) return std::nullopt;
@@ -453,6 +490,12 @@ std::optional<P> arc_pad_position(const CoreShape& arc, const CoreShape& pad, do
     if (arc.arc.r + std::hypot(dx, dy) > 3e9) return std::nullopt;
     const Ring ring(arc);
     const I limit = std::llround(clearance), half = kicad_half(pad.r);
+    if (pad.rect && pad.poly && !half) {
+        const Pair pair = arc_rect_pair(ring, pad_box);
+        if (pair.distance && pair.distance >= sq(limit)) return std::nullopt;
+        // VECTOR2I::operator/ uses KiROUND, including at negative half units.
+        return ip(vec(add(pair.x, pair.y)) * 0.5);
+    }
     // The full-circle case projects the centre onto the segment instead.
     if (ring.turn > 180 && norm2(sub(ring.s, ring.e)) < sq(limit + half)) return std::nullopt;
     if (pad.poly && pad.poly->contains(vec(ring.s))) return ring.s;
@@ -532,42 +575,6 @@ I chain_distance(P a, P b, P c, P d) {
                      squared_distance(c, d, a), squared_distance(c, d, b)});
 }
 
-// SHAPE_ARC::NearestPoints(SEG), used for the four sides of SHAPE_RECT.
-// KiCad adjusts the first point of the closest pair for the width of the arc.
-I arc_side(const Ring& a, P p, P q, bool& overlap) {
-    if (arc_intersection(a, p, q, [&](P x) { return a.contains(x); })) return 0;
-    Pair best;
-    for (P x : {p, q})
-        if (a.contains(x)) best.keep(on_circle(a.c, a.r, x), x);
-    for (P x : {a.s, a.e}) best.keep(x, nearest_point(p, q, x));
-    const P x = nearest_point(p, q, a.c);
-    if (a.contains(x)) best.keep(x, on_circle(a.c, a.r, x));
-    overlap = best.distance < sq(a.width);
-    // The caller recomputes the square from the two adjusted points.
-    const P moved = add(best.x, resize(sub(best.y, best.x), a.width));
-    return norm2(sub(moved, best.y));
-}
-
-// SHAPE_RECT::Outline starts at the top left. The line chain ranks an
-// overlap as zero and keeps the first such side. SHAPE_ARC then measures
-// the adjusted points again, even when the stroke went past that side.
-Hit arc_rect_hit(const Ring& arc, const BBox& box, I limit) {
-    const P lo = ip({box.minx, box.miny}), hi = ip({box.maxx, box.maxy});
-    P from = lo;
-    I best = std::numeric_limits<I>::max();
-    for (P to : {P{hi.x, lo.y}, hi, P{lo.x, hi.y}, lo}) {
-        bool overlap = false;
-        const I d = arc_side(arc, from, to, overlap);
-        if (overlap || !d) {
-            best = d;
-            break;
-        }
-        best = std::min(best, d);
-        from = to;
-    }
-    return {!best || best < sq(limit), std::llround(std::sqrt(static_cast<double>(best)))};
-}
-
 // A positive radius on a polygon represents a filled core and a stroke on
 // each side. Near its outer boundary the strokes decide the collision.
 Hit polygon_hit(const CoreShape& poly, const CoreShape& other, I limit) {
@@ -581,9 +588,17 @@ Hit polygon_hit(const CoreShape& poly, const CoreShape& other, I limit) {
         // the sides. SHAPE_RECT tests only the sides (copper_graphics R5 and R6).
         if (!poly.rect && outline.contains(other.arc.s)) return {true, 0};
         const Ring arc(other);
-        if (poly.rect && !side) return arc_rect_hit(arc, outline.box(), limit);
-        outline.edges_near(core_box(other, static_cast<double>(limit + side + 4)), near);
-        for (auto e : near) {
+        if (poly.rect && !side) {
+            const I d = arc_rect_pair(arc, outline.box()).distance;
+            return Hit{!d || d < sq(limit), std::llround(std::sqrt(static_cast<double>(d)))};
+        }
+        // On a large arc a projection onto either chord can hit, even
+        // for an edge outside the arc box. KiCad visits the whole chain.
+        const bool chords = kicad_large_circle(other.arc.r);
+        if (!chords) outline.edges_near(core_box(other, static_cast<double>(limit + side + 4)), near);
+        const auto count = chords ? outline.edge_count() : near.size();
+        for (std::size_t i = 0; i < count && best; ++i) {
+            const auto e = chords ? i : near[i];
             const P a = ip(outline.edge_a(e)), b = ip(outline.edge_b(e));
             const Hit h = segment_hit(arc, ip(other.arc.mid), a, b, side, limit);
             // SHAPE_SIMPLE checks the minimum again. A stroked side is a
@@ -618,9 +633,11 @@ std::optional<Hit> collision(const CoreShape& a, const CoreShape& b, double gap,
     if (!a.poly && !b.poly) return arc_collision(a, b, gap, clearance);
     const double band = a.curved || b.curved ? 4 : 2;
     const bool arc_rect = (a.rect && !a.r && b.curved && !b.arc.line) || (b.rect && !b.r && a.curved && !a.arc.line);
-    if (!(arc_rect && gap < 0) && std::abs(gap) > band && std::abs(gap - clearance) > band) return std::nullopt;
+    const bool chords = !arc_rect && ((a.curved && !a.arc.line && kicad_large_circle(a.arc.r)) ||
+                                      (b.curved && !b.arc.line && kicad_large_circle(b.arc.r)));
+    if (!chords && !(arc_rect && gap < 0) && std::abs(gap) > band && std::abs(gap - clearance) > band) return std::nullopt;
     // A core inside the other core, or two edges that cross.
-    if (!arc_rect && gap + a.r + b.r <= 0) return Hit{true, 0};
+    if (!chords && !arc_rect && gap + a.r + b.r <= 0) return Hit{true, 0};
     if (!(clearance >= 0 && clearance + a.r + b.r <= 1e9)) return std::nullopt;
     // Bound all products as in kicad_tie. Use the larger polygon's edge index.
     const bool flip = !a.poly || (b.poly && a.poly->edge_count() < b.poly->edge_count());

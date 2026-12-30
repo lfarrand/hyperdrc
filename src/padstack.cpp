@@ -137,7 +137,7 @@ private:
     // What KiCad finds of the shape's copper outside of the hole.
     kicad_poly::Rest copper_left(const PadGeom& g) const {
         using kicad_poly::Rest;
-        const HoleShape h = build_pad_hole(p_.drill, p_.oblong, p_.at, p_.angle);
+        const HoleShape h = effective_pad_hole(p_);
         // Copper that is longer than the hole in one direction can't be all inside it. (The
         // polygon of a hole is larger than the hole, by less than a tenth.)
         const double hole = 1.2 * std::max(p_.drill.x, p_.drill.y) + kSolid;
@@ -330,6 +330,15 @@ bool meets(const Pad& p, int layer, bool copper, const Polygon& outline) {
 
 }  // namespace
 
+HoleShape effective_pad_hole(const Pad& pad) {
+    const Vec pos{std::round(pad.at.x), std::round(pad.at.y)};
+    // VECTOR2I / 2 rounds both components, including odd drill sizes.
+    const double hx = std::round(pad.drill.x / 2), hy = std::round(pad.drill.y / 2);
+    const double half_width = pad.oblong ? std::min(hx, hy) : hx;
+    const Vec half_len = pad.oblong ? kicad_rotate({hx - half_width, hy - half_width}, pad.angle) : Vec{};
+    return {pos - half_len, pos + half_len, half_width};
+}
+
 PadFaults check_pad(const Pad& pad, double max_error) { return PadChecker(pad, max_error).run(); }
 
 std::optional<double> pad_annulus(const Pad& pad, const PadGeom& g, double max_error) {
@@ -342,14 +351,9 @@ std::optional<double> pad_annulus(const Pad& pad, const PadGeom& g, double max_e
         for (Vec v : ring.pts)
             if (!kicad_poly::fits(v - pad.at)) return std::nullopt;
     if (!kicad_poly::contains(board_rings, pad.at)) return 0;
-    // Hole slot in board coordinates (PAD::BuildEffectiveShapes).
+    const HoleShape slot = effective_pad_hole(pad);
     const Vec pos{std::round(pad.at.x), std::round(pad.at.y)};
-    // VECTOR2I / 2 rounds both components, including odd drill sizes.
-    const double hx = std::round(pad.drill.x / 2), hy = std::round(pad.drill.y / 2);
-    const double half_width = pad.oblong ? std::min(hx, hy) : hx;
-    const Vec half_len = pad.oblong ? kicad_rotate({hx - half_width, hy - half_width}, pad.angle) : Vec{};
-    const Vec slot_a = pos - half_len, slot_b = pos + half_len;
-    if (g.shape != PadShapeKind::Custom) return kicad_poly::annulus(board_rings, slot_a, slot_b, half_width);
+    if (g.shape != PadShapeKind::Custom) return kicad_poly::annulus(board_rings, slot.a, slot.b, slot.radius);
     // Custom pad (PAD::TransformShapeToPolygon): merge and fracture in the pad's own frame,
     // then rotate and move to board coordinates.
     PadGeom own = g;
@@ -364,7 +368,7 @@ std::optional<double> pad_annulus(const Pad& pad, const PadGeom& g, double max_e
     edges.reserve(sides.size() + cuts.size());
     for (const auto& [p, q] : sides) edges.emplace_back(to_board(p), to_board(q));
     for (const auto& [p, q] : cuts) edges.emplace_back(to_board(p), to_board(q));
-    return kicad_poly::annulus_edges(edges, slot_a, slot_b, half_width);
+    return kicad_poly::annulus_edges(edges, slot.a, slot.b, slot.radius);
 }
 
 TieShorts check_net_tie(const Board& board, const Footprint& f, const std::vector<std::uint64_t>& pad_copper, double max_error) {

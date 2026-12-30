@@ -5,6 +5,11 @@
     "cause": "Generated coincident tracks off the axes depend on KiCad's ARM FMA rounding at dot product 1."
   },
   {
+    "seed": 502,
+    "date": "2026-12-30",
+    "cause": "The negative loop of a filled polygon joined two net-tie pads. KiCad removes the loop before it combines the drawings. See graphic_tie_edges."
+  },
+  {
     "seed": 1506,
     "date": "2026-12-25",
     "cause": "Generated coincident tracks off the axes depend on KiCad's ARM FMA rounding at dot product 1."
@@ -13,6 +18,21 @@
     "seed": 1571,
     "date": "2026-12-27",
     "cause": "An extra stroke of zero length on a fully rounded pad changed a 1 nm clearance to a short. KiCad skips the repeated corner before it rotates the pad."
+  },
+  {
+    "seed": 1884,
+    "date": "2026-12-30",
+    "cause": "The arc stroke went past the first side of a rectangular pad. KiCad tests the midpoint of the adjusted points for the net-tie exemption. See graphic_tie_edges."
+  },
+  {
+    "seed": 2470,
+    "date": "2026-12-30",
+    "cause": "The chords of a rounded copper rectangle hid an edge clearance of 299499 nm. KiCad uses the rectangle corners for the search. See graphic_tie_edges."
+  },
+  {
+    "seed": 5319,
+    "date": "2026-12-30",
+    "cause": "KiCad's integer ring-to-rectangle test leaves a gap, so the net-tie cache does not include the ring. See ring_pad_search."
   },
   {
     "seed": 103893554,
@@ -610,6 +630,11 @@
     "cause": "KiCad measures the annular ring of a turned trapezoid in board coordinates. The width is 249,999 nm."
   },
   {
+    "seed": 104075323,
+    "date": "2026-12-28",
+    "cause": "The stroke of a filled circle touches the board edge. KiCad skips the circle because its disc is 0.075 mm from the edge and the search limit is 0.05 mm. See graphic_chain_limits."
+  },
+  {
     "seed": 104075687,
     "date": "2026-12-28",
     "cause": "KiCad keeps the arcs of a turned filled polygon for segment clearance. See graphic_chain_limits."
@@ -623,6 +648,11 @@
     "seed": 104076777,
     "date": "2026-12-28",
     "cause": "Connectivity accepts a tangent arc of a filled rounded rectangle without comparing the distance again. See graphic_chain_limits."
+  },
+  {
+    "seed": 104078339,
+    "date": "2026-12-28",
+    "cause": "KiCad checks the unflashed NPTH pad against the blind via drill. The gap is 0.100001 mm and the minimum is 0.2 mm. See npth_via_clearance."
   },
   {
     "seed": 104078831,
@@ -675,6 +705,11 @@
     "cause": "Custom pad arc primitive bbox excludes the unset origin midpoint for negative solder mask margin. See padstacks."
   },
   {
+    "seed": 104082728,
+    "date": "2026-12-29",
+    "cause": "A partial arc is near a round cutout. KiCad finds no creepage path from the outer circle or either end cap. The old checker marked the check incomplete. See creep_kicad_arcs."
+  },
+  {
     "seed": 104084135,
     "date": "2026-12-29",
     "cause": "Rotated zero-height stroked fp_rect still emits its stroke segments as copper geometry. See graphic_tie_positions."
@@ -688,5 +723,65 @@
     "seed": 104083274,
     "date": "2026-12-29",
     "cause": "SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins, shifting the net-tie test point outside the pad. See graphic_tie_positions."
+  },
+  {
+    "seed": 104084936,
+    "date": "2026-12-29",
+    "cause": "Two concentric arcs collide in only one order. KiCad 10.0.9 sometimes reports a missing connection on the same saved board. HyperDRC tests both orders and connects the arcs."
+  },
+  {
+    "seed": 104085100,
+    "date": "2026-12-30",
+    "cause": "The stroke of a filled circle missed a tied rectangle in the integer collision test. See ring_pad_search."
+  },
+  {
+    "seed": 104085579,
+    "date": "2026-12-30",
+    "cause": "The lower-UUID pad can use net code zero for the net-tie exclusion. See ring_pad_search."
+  },
+  {
+    "seed": 104086574,
+    "date": "2026-12-30",
+    "cause": "A drilled oval misses the ring at the tree clearance, but its drill admits the pair. See ring_pad_search."
+  },
+  {
+    "seed": 104086718,
+    "date": "2026-12-30",
+    "cause": "KiCad rounds an odd slot width up before it subtracts the drill polygon from the pad. See pad_chords."
+  },
+  {
+    "seed": 104087070,
+    "date": "2026-12-30",
+    "cause": "The adjusted arc and rectangle midpoint falls outside the net-tie pad. KiCad reports a 0.0351 mm clearance."
+  },
+  {
+    "seed": 104087228,
+    "date": "2026-12-30",
+    "cause": "The arc stroke moves the collision point outside the rectangular net-tie pad. KiCad reports a 0.0057 mm clearance."
+  },
+  {
+    "seed": 104087252,
+    "date": "2026-12-30",
+    "cause": "A large graphic arc tests projections onto both chords against a turned rectangle and a drill. See pad_chords."
+  },
+  {
+    "seed": 104087897,
+    "date": "2026-12-30",
+    "cause": "The drill of a turned oval admits a ring that shorts the pad. See ring_pad_search."
+  },
+  {
+    "seed": 104088804,
+    "date": "2026-12-30",
+    "cause": "The ring and rectangle midpoint falls outside the net-tie pad. KiCad reports a 0.0468 mm clearance."
+  },
+  {
+    "seed": 104088922,
+    "date": "2026-12-30",
+    "cause": "The rounded corner of a chamfered pad uses the project polygon tolerance at a track end. See pad_chords."
+  },
+  {
+    "seed": 104089145,
+    "date": "2026-12-30",
+    "cause": "KiCad indexes the inner rectangle and each stroke separately. The rectangle admits a ring-to-hole check. See ring_pad_search."
   }
 ]

@@ -333,8 +333,8 @@ void MarkerFinder::track_test(ItemRef track, ItemRef other, int layer, Markers& 
                 }
             }
             const auto hit = kicad_int::collide(*item_shape, *other_shape, less_epsilon(*required));
-            const int na = net(item), nb = net(other);
-            if (hit && !(r_.net_tie(na, layer, hit->at, other) || r_.net_tie(nb, layer, hit->at, item))) {
+            if (hit && !(has_net(item) && r_.net_tie(net(item), layer, hit->at, other)) &&
+                !(has_net(other) && r_.net_tie(net(other), layer, hit->at, item))) {
                 // KiCad tests the second net pointer after sorting by UUID.
                 const bool is_short = hit->actual == 0 && has_net(other) && r_.shorts;
                 if (is_short || r_.clearances) {

@@ -746,6 +746,10 @@ TEST_CASE("net-tie exemption filtering stays identical across selective checks",
         "    (pad \"2\" smd roundrect (at 1 0 123) (size 1.4 1) (layers \"B.Cu\") (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left))\n"
         "    (pad \"4\" smd custom (size 0.5 0.5) (layers \"B.Cu\") (options (anchor rect))\n"
         "      (primitives (gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layers \"B.Cu\")) (gr_arc (start 0 0) (mid 0.5 0.5) (end 1 0))))\n"
+        // Pad 2 exempts the contact with pad 4 even on net zero. Keep a
+        // separate clearance outside the tie to check the selected report.
+        "    (pad \"6\" smd rect (at 8 0 33) (size 1 1) (layers \"B.Cu\"))\n"
+        "    (pad \"7\" smd rect (at 9.1 0 33) (size 1 1) (layers \"B.Cu\"))\n"
         "    (pad \"5\" thru_hole circle (at 4 0 33) (size 1.4 1.4) (drill 0.7) (layers \"*.Cu\"))))\n";
     const Board full_board = read_board(pcb);
     DrcOptions opt;

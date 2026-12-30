@@ -247,6 +247,40 @@ TEST_CASE("exclusions: a footprint polygon can clear the copper marker but leave
     }
 }
 
+TEST_CASE("exclusions: net zero exempts the pad copper and leaves the hole marker", "[exclusions][pads]") {
+    const auto path = std::filesystem::path(HD_TEST_KICAD) / "net_zero_ties.kicad_pcb";
+    const auto board = load_board(path);
+    Rules rules;
+    std::vector<std::string> notes;
+    load_project(project_for(path), rules, notes);
+    REQUIRE(rules.exclusions.size() == 1);
+    const auto exact = run_drc(board, rules, {});
+    CHECK(excluded(exact, vt::kHoleClearance) == 1);
+    CHECK(exact.exclusions_unconfirmed == 0);
+    ++rules.exclusions.front().x;
+    const auto moved = run_drc(board, rules, {});
+    CHECK(moved.excluded == 0);
+    CHECK(moved.exclusions_unconfirmed == 0);
+}
+
+TEST_CASE("exclusions: a footprint graphic cannot claim the net zero tie in either UUID order", "[exclusions][graphic]") {
+    Case c;
+    c.rules.clearance = 200000;
+    for (int drawing : {1, 3}) {
+        CAPTURE(drawing);
+        Pcb p;
+        p.raw(R"((footprint "T" (layer "F.Cu") (at 5 10) (net_tie_pad_groups "1,2")
+                   (pad "1" smd rect (at 0 0) (size 1.2 1) (layers "F.Cu"))
+                   (pad "2" smd circle (at 1.1 0) (size 1 1) (layers "F.Cu") (net "GND") (uuid ")"
+              + id(2) + R"("))))");
+        p.raw(R"((footprint "G" (layer "F.Cu") (at 5 10)
+                   (fp_line (start -2 0) (end 0.4 0) (stroke (width 0.2) (type solid)) (layer "F.Cu") (uuid ")"
+              + id(drawing) + R"("))))");
+        const auto marker = text("clearance", 5400000, 10000000, id(std::min(drawing, 2)), id(std::max(drawing, 2)));
+        CHECK(excluded(c.run(p, {marker}), vt::kClearance) == 1);
+    }
+}
+
 TEST_CASE("exclusions: vias, holes and the board edge", "[exclusions]") {
     Case c;
     c.rules.hole_to_hole = 250000;

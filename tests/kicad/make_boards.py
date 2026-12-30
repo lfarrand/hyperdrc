@@ -2386,6 +2386,126 @@ def drawn_net_ties():
     return b
 
 
+def graphic_tie_edges():
+    """Check the copper that KiCad keeps after an offset, the collision point and the search box."""
+    b = Board("graphic_tie_edges", rules={"min_copper_edge_clearance": 0.3}).outline(0, 0, 50, 20)
+    # Seed 502. Only the upper lobe of the crossed polygon has positive winding.
+    for i, y in enumerate((0.34, -1)):
+        drawing = ('(fp_poly (pts (xy -1.421437 0) (xy 1.85 -0.6) (xy -1.8 -1.3) (xy 1.8 1.33)) '
+                   f'(stroke (width 0.05) (type solid)) (fill yes) (layer "B.Cu") (uuid "{b.uuid()}"))')
+        pads = [("1", "smd", "circle", (-1.55, y), 0, '(size 0.82 0.82) (layers "F.Cu" "F.Mask")'),
+                ("2", "smd", "circle", (0.02, -0.08), 0, '(size 0.72 0.72) (layers "F.Cu" "F.Mask")')]
+        b.footprint(f"P{i}", 10 + 10*i, 10, 30, pads, extra='(net_tie_pad_groups "1" "2") ' + drawing)
+    # Seed 1884. The arc stroke goes past the first side that it touches.
+    arc = ('(fp_arc (start -1.171651 1.6) (mid -0.6 -1) (end -1.5 0.75) '
+           f'(stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.footprint("A1", 35, 10, 0, [("1", "smd", "rect", (-1.618, 0.065578), 0,
+                                  '(size 0.794386 1.000742) (layers "F.Cu" "F.Mask")')],
+                extra='(net_tie_pad_groups "1") ' + arc)
+    # Seed 2470. The arc reaches the edge limit before the chords do.
+    for i, gap in enumerate(("0.299499", "0.299500", "0.299501")):
+        b.raw(f'\t(gr_rect (start {11 + 5*i}.869779 {gap}) (end {12 + 5*i}.988443 2.848701) '
+              f'(radius 0.559332) (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    # Check a via and a routed arc against a net-tie arc. Neither
+    # collision point is on the pad, so both clearances apply.
+    drawing = ('(fp_arc (start -1 0) (mid 0 -1) (end 1 0) '
+               f'(stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.footprint("A2", 45, 10, 0, [("1", "smd", "rect", (-2, 0), 0,
+                                  '(size 0.5 0.5) (layers "F.Cu" "F.Mask")')],
+                extra='(net_tie_pad_groups "1") ' + drawing)
+    b.via(45, 8.55, 0.6, 0.3, "V")
+    b.arc((46.25, 10), (47.25, 9), (48.25, 10), 0.2, "F.Cu", "R")
+    return b
+
+
+def ring_pad_search():
+    """Ring collision, the net-tie cache and the independent shapes in the copper tree."""
+    b = Board("ring_pad_search", rules={"min_hole_clearance": 0.2}).outline(0, 0, 50, 20)
+
+    def ring(x, y, radius, width):
+        return (f'(fp_circle (center {x} {y}) (end {x + radius:g} {y}) (stroke (width {width}) '
+                f'(type solid)) (fill no) (layer "F.Cu") (uuid "{b.uuid()}"))')
+
+    # 5319 and 104085100. The stroke overlaps the rectangle, but KiCad's
+    # integer rectangle test leaves a gap. Do not cache the graphic as tied.
+    b.footprint("T1", 5, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 0.53 1) (layers "F.Cu")'),
+        ("2", "smd", "rect", (3, 0), 0, '(size 0.5 0.5) (layers "F.Cu") (net %d "A")' % b.net("A"))],
+        extra='(net_tie_pad_groups "1,2") ' + ring(-0.745, -0.06, 0.5, 0.4))
+    # 104085579. Two pads with net code zero in separate groups.
+    pad = '(size 1 1) (layers "F.Cu")'
+    b.footprint("T2", 15, 10, 0, [("1", "smd", "rect", (0, 0), 0, pad),
+                                  ("2", "smd", "rect", (1.1, 0), 0, pad)],
+                extra='(net_tie_pad_groups "1" "2")')
+    # 104086574 and 104087897. The oval fails the tree test at 1 mm.
+    # Only the first pad has a separate drill that admits the pair.
+    b.footprint("D1", 25, 10, 0, [("1", "thru_hole", "oval", (0, 0), 0,
+                                  '(size 0.84 0.85) (drill 0.25) (layers "*.Cu" "*.Mask")')],
+                extra=ring(0, -0.84, 0.5, 0.1))
+    b.footprint("D2", 35, 10, 0, [("1", "smd", "oval", (0, 0), 0,
+                                  '(size 0.84 0.85) (layers "F.Cu")')],
+                extra=ring(0, -0.84, 0.5, 0.1))
+    # 104089145. The inner rectangle passes the tree test. The strokes
+    # and drill fail it. The tie removes only the copper finding.
+    b.footprint("R1", 45, 10, 0, [
+        ("1", "thru_hole", "roundrect", (0, 0), 0,
+         '(size 0.5 1.08) (drill 0.25) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.5)'),
+        ("2", "smd", "rect", (3, 0), 0, '(size 0.5 0.5) (layers "F.Cu") (net %d "B")' % b.net("B"))],
+        extra='(net_tie_pad_groups "1,2") ' + ring(0.44, -0.185, 0.4, 0.1))
+    return b
+
+
+def net_zero_ties():
+    """Net code zero can exempt a copper collision, but the drill still needs clearance."""
+    b = Board("net_zero_ties", rules={"min_hole_clearance": 0.25}).outline(0, 0, 45, 20)
+    # The tracks have opposite UUID orders relative to pad 2. The point
+    # on each track and the midpoint between the two circles lie in pad 1.
+    for i, x in enumerate((5, 15, 25)):
+        b.footprint(f"T{i+1}", x, 10, 0, [
+            ("1", "smd", "rect", (0, 0), 0, '(size 1.2 1) (layers "F.Cu")'),
+            ("2", "smd", "circle", (1.1, 0), 0, '(size 1 1) (layers "F.Cu") (net %d "A")' % b.net("A"))],
+            extra='(net_tie_pad_groups "1,2")')
+        if i < 2:
+            uid = ("00000000" if i == 0 else "ffffffff") + b.uuid()[8:]
+            b.track(x-2, 10, x+0.4, 10, 0.2, "F.Cu", "", uid)
+        else:
+            b.via(x+0.05, 10, 0.8, 0.3, "")
+    # Separate groups force KiCad to test the copper before the hole.
+    b.footprint("T4", 35, 10, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu")'),
+        ("2", "thru_hole", "rect", (1.1, 0), 0, '(size 1 1) (drill 0.8) (layers "*.Cu" "*.Mask")')],
+        extra='(net_tie_pad_groups "1" "2")')
+    b.exclusions.append(["hole_clearance|35500000|10000000|e6ab6300-fb79-58f2-928c-b2124f45171d|"
+                         "8a7f9588-fca3-5ac8-a144-841bf9d041c7", "T4 drill clearance"])
+    return b
+
+
+def pad_chords():
+    """An odd slot, a chamfered corner and a graphic arc with a radius above one metre."""
+    b = Board("pad_chords").outline(0, 0, 60, 30)
+    # 104086718. VECTOR2I rounds the half width of the slot up.
+    b.footprint("S1", 5, 5, 0, [("1", "thru_hole", "roundrect", (0, 0), 0,
+                '(size 0.864403 1.1) (drill oval 0.864403 1.1) (layers "*.Cu" "*.Mask") '
+                '(roundrect_rratio 0.3544) (chamfer_ratio 0.5136) (chamfer bottom_right bottom_left top_right top_left)')])
+    # 104088922. The track starts just outside the chords of the rounded corner.
+    b.footprint("C1", 15, 5, 0, [("1", "smd", "roundrect", (-0.258563, -0.447129), 45,
+                '(size 1.5 1) (layers "F.Cu") (roundrect_rratio 0.2) (chamfer_ratio 0.2) '
+                '(chamfer top_left bottom_right) (net %d "C")' % b.net("C"))])
+    b.track(14.6, 5.4, 15.2, 4.8, 0.1, "F.Cu", "C")
+    # 104087252. The arc tests projections onto its two chords against a
+    # turned rectangle and a drill. Only P2's copper reaches the search box.
+    # This admits the drill too. P3 is outside both search margins.
+    arc = ('(fp_arc (start -0.2 0.7) (mid 1.015039 0.039304) (end -1.29 1.293657) '
+           f'(stroke (width 0.1) (type solid)) (layer "B.Cu") (uuid "{b.uuid()}"))')
+    b.footprint("P1", 15, 20, 30, [("1", "thru_hole", "rect", (0.190111, 0.190076), 0,
+                '(size 1.08443 0.792493) (drill 0.25) (layers "*.Cu" "*.Mask")')],
+                extra='(net_tie_pad_groups "1") ' + arc)
+    for i, x in enumerate((17.5, 20)):
+        b.footprint(f"P{i+2}", x, 20, 30, [("1", "thru_hole", "rect", (0, 0), 0,
+                    '(size 0.6 0.6) (drill 0.25) (layers "*.Cu" "*.Mask")')])
+    return b
+
+
 def graphic_tie_positions():
     """Net-tie clearance exemptions at KiCad's collision point (Group L nightly boards)."""
     b = Board("graphic_tie_positions").outline(0, 0, 180, 50)
@@ -6437,7 +6557,8 @@ BOARDS = ARC_BOARDS + [
     straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles, net_of_group,
     track_shape, track_collinear, track_directed, track_precision, track_half_turn, rule_members, group_number, group_property, group_literal,
     rule_operators, rule_functions, class_pairs, class_priorities, circle_in_rect, edge_npth_and_multi, no_project_defaults, noncopper_keepout,
-    corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, drawn_net_ties, graphic_tie_positions, graphic_routes,
+    corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, drawn_net_ties, graphic_tie_edges, ring_pad_search, net_zero_ties,
+    pad_chords, graphic_tie_positions, graphic_routes,
     schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, edge_areas, dangling, unconnected, isolated,
     thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,

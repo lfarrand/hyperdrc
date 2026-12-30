@@ -2190,6 +2190,43 @@
         "shorting_items/error": 5
       }
     },
+    "graphic_tie_edges": {
+      "why": "Seed 502. After expansion, only the positive loop joins two pads (P1). Seed 1884. The arc passes the pad edge. The midpoint falls outside the pad and KiCad reports a clearance error. Seed 2470. A rounded rectangle is 299499 nm from the edge. Its chords are 300009 nm away. The rectangles at 299500 and 299501 nm pass. The net-tie arc at A2 has a clearance of 0.1 mm to a via and to a routed arc.",
+      "kicad": {
+        "clearance/error": 3,
+        "copper_edge_clearance/error": 1,
+        "shorting_items/error": 1,
+        "track_dangling/warning": 1,
+        "via_dangling/warning": 1
+      }
+    },
+    "ring_pad_search": {
+      "why": "Seeds 5319 and 104085100. The ring at T1 misses the pad in the net-tie cache. T2 has two separate groups with net code zero (104085579). The drill at D1 admits the oval to the search, while D2 has no drill (104086574 and 104087897). The inner rectangle at R1 admits the hole check even when the strokes miss (104089145).",
+      "kicad": {
+        "clearance/error": 1,
+        "hole_clearance/error": 1,
+        "shorting_items/error": 1
+      }
+    },
+    "net_zero_ties": {
+      "why": "Net zero exempts the tracks at T1 and T2 in both UUID orders and the via at T3. The via hole still needs clearance. At T4, two pads on net zero in separate groups have no copper finding. KiCad accepts the exclusion for their hole clearance.",
+      "kicad": {
+        "hole_clearance/error": 1,
+        "hole_clearance/error (excluded)": 1,
+        "track_dangling/warning": 2,
+        "unconnected_items/error": 2,
+        "via_dangling/warning": 1
+      }
+    },
+    "pad_chords": {
+      "why": "The odd slot at S1 leaves no copper (104086718). The track starts outside the rounded corner at C1 (104088922). The large arc at P1 tests both chords against the turned pads and their drills at P1 and P2. P3 is outside the search boxes (104087252).",
+      "kicad": {
+        "clearance/error": 2,
+        "hole_clearance/error": 2,
+        "padstack/warning": 1,
+        "track_dangling/warning": 1
+      }
+    },
     "graphic_tie_positions": {
       "why": "Seeds 103913726, 104060704, 104062984, 104063258 and 104080082..104084465 (including 104083274). KiCad chooses the arc sweep from its calculated midpoint. Compound round-rect pads and filled-stroked graphics resolve their collision position in KiCad's subshape order, stopping at actual zero before IsNetTieExclusion. SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins. A ring projects its centre onto the pad even on net zero. Includes a rotated zero-height stroked fp_rect (104084135).",
       "kicad": {

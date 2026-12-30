@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "item_shape.hpp"
+#include "kicad_poly.hpp"
 
 namespace hd {
 
@@ -21,7 +22,7 @@ struct Ends {
 
 class Finder {
 public:
-    Finder(const Board& b, const Connectivity& c) : b_(b), c_(c) {}
+    Finder(const Board& b, const Connectivity& c, double max_error) : b_(b), c_(c), max_error_(max_error) {}
 
     bool track_dangles(std::size_t i, Vec& pos) {
         const Track& t = b_.tracks[i];
@@ -63,6 +64,7 @@ public:
 private:
     const Board& b_;
     const Connectivity& c_;
+    double max_error_;
     std::vector<CoreShape> shapes_;
 
     static CoreShape disc(Vec at, double r) {
@@ -116,7 +118,19 @@ private:
                 }
                 const auto l = static_cast<std::size_t>(t.layer);
                 const bool bare = p.attr == PadAttr::PTH && !(c_.pad[i] >> t.layer & 1u);
-                pad_shapes(p, bare ? -1 : l < p.layer_shape.size() ? p.layer_shape[l] : 0, shapes_);
+                const int variant = l < p.layer_shape.size() ? p.layer_shape[l] : 0;
+                const auto index = static_cast<std::size_t>(variant);
+                if (!bare && index < p.geoms.size() && p.geoms[index].shape == PadShapeKind::ChamferedRect) {
+                    // PAD::buildEffectiveShape uses the project tolerance on the uncut corners.
+                    auto rings = kicad_poly::pad(p.geoms[index], p.at, p.angle, max_error_);
+                    if (!rings.empty()) {
+                        const Polygon outline({std::move(rings.front().pts)});
+                        CoreShape pad;
+                        pad.poly = &outline;
+                        return {overlap(start, pad), overlap(end, pad)};
+                    }
+                }
+                pad_shapes(p, bare ? -1 : variant, shapes_);
                 break;
             }
         }
@@ -129,11 +143,11 @@ private:
 
 }  // namespace
 
-std::vector<Dangling> find_dangling(const Board& b, const Connectivity& c) {
+std::vector<Dangling> find_dangling(const Board& b, const Connectivity& c, double max_error) {
     if (b.tracks.size() != c.graph.tracks || b.vias.size() != c.graph.vias)
         throw std::invalid_argument("board and copper graph have different track or via counts");
     std::vector<Dangling> out;
-    Finder f(b, c);
+    Finder f(b, c, max_error);
     Vec pos;
     for (std::size_t i = 0; i < b.tracks.size(); ++i)
         if (f.track_dangles(i, pos)) out.push_back({false, static_cast<int>(i), pos});

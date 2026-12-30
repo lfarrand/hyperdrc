@@ -40,7 +40,7 @@ struct P {
 
 // The clearance marker for a straight track whose near end faces an arc.
 std::optional<P> arc_segment_marker(const CoreShape& arc, const CoreShape& segment, std::int64_t limit, double actual);
-// Point on an arc that KiCad uses to test a net-tie pad for an exemption.
+// Collision point that KiCad uses to test a net-tie pad for an exemption.
 std::optional<P> arc_pad_position(const CoreShape& arc, const CoreShape& pad, double clearance);
 
 // a * b / c rounded half away from zero, exactly (math/util.cpp rescale<int64_t>).
