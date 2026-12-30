@@ -146,8 +146,8 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
   DRC exclusions (item 104, done; see the
   [remaining limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad)) and the
   [pre-commit hook and CI example](CI.md) are available.
-  A C interface, release v0.2.0 and a comparison of findings before and after an edit
-  are planned.
+  You can [compare findings before and after an edit](CI.md#compare-two-saved-boards).
+  A C interface and release v0.2.0 are planned.
 - **T. Test depth** (112 to 120, 125 and 128): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC

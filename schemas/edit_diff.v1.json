@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HyperDRC comparison of two saved boards",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["comparable", "before_exit", "after_exit", "errors", "added", "disappeared", "changed", "unchanged", "unpaired"],
+  "properties": {
+    "comparable": {"type": "boolean"},
+    "before_exit": {"type": ["integer", "null"]},
+    "after_exit": {"type": ["integer", "null"]},
+    "errors": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "added": {"$ref": "#/definitions/indices"},
+    "disappeared": {"$ref": "#/definitions/indices"},
+    "unchanged": {"type": "array", "items": {"$ref": "#/definitions/pair"}},
+    "changed": {"type": "array", "items": {"$ref": "#/definitions/change"}},
+    "unpaired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after"],
+      "properties": {
+        "before": {"$ref": "#/definitions/indices"},
+        "after": {"$ref": "#/definitions/indices"}
+      }
+    }
+  },
+  "if": {"properties": {"comparable": {"const": true}}},
+  "then": {
+    "properties": {
+      "before_exit": {"enum": [0, 2]},
+      "after_exit": {"enum": [0, 2]},
+      "errors": {"maxItems": 0},
+      "unpaired": {"const": {"before": [], "after": []}}
+    }
+  },
+  "else": {"properties": {"errors": {"minItems": 1}}},
+  "definitions": {
+    "index": {"type": "integer", "minimum": 0},
+    "indices": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/index"}},
+    "pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after"],
+      "properties": {
+        "before": {"$ref": "#/definitions/index"},
+        "after": {"$ref": "#/definitions/index"}
+      }
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after", "from", "to"],
+      "properties": {
+        "before": {"$ref": "#/definitions/index"},
+        "after": {"$ref": "#/definitions/index"},
+        "from": {"$ref": "#/definitions/values"},
+        "to": {"$ref": "#/definitions/values"}
+      }
+    },
+    "values": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["severity", "excluded", "rule", "rule_index", "actual", "gap", "required"],
+      "properties": {
+        "severity": {"enum": ["warning", "error"]},
+        "excluded": {"type": "boolean"},
+        "rule": {"type": "string"},
+        "rule_index": {"type": ["integer", "null"], "minimum": 0},
+        "actual": {"type": "number"},
+        "gap": {"type": "number"},
+        "required": {"type": "number"}
+      }
+    }
+  }
+}

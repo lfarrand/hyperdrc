@@ -142,7 +142,9 @@ Other options:
   --format FORMAT           json (default), sarif (SARIF 2.1.0), kicad-json or kicad-report
                             Requires --report. KiCad formats omit exclusions by default
   --baseline FILE           compare with a previous HyperDRC JSON report. Only new findings
-                            count for the exit code. Use with JSON or SARIF output only
+                            count for the exit code. Use with JSON or SARIF output only.
+                            A known warning can become an error. To see changes and
+                            findings that disappeared, use tools/edit_diff.py --help
   --all-track-errors        a pair with a copper finding also gets its hole clearance finding
                             (as kicad-cli pcb drc --all-track-errors)
   --keep-nets               keep every track's and via's net as in the file: copper of two

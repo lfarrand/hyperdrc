@@ -122,6 +122,28 @@ The JSON report gives the new and known counts. SARIF sets `baselineState` to `n
 `unchanged`. Only new findings count for the exit code. Keep the baseline separate from the output.
 Both `--format kicad-json` and `--format kicad-report` reject `--baseline` with exit code 64.
 
+## Compare two saved boards
+
+Keep the ordinary DRC run as the CI gate. Use this second check to review an
+edit. Save each board with its project and custom rules. Use a new output
+directory for each comparison.
+
+```sh
+python3 tools/edit_diff.py before/board.kicad_pcb after/board.kicad_pcb --out review
+```
+
+For example, the first board has one clearance warning on tracks A and B.
+An edit removes track B. The second board has one clearance warning on tracks
+C and D elsewhere. Both counts are one. In `review/diff.json`, `disappeared`
+is `[0]` for the first report and `added` is `[0]` for the second report.
+If only the severity changes on A and B, `changed` gives the old and new
+severity. The baseline can still count that finding as known.
+
+Keep `before.json`, `after.json` and `diff.json` together. The comparison
+can succeed when both DRC runs return 2. If the comparison fails, check
+`errors` and `unpaired` before you use the results.
+See [the field descriptions](USER_GUIDE.md#compare-two-saved-boards).
+
 ## Read the HyperDRC exit code
 
 | Code | Meaning |

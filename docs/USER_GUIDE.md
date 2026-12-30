@@ -123,6 +123,49 @@ Without one of these options the exit code is 64. Give the custom rules with `--
 and input that is cut off are errors (exit code 1). With the same project
 and rules, the report is the same as the report for the file, but `source` is `-`.
 
+### Compare two saved boards
+
+Save each revision in a separate directory. Keep its `.kicad_pro` and
+`.kicad_dru` files with it. Run this command from the HyperDRC source directory.
+
+```bash
+python3 tools/edit_diff.py before/board.kicad_pcb after/board.kicad_pcb --out review
+```
+
+Use a new directory for `--out`. Use `--hyperdrc PATH` to select the executable.
+Use `--threads N` to set the thread count. Both runs use the physical creepage
+model by default. Use `--creepage-kicad` to select KiCad's model for both runs.
+The tool checks the whole board without a baseline, severity filter or limit.
+It does not change the board, project or rules.
+
+Open `review/diff.json` or read the same JSON on standard output.
+Indices start at zero in the `violations` arrays of `before.json` and `after.json`.
+
+| Field | Meaning |
+|---|---|
+| `added` | Indices of new findings in the second report. |
+| `disappeared` | Indices in the first report only. A deleted item or a rule change can remove a finding. Check the cause before you accept a repair. |
+| `unchanged` | Each pair gives the `before` and `after` indices. A move alone does not change the finding. |
+| `changed` | Each pair also gives the values `from` and `to` for severity, exclusion, rule name and index, actual value, gap and limit (`required`). |
+| `unpaired` | The `before` and `after` lists give indices that the tool cannot compare. |
+| `before_exit`, `after_exit` | Each HyperDRC exit code. A null value means that the process could not start. |
+
+The tool uses the baseline identities. It pairs exact matches first, then uses
+the layer, position and severity to distinguish repeated findings. It can pair
+one remaining finding on each side after a move. An exclusion can change in
+either direction. A missing identity or an ambiguous pair makes the comparison
+fail. An unconfirmed exclusion also makes it fail.
+
+Exit code 0 and `comparable: true` mean that the comparison is complete.
+The board can still have errors. If a run fails, a report is incomplete or
+the checked types differ, the tool gives no added or disappeared findings.
+The tool rejects a report that lists any type in `checks.not_checked` even
+if `complete` is true.
+The tool returns 1 if the comparison fails or if it cannot write the output.
+It returns 2 for a command line error. Read `errors` in the comparison or
+the message on standard error. The [JSON schema](../schemas/edit_diff.v1.json)
+specifies the output format.
+
 ### Select the checks
 
 Use `--only` or `--skip` for a faster run after an edit:

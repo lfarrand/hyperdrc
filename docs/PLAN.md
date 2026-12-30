@@ -537,7 +537,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
 | 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
 | 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
-| 124 | Findings before and after an edit | agent | `tools/edit_diff.py` (new), `tests/python/test_edit_diff.py` (new), `tests/CMakeLists.txt`, `docs/CI.md` | 107, 108 | not started |
+| 124 | Findings before and after an edit | agent | `tools/edit_diff.py` (new), `tests/python/test_edit_diff.py` (new), `tests/CMakeLists.txt`, `docs/CI.md` | 107, 108 | done 2026-12-30 |
 | 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | not started |
 | 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | not started |
 | 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | not started |
@@ -680,7 +680,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 55 done, 24 in progress, 7 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
+128 items: 56 done, 24 in progress, 6 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 125, 128.
 
 ```mermaid
 flowchart LR
@@ -841,7 +841,7 @@ flowchart LR
     i109["109 A C interface for callers in one process"]:::waiting
     i110["110 A pre-commit hook and a CI recipe"]:::done
     i111["111 Release v0.2.0"]:::waiting
-    i124["124 Findings before and after an edit"]:::ready
+    i124["124 Findings before and after an edit"]:::done
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::done
@@ -4359,7 +4359,7 @@ The tests run the hook and the example commands on fixture boards. CI must still
 
 **Done when:** The workflow publishes v0.2.0 from a commit with a green `ci` run.
 
-#### 124. Findings before and after an edit
+#### 124. Findings before and after an edit (done 2026-12-30)
 
 **Why:** A fix can remove one finding and add another elsewhere without changing the
 total. A warning can become an error on the same items. Item 107 can mark it known.
@@ -4390,6 +4390,11 @@ violations. Repeat at one and eight threads.
 unchanged pairs. The tests give byte-identical comparisons across thread counts.
 `docs/CI.md` shows an edit with equal counts and different findings and keeps the
 ordinary DRC run as the gate.
+
+**Result on 2026-12-30.** [The comparison tool](../tools/edit_diff.py) keeps both
+reports and their exit codes. It lists changes in [a separate JSON file](../schemas/edit_diff.v1.json).
+It uses the physical creepage model unless you specify `--creepage-kicad`.
+See [the CI example](CI.md#compare-two-saved-boards).
 
 ### Group T: test depth
 
