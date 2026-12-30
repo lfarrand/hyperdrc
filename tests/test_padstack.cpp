@@ -796,3 +796,16 @@ TEST_CASE("net ties: KiCad's integer witnesses on unfilled copper", "[padstack][
         (pad "1" smd roundrect (at -1.503983 -0.301128 30) (size 1.011692 1.029643) (layers "F.Cu" "F.Mask") (roundrect_rratio 0.1))
         (pad "2" smd oval (at 0.049789 -0.094801 30) (size 1.00655 0.777579) (layers "F.Cu" "F.Mask"))))", {34394015, 55396999});
 }
+
+TEST_CASE("padstack: half sizes of an odd slot round before rotation", "[padstack]") {
+    const std::string body = "(roundrect_rratio 0.3544) (chamfer_ratio 0.5136) (chamfer bottom_right bottom_left top_right top_left)";
+    const auto slot = pth("roundrect", "(drill oval 0.864403 1.1)", body, "0.864403 1.1");
+    CHECK(found(slot) == one(kNoCopper));
+    auto board = board_with(slot);
+    auto& pad = board.pads.at(0);
+    pad.angle = 90;
+    const auto hole = effective_pad_hole(pad);
+    CHECK(hole.radius == 432202);
+    CHECK(hole.a.x == pad.at.x - 117798);
+    CHECK(hole.b.x == pad.at.x + 117798);
+}

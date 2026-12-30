@@ -26,6 +26,63 @@ times because other jobs shared the machine.
 | vme-wren | 6,095,483,854 | 6,080,945,810 | −0.24% |
 | jetson-agx-thor-baseboard | 5,166,320,916 | 5,158,357,129 | −0.15% |
 
+## Group I, items 26 and 27, net-zero ties on 2026-12-30
+
+Callgrind 3.26.0 counted one Release run per board with one checker thread
+on Ubuntu 26.04 x86-64 and GCC 15.2.0. Each count changed by less than
+0.002%. The budget stayed the same.
+
+| Board | Instructions at `201bcb6a` | With the net-tie fixes | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 638,564,260 | 638,575,647 | +0.0018% | -12.48% |
+| vme-wren | 6,097,028,560 | 6,097,052,773 | +0.0004% | -7.15% |
+| jetson-agx-thor-baseboard | 5,167,438,610 | 5,167,434,231 | -0.0001% | -15.06% |
+
+KiCad 10.0.9 and HyperDRC matched 7,617 findings on 13 demos and
+261 fixtures, including 15 schematic checks. There were no missed or
+extra findings and no severity differences. KiCad's limits prevented
+comparison of 233 more findings. The report check matched 6,286 entries.
+The cluster check matched 1,493 copper clusters on split nets.
+
+## Group I, items 26 and 27, seven further fixes on 2026-12-30
+
+The same Ubuntu 26.04 x86-64 host used GCC 15.2.0 and Callgrind 3.26.0
+for one Release run per board with one thread. The instruction counts
+increased by less than 0.05% on each board. The budget did not change.
+
+| Board | Instructions at `478fa778` | With the seven fixes | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 638,272,583 | 638,570,834 | +0.047% | -12.48% |
+| vme-wren | 6,095,072,165 | 6,097,044,388 | +0.032% | -7.15% |
+| jetson-agx-thor-baseboard | 5,165,886,769 | 5,167,434,159 | +0.030% | -15.06% |
+
+KiCad 10.0.9 and HyperDRC matched 7,610 findings on 13 demos and
+260 fixtures, including 15 schematic checks. There were no missed
+findings, extra findings or differences in severity. KiCad's limits
+prevented comparison of 233 more findings. The final run matched
+6,281 report entries and 1,490 copper clusters on split nets.
+
+## Group I, items 26 and 27 on 2026-12-30
+
+We used Callgrind 3.26.0 on Ubuntu 26.04 x86-64. We built both revisions
+with GCC 15.2.0 in Release mode. Each count is for one run with one thread
+on the KiCad 10.0.9 demo files. The change was less than 0.01% on each board.
+
+| Board | Instructions at `6bf05a31` | With the three fixes | Change from budget |
+|---|---:|---:|---:|
+| video | 638,275,332 | 638,272,583 | -12.52% |
+| vme-wren | 6,095,565,647 | 6,095,072,165 | -7.18% |
+| jetson-agx-thor-baseboard | 5,166,352,576 | 5,165,886,769 | -15.08% |
+
+The budget uses GCC 13.3.0, Valgrind 3.22.0 and glibc 2.39.
+The local system uses glibc 2.43. We kept the budget unchanged.
+
+KiCad 10.0.9 and HyperDRC matched 7,601 findings on 13 demos and
+258 fixtures. There were no missed findings, extra findings or differences
+in severity. KiCad's limits prevented comparison of 233 more findings.
+The report check matched 6,271 findings. The cluster check matched 1,490
+copper clusters on split nets.
+
 ## Batch 4 review fixes, 2026-12-29
 
 The Release build with the review fixes on `c352493` matched 7,511 findings

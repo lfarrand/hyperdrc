@@ -1928,14 +1928,13 @@ class KicadVariesTests(Tmp):
 
     def test_a_kicad_answer_that_matches_sets_the_seed_aside(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
-        for n, tcache, mxfast in (pf.VARIANTS[0], pf.VARIANTS[2], pf.VARIANTS[-1]):
+        for n, settings in ((1, {"tcache_count": 0, "mxfast": 0}), (2, {}),
+                            (4, {"top_pad": 0, "trim_threshold": 0}), (12, {"tcache_count": 1, "mmap_threshold": 128}),
+                            (110, {"tcache_count": 1})):
             tools = PathTools(pair, quiet=[n])
             r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, self.VARIES, runner=tools)
             self.assertEqual(r["status"], "kicad_varies")
-            want = {"folder_length": n, "tcache_count": tcache}
-            if mxfast is not None:
-                want["mxfast"] = mxfast
-            self.assertEqual(r["kicad_varies"], want)
+            self.assertEqual(r["kicad_varies"], {"folder_length": n, "tcache_count": None, **settings})
             self.assertEqual(len(set(tools.boards)), 1)      # one file, checked each time
         s = pf.run([1], "hd", "kicad-cli", self.tmp, ignore=self.VARIES, runner=PathTools(pair, [3]))
         self.assertEqual(s["failures"], [])
@@ -1947,7 +1946,7 @@ class KicadVariesTests(Tmp):
         # KiCad's reruns are: from another folder or with another environment.
         pair = segment_uuids(pf.generate(1).pcb())[:2]
         finding = {"type": "clearance", "severity": "error", "items": [{"uuid": u} for u in pair]}
-        lengths = [n for n, _, _ in pf.VARIANTS]
+        lengths = [n for n, _ in pf.VARIANTS]
         for changes in (lambda cmd, env: env is not None,
                         lambda cmd, env: len(os.path.basename(os.path.dirname(cmd[cmd.index("--input") + 1]))) in lengths):
             tools = FakeTools(pair=pair)
@@ -1976,6 +1975,7 @@ class KicadVariesTests(Tmp):
             self.assertEqual([env is None for env in envs], [True])
             checks = [c for c in tools.calls if c[1:3] == ["pcb", "drc"] and "--save-board" not in c]
             self.assertEqual(len(checks), 1 + len(pf.VARIANTS))
+            self.assertEqual(len(set(tools.boards)), 1)
 
     def test_the_variant_folders_hold_the_board_with_its_project_and_rules(self):
         seed = next(n for n in range(50) if pf.generate(n).dru)
@@ -1994,11 +1994,11 @@ class KicadVariesTests(Tmp):
         self.assertFalse(os.path.exists(os.path.dirname(seen[0][1][-1])))      # removed after
 
     def test_the_variants_change_the_length_and_the_allocator(self):
-        lengths = [n for n, _, _ in pf.VARIANTS]
+        lengths = [n for n, _ in pf.VARIANTS]
         self.assertEqual(lengths, sorted(set(lengths)))
         self.assertLess(lengths[-1], 255)                       # a name a file system takes
-        self.assertEqual({t for _, t, _ in pf.VARIANTS}, {None, 0, 1, 2})
-        self.assertEqual({m for _, _, m in pf.VARIANTS}, {None, 0})
+        self.assertEqual({s.get("tcache_count") for _, s in pf.VARIANTS}, {None, 0, 1, 2})
+        self.assertEqual({s.get("mxfast") for _, s in pf.VARIANTS}, {None, 0})
         envs = []
 
         def runner(cmd, capture_output=True, text=True, env=None):
@@ -2007,12 +2007,20 @@ class KicadVariesTests(Tmp):
         board = pf.generate(1).write(self.tmp)
         with mock.patch.dict(os.environ, {"GLIBC_TUNABLES": "set.outside=1"}):
             self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner))
+            self.assertEqual(os.environ["GLIBC_TUNABLES"], "set.outside=1")
         self.assertEqual(len(envs), len(pf.VARIANTS))
-        self.assertEqual(envs[0]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
-        self.assertEqual(envs[2]["GLIBC_TUNABLES"], "set.outside=1")      # None: as it is
-        self.assertEqual(envs[3]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=1")
-        self.assertEqual(envs[4]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0")
-        self.assertEqual(envs[8]["GLIBC_TUNABLES"], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        tunables = {length: env["GLIBC_TUNABLES"] for length, env in zip(lengths, envs)}
+        self.assertEqual(tunables[1], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertEqual(tunables[2], "set.outside=1")
+        self.assertEqual(tunables[4], "glibc.malloc.top_pad=0:glibc.malloc.trim_threshold=0")
+        self.assertEqual(tunables[5], "glibc.malloc.tcache_count=1:glibc.malloc.trim_threshold=0")
+        self.assertEqual(tunables[6], "set.outside=1")
+        self.assertEqual(tunables[8], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=16384")
+        self.assertEqual(tunables[10], "glibc.malloc.tcache_count=1")
+        self.assertEqual(tunables[12], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=128")
+        self.assertEqual(tunables[49], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=4096")
+        self.assertEqual(tunables[15], "glibc.malloc.tcache_count=0")
+        self.assertEqual(tunables[45], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
 
     def test_a_severity_difference_is_not_a_match(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
@@ -2077,7 +2085,7 @@ class KicadVariesTests(Tmp):
         board = pf.generate(1).write(self.tmp)
         self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", FakeTools(kicad_writes=False)))
         extra = [{"type": "hole_to_hole", "severity": "error", "items": [{"uuid": u} for u in pair]}]
-        tools = PathTools(pair, quiet=[n for n, _, _ in pf.VARIANTS])
+        tools = PathTools(pair, quiet=[n for n, _ in pf.VARIANTS])
         tools.kicad_extra = extra       # one difference goes away, another stays
         self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", tools))
 
@@ -2088,7 +2096,7 @@ class KicadVariesTests(Tmp):
 
     def test_without_the_entry_kicad_is_not_rerun(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]
-        tools = PathTools(pair, quiet=[n for n, _, _ in pf.VARIANTS])
+        tools = PathTools(pair, quiet=[n for n, _ in pf.VARIANTS])
         r = pf.run_seed(1, "hd", "kicad-cli", self.tmp, [], do_shrink=False, runner=tools)
         self.assertEqual(r["status"], "mismatch")
         self.assertEqual(sum(1 for c in tools.calls if c[1:3] == ["pcb", "drc"]),
@@ -2364,7 +2372,13 @@ class MainTests(Tmp):
         }
         # The scheduled runs on 24 and 25 December added six cases to issue 22.
         later = {104056793, 104056804, 104058521, 104058549, 104061373, 104064934}
-        self.assertEqual((original | later).difference(seeds), set())
+        # The scheduled runs on 28 and 29 December added nine cases.
+        december_28 = {104075323, 104075687, 104076049, 104076777, 104078339, 104078831}
+        december_29 = {104082728, 104084320, 104084936}
+        december_30 = {104085100, 104085579, 104086574, 104086718, 104087070, 104087228,
+                       104087252, 104087897, 104088804, 104088922, 104089145}
+        self.assertEqual((original | later | december_28 | december_29 | december_30).difference(seeds), set())
+        self.assertTrue({502, 1884, 2470, 5319}.issubset(seeds))
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             job = f.read().split("  kicad-compare:", 1)[1].split("  mps-token:", 1)[0]
         self.assertLess(job.index("--seeds 0:200"), job.index("--seed-file tools/parity_seeds.json"))

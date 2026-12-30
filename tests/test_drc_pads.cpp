@@ -1125,3 +1125,84 @@ TEST_CASE("non-copper NPTH pads skip edge clearance and ignore other pads' clear
     REQUIRE(count(rq, vt::kHoleClearance) == 1);
     CHECK(rq.violations[0].required == Approx(950000));
 }
+
+TEST_CASE("net-tie cache uses the integer ring distance to a rectangle", "[drc][pads]") {
+    // The stroke overlaps the pad, but the adjusted points are 48,847 nm apart.
+    Pcb pcb;
+    pcb.raw(fp("T1", 5, 10, smd("1", 0, 0, "", 0.53, 1) + smd("2", 3, 0, "GND"),
+               R"((net_tie_pad_groups "1,2")
+                  (fp_circle (center -0.745 -0.06) (end -0.245 -0.06)
+                    (stroke (width 0.4) (type solid)) (fill no) (layer "F.Cu") (uuid "ffffffff")))"));
+    const auto result = check(read_board(pcb.str()), rules0());
+    REQUIRE(count(result, vt::kClearance) == 1);
+    for (const auto& v : result.violations)
+        if (v.type == vt::kClearance) CHECK(v.actual == 48847);
+}
+
+TEST_CASE("a net-tie exclusion can use the lower UUID pad's net code zero", "[drc][pads]") {
+    const auto pads = smd("1", 0, 0, "") + smd("2", 1.1, 0, "");
+    for (const bool tie : {false, true}) {
+        Pcb pcb;
+        pcb.raw(fp("T2", 15, 10, pads, tie ? R"((net_tie_pad_groups "1" "2"))" : ""));
+        CHECK(count(check(read_board(pcb.str()), rules0()), vt::kClearance) == (tie ? 0 : 1));
+    }
+}
+
+TEST_CASE("net zero exempts tracks in both UUID orders and a via at a tie pad", "[drc][pads]") {
+    auto board = load_board(std::filesystem::path(HD_TEST_KICAD) / "net_zero_ties.kicad_pcb");
+    const auto tied = check(board, rules0());
+    CHECK(count(tied, vt::kClearance) == 0);
+    CHECK(count(tied, vt::kShorting) == 0);
+
+    // Without the ties the two tracks and the via each violate clearance to pad 2.
+    for (auto& footprint : board.footprints) footprint.net_tie_groups.clear();
+    const auto untied = check(board, rules0());
+    int tracks = 0, vias = 0;
+    for (const auto& v : untied.violations) {
+        if (v.type != vt::kClearance) continue;
+        for (const auto& item : v.items) {
+            if (item.kind == ItemKind::Track) ++tracks;
+            if (item.kind == ItemKind::Via) ++vias;
+        }
+    }
+    CHECK(tracks == 2);
+    CHECK(vias == 1);
+}
+
+TEST_CASE("the drill can admit a ring against an oval that fails the copper tree test", "[drc][pads]") {
+    for (const bool drilled : {false, true}) {
+        const std::string pad = drilled ? R"((pad "1" thru_hole oval (at 0 0) (size 0.84 0.85) (drill 0.25) (layers "*.Cu") (uuid "2")))"
+                                        : R"((pad "1" smd oval (at 0 0) (size 0.84 0.85) (layers "F.Cu") (uuid "2")))";
+        Pcb pcb;
+        pcb.raw(fp("D1", 25, 10, pad, R"((fp_circle (center 0 -0.84) (end 0.5 -0.84)
+                     (stroke (width 0.1) (type solid)) (fill no) (layer "F.Cu") (uuid "1")))"));
+        CHECK(count(check(read_board(pcb.str()), rules0()), vt::kShorting) == (drilled ? 1 : 0));
+    }
+}
+
+TEST_CASE("a round pad's inner rectangle admits the drill even when the strokes miss", "[drc][pads]") {
+    Rules rules = rules0();
+    rules.hole_clearance = 200000;
+    const auto board = load_board(std::filesystem::path(HD_TEST_KICAD) / "ring_pad_search.kicad_pcb");
+    const auto result = check(board, rules, true);
+    REQUIRE(count(result, vt::kHoleClearance) == 1);
+    for (const auto& v : result.violations)
+        if (v.type == vt::kHoleClearance) CHECK_THAT(describe(board, v), ContainsSubstring("R1 pad 1"));
+}
+
+TEST_CASE("large graphic arc only tests the pads and drills inside the tree search", "[drc][pads]") {
+    const auto board = load_board(std::filesystem::path(HD_TEST_KICAD) / "pad_chords.kicad_pcb");
+    for (bool uniform : {false, true}) {
+        DrcOptions options;
+        options.uniform_margins = uniform;
+        options.all_track_errors = true;
+        const auto result = run_drc(board, rules0(), options);
+        CHECK(count(result, vt::kClearance) == 2);
+        CHECK(count(result, vt::kHoleClearance) == 2);
+        for (const auto& v : result.violations) {
+            if (v.type != vt::kClearance && v.type != vt::kHoleClearance) continue;
+            CHECK(v.actual == 0);
+            CHECK(describe(board, v).find("P3 pad") == std::string::npos);
+        }
+    }
+}

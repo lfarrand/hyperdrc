@@ -88,6 +88,10 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         y = {};
         y.poly = &box;
         y.rect = true;
+        if (ki::arc_pad_position(x, y, limit)) {
+            const auto hit = ki::collision(x, y, limit, limit);
+            if (!hit || !hit->hit) std::abort();
+        }
     }
     const double gap = hd::closest_cores(poly, y).dist - poly.r - y.r;
     const auto limit_hit = ki::collision(poly, y, gap, std::max(0.0, std::round(gap)));

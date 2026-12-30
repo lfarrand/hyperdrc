@@ -31,6 +31,7 @@ add_executable(hd_tests
   test_via_centre.cpp
   test_kicad_arc.cpp
   test_kicad_collide.cpp
+  test_kicad_int.cpp
   test_exclusions.cpp
   test_kicad_poly.cpp
   test_padstack.cpp

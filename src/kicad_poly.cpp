@@ -933,7 +933,11 @@ std::vector<Polygon> tie_outlines(const Rings& rings) {
         path.reserve(ring.pts.size());
         for (Vec p : ring.pts)
             path.push_back({static_cast<std::int32_t>(std::round(p.x)), static_cast<std::int32_t>(std::round(p.y))});
-        if (ring.hole && !paths.empty()) paths.back().holes.push_back(std::move(path));
+        if (ring.raw) {
+            // Inflate discards negative loops before the non-zero union
+            // with other drawings in FOOTPRINT::CheckNetTies (seed 502).
+            for (auto& region : polyset::positive_offset(path)) paths.push_back(std::move(region));
+        } else if (ring.hole && !paths.empty()) paths.back().holes.push_back(std::move(path));
         else paths.push_back({std::move(path), {}});
     }
     std::vector<Polygon> result;

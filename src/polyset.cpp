@@ -351,6 +351,21 @@ PolySet combine(Op op, const PolySet& a, const PolySet& b) { return combine_impl
 
 PolySet unite(const PolySet& a) { return combine(Op::Union, a, {}); }
 
+PolySet positive_offset(const Ring& path) {
+    // ClipperOffset::ExecuteInternal cleans each drawing before KiCad
+    // combines the drawings. Keep the direction of the raw offset.
+    Clipper2Lib::Path64 raw;
+    raw.reserve(path.size());
+    for (const Point& p : path) raw.emplace_back(p.x, p.y);
+    Clipper2Lib::Clipper64 c;
+    c.PreserveCollinear(false);
+    c.AddSubject({raw});
+    Clipper2Lib::PolyTree64 tree;
+    if (!c.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::Positive, tree))
+        throw std::runtime_error("polyset: Clipper2 could not clean the offset path");
+    return from_tree(tree, TreeImport::Repair);
+}
+
 static PolySet simplify_impl(PolySet input, TreeImport mode) {
     for (std::size_t i = 0; i < input.size(); ++i)
         while (split(input, i)) {}

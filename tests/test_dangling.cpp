@@ -305,3 +305,18 @@ TEST_CASE("a track end can connect to a bore outside the original pad or via", "
         }
     }
 }
+
+TEST_CASE("chamfered pad ends use the project error on the remaining round corners", "[dangling]") {
+    Pcb pcb;
+    pcb.segment(14.6, 5.4, 15.2, 4.8, 0.1, "F.Cu", "GND");
+    pcb.raw(R"((footprint "C1" (layer "F.Cu") (at 15 5)
+                 (pad "1" smd roundrect (at -0.258563 -0.447129 45) (size 1.5 1) (layers "F.Cu")
+                   (roundrect_rratio 0.2) (chamfer_ratio 0.2) (chamfer top_left bottom_right) (net 1 "GND"))))");
+    const Board board = read_board(pcb.str());
+    const auto connectivity = compute_connectivity(board);
+    const auto ends = find_dangling(board, connectivity, 5000);
+    REQUIRE(ends.size() == 1);
+    CHECK(ends.front().pos.x == 14600000);
+    CHECK(ends.front().pos.y == 5400000);
+    CHECK(find_dangling(board, connectivity, 1000).empty());
+}

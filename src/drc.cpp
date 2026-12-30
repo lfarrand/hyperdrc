@@ -103,7 +103,7 @@ struct Shape : CoreShape {
     int item = 0;       // identity of the source item within `src` (outline pieces share one)
     std::uint64_t layers = 0;
     int net = 0;
-    bool chord = false;     // a track arc that KiCad tests as two chords
+    bool chord = false;     // an arc that KiCad tests as two chords
     bool straight = false;  // a straight track (not an arc, via or outline)
     bool edge_test = true;  // copper: tested against the outline
     bool bare_hole = false; // copper: a via's or pad's hole where it has no pad
@@ -1076,7 +1076,6 @@ struct Checker {
     // BOARD_DESIGN_SETTINGS::GetBiggestClearanceValue includes the implicit
     // 1 mm barcode physical clearance even without a barcode. BOARD then adds
     // the local zone and pad overrides. DRC_CACHE_GENERATOR caps the result.
-    double chord_clearance = 0;
     double copper_tree_clearance() const {
         double worst = std::max(1e6, rules.max_distance());
         if (rules.custom && rules.custom->errors.empty())
@@ -1088,20 +1087,6 @@ struct Checker {
         for (const auto& z : board.zones) worst = std::max(worst, z.clearance.value_or(0.0));
         for (const auto& pad : board.pads) worst = std::max(worst, override_of(pad).value_or(0.0));
         return std::min(worst, static_cast<double>(std::numeric_limits<int>::max() / 3));
-    }
-
-    // KiCad's m_board->m_DRCMaxClearance (drc_cache_generator.cpp:47, board.cpp:1164,
-    // board_design_settings.cpp:1451): includes the implicit 1.0 mm barcode physical_clearance
-    // rule (drc_engine.cpp:260).
-    double kicad_max_clearance() const {
-        double m = std::max({1000000.0, rules.max_distance(), max_override()});
-        for (const Zone& z : board.zones) m = std::max(m, z.clearance.value_or(0.0));
-        if (rules.custom && rules.custom->errors.empty())
-            for (const auto& r : rules.custom->rules)
-                for (const auto& c : r.constraints)
-                    if (c.min && (c.type == Constraint::PhysicalClearance || c.type == Constraint::PhysicalHoleClearance))
-                        m = std::max(m, *c.min);
-        return m;
     }
 
     // Pads whose number is on two nets in one footprint. Copper of one logical pad on two nets
@@ -1173,8 +1158,7 @@ struct Checker {
         if (s.chord || (s.src == ItemKind::Track && s.curved && s.arc.line)) {
             // Cover both R-tree expansions and the extra half width of the
             // arc query. test() checks the precise boxes in UUID order.
-            if (chord_clearance == 0) chord_clearance = copper_tree_clearance();
-            by = std::max(by, 2 * chord_clearance + std::ceil(s.r) + 2);
+            by = std::max(by, 2 * drc_max_clearance + std::ceil(s.r) + 2);
         }
         s.margin += by;
         s.box = {s.box.minx - by, s.box.miny - by, s.box.maxx + by, s.box.maxy + by};
@@ -1438,12 +1422,31 @@ struct Checker {
             s.rkey = graphic_key[i];
             add_parts(g.copper, s, shapes);
         }
+        bool has_chords = false;
         for (auto& s : shapes) {  // set_margins() grows them for the broad phase
+            if (s.src == ItemKind::Graphic && s.curved && !s.arc.line) s.chord = kicad_large_circle(s.arc.r);
+            has_chords = has_chords || s.chord;
             s.margin = kSlack;
             s.box = core_box(s, kSlack);
+            // A rounded fill can stop short of the rectangle between chord
+            // ends. The segment test uses the arcs. Include the corners that
+            // EDA_SHAPE::getBoundingBox uses for the search (seed 2470).
+            if (s.poly && is_round_rect_graphic(s)) {
+                const auto& g = board.graphics[static_cast<std::size_t>(s.src_index)].geom;
+                grow(s.box, segment_box(g.pts[0], g.pts[1], kSlack));
+            }
             if (s.bored) {
                 any_bored = true;
                 if (s.bare_hole) grow(s.box, core_box(hole_of(s), kSlack));  // tested as either
+            }
+        }
+        // The tree admits the whole pad if a chord reaches any part of it.
+        // Keep the drill in the broad phase even when only its copper is near.
+        if (has_chords) {
+            for (Shape& s : shapes) {
+                if (s.kind != SKind::Hole || s.src != ItemKind::Pad) continue;
+                for (const PadCopper& copper : pad_of(s)->copper)
+                    if (!copper.parts.empty()) grow(s.box, copper.box);
             }
         }
         edge_look_margin = std::max(rules.edge_clearance, resolver.worst(Constraint::EdgeClearance));
@@ -1491,7 +1494,11 @@ struct Checker {
                         Shape b;
                         static_cast<CoreShape&>(b) = core_of(g.copper, part);
                         const auto ring = kicad_ring_gap(a, b, 0);
-                        meets = meets || (ring ? ring->gap < 0 : collides(closest(a, b).dist - a.r - b.r, 0, a, b));
+                        const double gap = ring ? ring->gap : closest(a, b).dist - a.r - b.r;
+                        if (collides(gap, 0, a, b)) {
+                            meets = true;
+                            break;
+                        }
                     }
                 });
                 if (!meets) continue;
@@ -2362,22 +2369,7 @@ struct Checker {
 
         auto expand = [&](const Shape& s, int layer, std::vector<CoreShape>& out) {
             out.clear();
-            item_copper_cores(s, layer, [&](const CoreShape& cs) {
-                if (cs.poly && cs.r > 0) {
-                    CoreShape inner = cs;
-                    inner.r = 0;
-                    out.push_back(inner);
-                    for (std::size_t i = 0; i < cs.poly->edge_count(); ++i) {
-                        CoreShape seg;
-                        seg.a = cs.poly->edge_a(i);
-                        seg.b = cs.poly->edge_b(i);
-                        seg.r = cs.r;
-                        out.push_back(seg);
-                    }
-                } else {
-                    out.push_back(cs);
-                }
-            });
+            item_subshapes(s, layer, [&](const CoreShape& part) { out.push_back(part); });
         };
 
         auto single_hit = [&](const CoreShape& ea, const CoreShape& eb, double& actual_out, Vec& pos_out) -> bool {
@@ -2416,7 +2408,9 @@ struct Checker {
                         pos_out = (pt_a + pt_b) * 0.5;
                     }
                 } else if (other.rect) {
-                    if (c.dist == 0) {
+                    if (auto pt = kicad_int::arc_pad_position(arc, other, clearance)) {
+                        pos_out = {static_cast<double>(pt->x), static_cast<double>(pt->y)};
+                    } else if (c.dist == 0) {
                         pos_out = p_arc;
                     } else {
                         // SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the segment interior
@@ -2535,6 +2529,40 @@ struct Checker {
         }
     }
 
+    // KiCad stores the inner polygon and each rounded stroke separately.
+    template <class F>
+    void item_subshapes(const Shape& s, int layer, F&& visit) const {
+        item_copper_cores(s, layer, [&](CoreShape core) {
+            if (!core.poly || core.r == 0) {
+                visit(core);
+                return;
+            }
+            CoreShape stroke;
+            stroke.r = core.r;
+            core.r = 0;
+            visit(core);
+            for (std::size_t i = 0; i < core.poly->edge_count(); ++i) {
+                stroke.a = core.poly->edge_a(i);
+                stroke.b = core.poly->edge_b(i);
+                visit(stroke);
+            }
+        });
+    }
+
+    // DRC_RTREE::Insert also indexes a pad's drill, even on a flashed layer.
+    template <class F>
+    void tree_shapes(const Shape& s, int layer, F&& visit) const {
+        item_subshapes(s, layer, visit);
+        if (const Pad* pad = pad_of(s); pad && pad->has_hole()) {
+            const HoleShape h = effective_pad_hole(*pad);
+            CoreShape drill;
+            drill.a = h.a;
+            drill.b = h.b;
+            drill.r = h.radius;
+            visit(drill);
+        }
+    }
+
     // Whether KiCad's DRC_RTREE::QueryColliding drops the pair (a, b) on every layer in `common`
     // because SHAPE_ARC::Collide(SEG, m_DRCMaxClearance) rejects the ring sub-shape and no other
     // sub-shape pair of the two items collides at drc_max_clearance.
@@ -2548,9 +2576,9 @@ struct Checker {
         for (std::uint64_t m = common; m; m &= m - 1) {
             const int l = std::countr_zero(m);
             bool hit = false;
-            item_copper_cores(a, l, [&](const CoreShape& x) {
+            tree_shapes(a, l, [&](const CoreShape& x) {
                 if (hit) return;
-                item_copper_cores(b, l, [&](const CoreShape& y) {
+                tree_shapes(b, l, [&](const CoreShape& y) {
                     if (!hit && pair_hits(x, y)) hit = true;
                 });
             });
@@ -2574,7 +2602,8 @@ struct Checker {
         // testTrackClearances uses the lower UUID for the R-tree query and
         // for the first operand of NearestPoints.
         auto segment = [](const Shape& s) { return s.src == ItemKind::Track && (!s.curved || s.arc.line); };
-        const bool chords = (a->chord && segment(*b)) || (b->chord && segment(*a));
+        const bool chords = (a->chord && a->src == ItemKind::Track && segment(*b)) ||
+                            (b->chord && b->src == ItemKind::Track && segment(*a));
         if ((a->curved && b->curved && b->kind == SKind::Copper) || chords) {
             if (kiid(uuid_of(*b)) < kiid(uuid_of(*a))) std::swap(a, b);
         }
@@ -2609,9 +2638,30 @@ struct Checker {
             if (chords) {
                 const Track& query = board.tracks[static_cast<std::size_t>(a->src_index)];
                 const Track& stored = board.tracks[static_cast<std::size_t>(b->src_index)];
-                return !chord_track_box(query, true, chord_clearance).overlaps(chord_track_box(stored, false, chord_clearance));
+                return !chord_track_box(query, true, drc_max_clearance).overlaps(chord_track_box(stored, false, drc_max_clearance));
             }
-            // The extra search distance applies only to a segment track.
+            // A projection onto a large arc's own chord may hit even when
+            // the other segment is far away. Both tree boxes are inflated.
+            if ((a->chord || b->chord) && b->kind != SKind::Edge) {
+                const Shape& other_shape = a->chord ? *b : *a;
+                if (!other_shape.curved && !other_shape.circle && !(other_shape.rect && other_shape.r == 0)) {
+                    const Shape& arc = a->chord ? *a : *b;
+                    const BBox query = core_box(arc, 2 * drc_max_clearance);
+                    if (query.overlaps(core_box(other_shape, 0))) return false;
+                    if (other_shape.kind == SKind::Hole && other_shape.src == ItemKind::Pad) {
+                        // QueryColliding visits the item's drill too when its
+                        // copper is in range (pad_chords P2).
+                        for (std::uint64_t mask = common; mask; mask &= mask - 1) {
+                            bool found = false;
+                            item_subshapes(other_shape, std::countr_zero(mask), [&](const CoreShape& part) {
+                                if (query.overlaps(core_box(part, 0))) found = true;
+                            });
+                            if (found) return false;
+                        }
+                    }
+                    return true;
+                }
+            }
             return (!uniform_margins || a->chord || b->chord) &&
                    boxes_apart(a->box, b->box, a->margin + b->margin, std::max(req.value, 0.0) + 2 * kSlack);
         };
@@ -2723,12 +2773,9 @@ struct Checker {
                         const Shape* first = flip ? b : a;
                         const Shape* second = flip ? a : b;
                         const Vec pos = kicad_collision_pos(*first, *second, flip ? c.pb : c.pa, flip ? c.pa : c.pb);
-                        if (both_pads) {
-                            exempt = first->net && net_tie_exempt(first->net, common, pos, *second);
-                        } else {
-                            exempt = (first->net && net_tie_exempt(first->net, common, pos, *second)) ||
-                                     (second->net && net_tie_exempt(second->net, common, pos, *first));
-                        }
+                        // Connected items have a net even when its code is zero.
+                        exempt = net_tie_exempt(first->net, common, pos, *second) ||
+                                 (!both_pads && net_tie_exempt(second->net, common, pos, *first));
                     }
                     rc_actual = kicad_rect_circle_actual(*a, *b, limit(req.value));
                     if (a->straight && b->straight && !tracks_checked_int && c.dist < kEps) {
@@ -4335,19 +4382,19 @@ struct Checker {
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;
                 b.kicad = kicad_mode;
-                std::vector<char> keep(nn, 0);
-                for (std::size_t n : wanted[ni]) keep[n] = 1;
+                std::vector<char> keep_net(nn, 0);
+                for (std::size_t n : wanted[ni]) keep_net[n] = 1;
                 std::set<std::size_t> groups;
                 if (!kicad_mode) {
                     for (std::size_t n : wanted[ni]) groups.insert(comp[n]);
                     for (std::size_t n = 1; n < nn; ++n)
-                        if (has[n] && groups.count(comp[n])) keep[n] = 1;
-                    keep[0] = 0;
+                        if (has[n] && groups.count(comp[n])) keep_net[n] = 1;
+                    keep_net[0] = 0;
                 }
                 net.members.assign(nn + sheet.floats.size(), {});
                 auto here = [&](std::size_t n, std::size_t i) { return !panel || piece_outline[si][n][i] == oi; };
                 for (std::size_t n = 0; n < nn; ++n)
-                    if (keep[n])
+                    if (keep_net[n])
                         for (std::size_t i = 0; i < sheet.nets[n].size(); ++i)
                             if (here(n, i)) net.members[n].push_back(&sheet.nets[n][i]);
                 for (std::size_t k = 0; k < sheet.floats.size(); ++k)
@@ -6300,7 +6347,7 @@ struct Checker {
     // via's severity or, with "ignore", drop its finding; tracks have no such rule.
     void dangling_checks(std::vector<Violation>& out, ResolveCache& cache) const {
         if (rules.severity(vt::kTrackDangling) == "ignore" && rules.severity(vt::kViaDangling) == "ignore") return;
-        for (const Dangling& d : find_dangling(board, flash)) {
+        for (const Dangling& d : find_dangling(board, flash, rules.max_error)) {
             const auto i = static_cast<std::size_t>(d.index);
             Violation v;
             v.type = d.via ? vt::kViaDangling : vt::kTrackDangling;
@@ -6567,7 +6614,7 @@ public:
         return value(ck_.requirement(Constraint::EdgeClearance, sa, &sb, 0, cache_, [&] { return ck_.rules.edge_clearance; }));
     }
     bool net_tie(int net, int layer, kicad_int::P at, ItemRef colliding) const override {
-        return net && ck_.net_tie_exempt(net, std::uint64_t{1} << layer, {static_cast<double>(at.x), static_cast<double>(at.y)}, shape_of(colliding));
+        return ck_.net_tie_exempt(net, std::uint64_t{1} << layer, {static_cast<double>(at.x), static_cast<double>(at.y)}, shape_of(colliding));
     }
 
 private:

@@ -2791,18 +2791,32 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # ---------------------------------------------------------------------------------------------
 # Checking one board
 
-# How KiCad is run again on a seed that differs (the "kicad_varies" ignore entry): the length of
-# the board's folder name, and glibc's malloc tunables (tcache_count and mxfast in GLIBC_TUNABLES;
-# macOS has no such setting and ignores it). Both change KiCad's heap layout, and with it any
-# answer that depends on memory order. Neither can change an answer that the file decides. One
-# answer can hold for many lengths (seed 125 on macOS), for all lengths with default fastbins
-# (seed 104061128 on Linux when tcache_count=0 leaves LIFO fastbins active), or for all lengths
-# tried with the normal allocator (seed 103941488 on Linux, 1 to 15), so all three vary together.
-VARIANTS = list(zip(
-    [1, 3, 6, 10, 15, 21, 28, 36, 45, 60, 80, 110],
-    [0, 2, None, 1] * 3,
-    [0, None, None, None, None, None, None, None, 0, None, None, None],
-))
+# Each retry changes the folder length and optionally glibc's allocator settings.
+# Other allocators ignore GLIBC_TUNABLES and still get distinct paths (seed 125).
+# Disabling the thread cache alone leaves fastbins active (104061128). For
+# 104085100, two padless groups must agree at once. On glibc 2.39 a one-entry
+# cache with different mapping thresholds gave full matches. Also vary when
+# malloc releases heap space. Stop at the first full match.
+VARIANTS = [
+    (1, {"tcache_count": 0, "mxfast": 0}),
+    (2, {}),
+    (3, {"tcache_count": 2}),
+    (4, {"top_pad": 0, "trim_threshold": 0}),
+    (5, {"tcache_count": 1, "trim_threshold": 0}),
+    (6, {}),
+    (8, {"tcache_count": 1, "mmap_threshold": 16384}),
+    (10, {"tcache_count": 1}),
+    (12, {"tcache_count": 1, "mmap_threshold": 128}),
+    (15, {"tcache_count": 0}),
+    (21, {"tcache_count": 2}),
+    (28, {}),
+    (36, {"tcache_count": 1}),
+    (45, {"tcache_count": 0, "mxfast": 0}),
+    (49, {"tcache_count": 1, "mmap_threshold": 4096}),
+    (60, {"tcache_count": 2}),
+    (80, {}),
+    (110, {"tcache_count": 1}),
+]
 
 
 def load_ignore(path=IGNORE_FILE):
@@ -2962,15 +2976,10 @@ def kicad_variant(board, ours, cli, runner=subprocess.run, *, schematic=False):
     with open(board, encoding="utf-8") as f:
         board_text = f.read()
     scope = bench.checked_uuids(board_text)
-    for n, tcache, mxfast in VARIANTS:
+    for n, settings in VARIANTS:
         env = dict(os.environ)
-        tunables = []
-        if tcache is not None:
-            tunables.append("glibc.malloc.tcache_count=%d" % tcache)
-        if mxfast is not None:
-            tunables.append("glibc.malloc.mxfast=%d" % mxfast)
-        if tunables:
-            env["GLIBC_TUNABLES"] = ":".join(tunables)
+        if settings:
+            env["GLIBC_TUNABLES"] = ":".join(f"glibc.malloc.{key}={value}" for key, value in settings.items())
         top = tempfile.mkdtemp(prefix="hd-")
         try:
             folder = os.path.join(top, "v" * n)
@@ -2995,10 +3004,7 @@ def kicad_variant(board, ours, cli, runner=subprocess.run, *, schematic=False):
         finally:
             shutil.rmtree(top, ignore_errors=True)
         if not signature(bench.compare_reports(kicad, ours, scope, board_text=board_text, given=given)):
-            matched = {"folder_length": n, "tcache_count": tcache}
-            if mxfast is not None:
-                matched["mxfast"] = mxfast
-            return matched
+            return {"folder_length": n, "tcache_count": None, **settings}
     return None
 
 

@@ -333,6 +333,18 @@ TEST_CASE("kicad_poly: too much work gives an incomplete region, not a wrong one
     }
 }
 
+TEST_CASE("kicad_poly: remove each negative offset loop before joining drawings", "[kicad_poly]") {
+    // The top triangle has negative winding. A separate drawing in it
+    // must survive the union and stay separate from the lower triangle.
+    const Ring crossed{{{0, 0}, {100, 100}, {0, 100}, {100, 0}}, false, 0, true};
+    const auto outlines = tie_outlines({crossed, box(40, 5, 60, 15)});
+    REQUIRE(outlines.size() == 2);
+    auto covered = [&](Vec p) { return outlines[0].contains(p) || outlines[1].contains(p); };
+    CHECK(covered({50, 90}));
+    CHECK(covered({50, 10}));
+    CHECK_FALSE(covered({50, 30}));
+}
+
 TEST_CASE("kicad_poly: an outline fills its holes, and has a nearest point", "[kicad_poly]") {
     const Region ring({box(0, 0, 100, 100), box(20, 20, 80, 80, 0, true), box(40, 40, 60, 60)});
     CHECK(area(ring.outline(0)) == Approx(10000));

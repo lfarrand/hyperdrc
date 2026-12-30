@@ -348,8 +348,8 @@ On 2026-12-30, an audit checked all 52 pull requests (#1 to #61) and all 3 issue
 - **Pull request #42 is superseded.** All 128 files, 125 C++ tests, 35 Python tests,
   13 fixtures and 16 finding types from pull request #42 landed in pull request #60
   (`5f07aab`).
-- **Issue #22 has four uncatalogued seeds.** Seeds `104075323`, `104078339`,
-  `104082728` and `104084936` stay tracked under item 24.
+- **Issue #22.** The audit found four seeds missing from the list. Item 24 now
+  includes all four. Three consecutive scheduled runs must still pass.
 
 ## 2. Rules for the implementer
 
@@ -2249,7 +2249,7 @@ band, if that was the cause.
   the item with the lowest address (`CN_CONNECTIVITY_ALGO::SearchClusters`), and the net selects
   the rule. KiCad gave the two answers for one unchanged file for seeds 103941488 and 103946669,
   and for seed 125, one of the 200 fixed seeds. The three folder names that the harness tried were
-  not sufficient. It now tries 12 lengths of the folder name, with four settings of the allocator.
+  not sufficient. It now tries up to 18 folder lengths and varies five glibc allocator settings.
   A seed is set aside only when a full report from KiCad is equal to HyperDRC's report on the
   original file. HyperDRC does not run again: a change in its own answer must stay a mismatch.
   No ignore entry was added. A board without a pad in the group cannot hold a constant answer,
@@ -2318,7 +2318,7 @@ nightly run. Run 52239740761 added four cases covered by
 `graphic_chain_limits` and `npth_via_clearance`.
 The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
-The six later cases from that issue are in the groups below.
+The groups below include later cases from that issue.
 
 The nightly runs of pull requests #25 and #26 on 2026-12-24 gave 14 more.
 In 12 of them, KiCad reported one pair as an error on one layer and as a warning
@@ -2377,10 +2377,27 @@ check the creepage witness and the parent bounding box. Seeds 104072257 and
 The scheduled run on 2026-12-25 failed (51762982426). The runs on 2026-12-26
 and 2026-12-27 passed (51925173787 and 52087655532). That gives two consecutive
 passes. The scheduled runs on 2026-12-28 (52274466377, six seeds) and 2026-12-29
-(52496140878, three seeds) then reported new failures in issue #22. Five of those
-nine seeds are already in `tools/parity_seeds.json`. Confirm and add the remaining
-four (`104075323`, `104078339`, `104082728` and `104084936`), then require three
-consecutive scheduled passes before closure.
+(52496140878, three seeds) then reported new failures in issue #22.
+
+On 2026-12-30 we added the last four of those nine seeds to
+`tools/parity_seeds.json`. This brought the list to 142 seeds. All four passed with
+the current generator and KiCad 10.0.9 on Linux x86-64. We also tested the
+reduced boards from both runs with the original revisions and `7e03f3a`.
+
+- On `12908cd`, seed 104075323 gave an extra edge clearance finding.
+  The stroke touches the edge, but the disc is 0.075 mm from it. KiCad
+  stops at the 0.05 mm search limit. See `graphic_chain_limits`.
+- On `12908cd`, seed 104078339 missed a hole clearance finding. KiCad
+  checks the unflashed NPTH pad against the blind via drill. See
+  `npth_via_clearance`.
+- On `e53e08c`, seed 104082728 gave an incomplete creepage check near a
+  round cutout. KiCad found no path from the outer circle of the arc or
+  either end cap. See `creep_kicad_arcs`.
+- For seed 104084936, two concentric arcs collide in only one order.
+  KiCad can skip that order when it compares item addresses. On the same
+  saved two-arc board, four of 12 KiCad runs reported a missing connection.
+  The other eight agreed with the single HyperDRC report. HyperDRC checks
+  both orders.
 
 The nightly workflow now has one concurrency group for each pull request, because a
 push to one pull request cancelled the run of a different one. The pull request job checks the list
@@ -2400,6 +2417,20 @@ hidden for weeks.
 
 **Done when:** The file holds each seed of issue #22, `kicad-compare` runs them, and three
 scheduled nightly runs in sequence are green.
+
+**Items 26 and 27 on 2026-12-30.** Seeds 502, 1884 and 2470 brought the
+list to 145 seeds. All 145 matched KiCad 10.0.9 on Linux x86-64. Of these,
+144 matched on the first run. For seed 104063752, KiCad gave the same result
+as HyperDRC when the harness repeated the KiCad check on the same file.
+The next 12 entries cover seed 5319 and the 11 failures of the 30 December
+nightly run. The list now has 157 seeds. For seed 104085100, a repeat in a
+folder with a two-character name gave the same connectivity report as HyperDRC.
+The choice of net for two touching tracks without a pad depends on heap
+order. On Ubuntu 24.04 with glibc 2.39, KiCad gave both answers on copies
+of this board. The harness now also varies the thresholds for mapping
+allocations and releasing heap space. It accepts a repeat only if the
+full KiCad result matches the original HyperDRC report.
+Item 24 still requires three consecutive successful scheduled runs.
 
 #### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)
 
@@ -2489,7 +2520,26 @@ For a 0.2 mm segment or drill, only the first chord permits the disc test.
 The routed arc must also have a positive sweep. KiCad orders the ends of the
 board and footprint drawings before it builds the copper.
 The other boards in `ARC_BOARDS` test circular cutouts, polygon chords,
-Bezier edges, large radii and full circles. The run for seeds 0 to 3,599 must include these ties.
+Bezier edges, large radii and full circles.
+
+**Verification on 2026-12-30.** All 3,600 seeds from 0 to 3,599 matched
+KiCad 10.0.9 on Ubuntu x86-64 with exact arc and polygon ties enabled.
+Of these, 3,571 matched on the first run. For the other 29, KiCad gave
+the same result as HyperDRC on a repeat check of the same file.
+There were no unresolved differences. Item 26 stays open until item 24
+meets its requirement for three consecutive successful scheduled runs.
+
+For seed 1884, KiCad uses the midpoint of the adjusted arc and rectangle
+points for the net-tie check. This point is outside the pad. Both checkers
+now report a clearance of 41,849 nm. For seed 2470, the search box includes
+the corners of the rounded rectangle. The arc is 299,499 nm from the edge.
+The chords are 300,009 nm away. See `graphic_tie_edges`.
+
+The `ring_pad_search` board tests the integer ring collision in the net-tie
+cache, the net-zero pad exclusion and the separate search entries for
+a drill, a rounded pad's inner rectangle and its strokes. The `pad_chords`
+board tests the search limit for a large graphic arc, including a drill
+whose pad reaches the search box.
 
 #### 27. KiCad's integer ties: turned polygons (in progress)
 
@@ -2510,7 +2560,15 @@ for turned pads. The generator places tracks and pads at contact and at the effe
 limit, and 1 nm on each side. The `polygon_ties` and `zone_ties` boards test the
 rounding for pad edges, arc tracks, triangular fills and pairs of pours. The first
 board also tests the difference between a missing corner radius ratio and zero.
-The run for seeds 0 to 3,599 must include these ties.
+
+**Verification on 2026-12-30.** All 3,600 seeds from 0 to 3,599 matched
+KiCad 10.0.9 with exact polygon ties enabled in the run for item 26.
+For seed 502, KiCad keeps only positive winding when it expands a filled
+polygon. This removes the loop that joined two pads. The `graphic_tie_edges`
+board tests both loops. The `pad_chords` board tests two more cases.
+KiCad rounds the half sizes of an odd slot before subtraction. It uses
+the project tolerance at a track end on a chamfered pad.
+Item 27 depends on item 26 and stays open with it.
 
 **Track angles.** Seed 27000401 exposed a difference between KiCad 10.0.9 builds.
 On two coincident tracks, ARM64 used a fused multiply-add and reported two angles

@@ -520,6 +520,12 @@ to query the box of the other track's shape. KiCad expands both boxes by the
 board's largest clearance. This includes the 1 mm rule for barcodes even on
 a board without barcodes.
 
+The same chord test applies to a large graphic arc against the sides of
+a turned pad and its drill. Once KiCad finds the pad in the search, it
+tests every side and the drill. A side can project onto a chord even
+when it lies outside the arc's box. In `pad_chords`, only the copper of
+P2 reaches the search box. P3 is outside it.
+
 **Copper graphics.** A board graphic takes part in net propagation. A footprint graphic has no net.
 KiCad thus tests a graphic against other copper also when no net is given on either side. When
 the two items touch, the type depends on the item with the larger uuid: with a net it is a
@@ -540,6 +546,8 @@ Against a segment, KiCad tests the straight sides and arcs of a filled polygon
 or rounded rectangle separately. Connectivity accepts an arc hit at equality.
 The clearance check asks for the distance and compares it again with a strict
 limit. The polygon stroke still follows the chords (`graphic_chain_limits`).
+For a filled rounded rectangle, the search box includes the rectangle corners.
+The arc can extend past the chords of the fill (`graphic_tie_edges`).
 
 A ring (the stroke of a circle, or an arc of more than half a circle whose ends are closer than
 the clearance) is a special case, because KiCad does not measure it exactly
@@ -549,6 +557,9 @@ both ends of the track are well inside it. `kicad_ring_gap` (`core_shape.hpp`) g
 distances. Thus HyperDRC, like KiCad, does not report a track that is too near to a ring by less
 than the ring's half width. A filled circle with a stroke, a graphic or a primitive of a custom
 pad, is a disc and a ring in KiCad, so its stroke is measured in the same way.
+The copper search tests the inner polygon of a round rectangle with zero
+stroke width and each stroke separately. It also tests the pad's drill.
+One hit at the search clearance admits the whole pair. See `ring_pad_search`.
 The edge search uses the largest edge clearance first. A positive rule for
 some other item can make the search miss a stroke that the zero-clearance
 test would have reported. If any part reaches the edge in the search, KiCad
@@ -578,17 +589,32 @@ contains only commas or spaces. The reader keeps one empty field in this case.
 It assigns no pad. Clearing the group list also clears this field. For legacy files through version 20220815 with
 tags that start with `net tie`, the reader appends a group made from the pad
 numbers separated by commas. An empty pad number stays outside the group.
+KiCad builds its cache of tied graphics with an integer collision test.
+A ring can overlap a rectangle and still miss it in this test. For a
+pad pair KiCad checks the net code of the lower UUID pad against the
+other footprint's tie groups, even when that code is zero (`ring_pad_search`).
+For a track or via against a pad, KiCad tests both directions. A track,
+via, pad or board graphic can use net code zero. A footprint graphic has
+no net pointer. The hole clearance check requires a nonzero code for a
+net-tie exemption. In `net_zero_ties`, the copper exemption leaves the
+hole marker at T4 for the project's exclusion to match.
 KiCad tests a net tie at the collision point of the closest parts.
 For an arc against a segment, KiCad takes the point on the arc for the
 last candidate that collides. It stops at the first candidate that touches
 the stroke. For a polygon, it keeps the first side at the least distance.
-See `graphic_tie_positions`.
+See `graphic_tie_positions`. For a rectangle on the axes, KiCad uses the
+midpoint of the two points after it adjusts the first point for the arc width.
+The first side that the stroke overlaps takes precedence, even if the centre
+line crosses a later side (`graphic_tie_edges`).
 When that point is exempt, more distant parts of the same pair on that
 layer are exempt too. HyperDRC marks these findings before it removes
 any of them. See `tie_compounds`.
 
-For each layer, `check_net_tie` sends the original strokes and zone fills through
-`polyset::simplify`. KiCad checks the pads against each outer contour, including
+For a filled polygon with a stroke, KiCad first expands the polygon.
+It keeps only the parts with positive winding in that drawing
+(`polyset::positive_offset`, `graphic_tie_edges`). Then `check_net_tie` combines
+the drawings and zone fills on each layer with `polyset::simplify`.
+KiCad checks the pads against each outer contour, including
 pads inside a closed loop. In `drawn_net_ties`, a hollow rectangle and a ring each
 join two pads inside the loop. Only the pairs in separate groups give shorts.
 The first edge at the minimum whole-nanometre distance
@@ -812,7 +838,9 @@ the CLI's default layer visibility. `check_kicad.py --clusters` checks the resul
 **Pad definitions, net ties and footprints** (`padstack.cpp`, `drc.cpp`). Each pad is checked
 layer by layer against KiCad's `PAD::CheckPad` rules (`padstack`, `padstack_invalid`,
 `through_hole_pad_without_hole`), using KiCad's polygons (`kicad_poly.cpp`) for hole-in-copper
-and custom-pad single-polygon checks. An island with all its vertices on the boundary of a
+and custom-pad single-polygon checks. KiCad rounds both half sizes of a drill
+before it rotates the slot. The copper left after subtraction and the annular
+width use the same effective drill (`pad_chords`). An island with all its vertices on the boundary of a
 hole does not add an outline. For a complex pad with no overlapping pad of the same number, the
 checker measures the annular ring in board coordinates. It uses KiCad's integer distances
 between the copper polygon and the drill or slot. If the calculation exceeds the size or work
@@ -1464,8 +1492,9 @@ gives a note, and the board is not fully checked (exit 3):
   It then reads the points in a cycle to make four strokes. A stroke of zero
   length uses the point distance test. See `roundrect_ties`. A chamfered pad
   has one polygon. For clearance and connectivity, `pad_outlines` uses the project
-  tolerance to make the chords of any remaining round corners. For two pours, the
-  checker rounds the distance between the nearest points and uses the full clearance.
+  tolerance to make the chords of any remaining round corners. The dangling track
+  check uses `kicad_poly::pad` with the same project tolerance. For two pours,
+  the checker rounds the distance between the nearest points and uses the full clearance.
   For two round drills, the checker compares the squared centre distance with
   the squared epsilon first. For hole spacing it rounds the centre distance
   to whole nm and subtracts the two truncated radii. It compares the result

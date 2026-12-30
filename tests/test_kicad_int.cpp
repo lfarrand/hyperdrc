@@ -347,8 +347,11 @@ TEST_CASE("kicad_int: a net tie uses the point on the arc that decided the colli
     const hd::Polygon wedge({{{0, 9000}, {0, 11000}, {2000, 11000}}});
     pad.poly = &wedge;
     CHECK(arc_pad_position(arc, pad, 200) == P{0, 10000});
+    // The top edge touches the arc at its midpoint.
+    const auto tangent = hd::rect_polygon({0, 10500}, 2000, 1000, 0);
+    pad.poly = &tangent;
     pad.rect = true;
-    CHECK_FALSE(arc_pad_position(arc, pad, 200));
+    CHECK(arc_pad_position(arc, pad, 200) == P{0, 10000});
     CHECK_FALSE(arc_pad_position(arc, line, 1e10));
     CHECK_FALSE(arc_pad_position(arc, stroke({2e9, 0}, {}, 0), 200));
     auto ring = arc;
@@ -373,6 +376,9 @@ TEST_CASE("kicad_int: a stroke can go past the first side of a rectangle", "[kic
     REQUIRE(hit);
     CHECK(hit->hit);
     CHECK(hit->actual == 41163);
+    // The arc end moves to x = 400000. The rectangle starts at 358837.
+    CHECK_FALSE(arc_pad_position(ring, pad, 41163));
+    CHECK(arc_pad_position(ring, pad, 41164) == P{379419, 0});
 
     // The stroke overlaps the top side and its centre line crosses the
     // right side. SHAPE_RECT tests the top side first.
@@ -382,6 +388,9 @@ TEST_CASE("kicad_int: a stroke can go past the first side of a rectangle", "[kic
     REQUIRE(first);
     CHECK(first->hit);
     CHECK(first->actual == 100000);
+    // The centre projects onto the top side. KiCad moves that point
+    // from -300000 to -100000 and averages it with the arc at -200000.
+    CHECK(arc_pad_position(ring, pad, 110000) == P{0, -150000});
 }
 
 TEST_CASE("kicad_int: an arc at the side of a polygon", "[kicad_int]") {
@@ -414,4 +423,19 @@ TEST_CASE("kicad_int: an arc at the side of a polygon", "[kicad_int]") {
     p.poly = &large;
     const double gap = hd::closest_cores(p, quarter).dist;
     CHECK_FALSE(collision(p, quarter, gap, std::round(gap)));
+}
+
+TEST_CASE("kicad_int: a large arc tests polygon sides outside its box in either order", "[kicad_int]") {
+    auto arc = stroke({0, 0}, {40e6, 0}, 100000);
+    arc.curved = hd::make_kicad_arc(arc.a, {20e6, 100000}, arc.b, arc.arc);
+    REQUIRE(arc.curved);
+    // The first vertex projects onto the chord near (10 mm, 0.05 mm).
+    const hd::Polygon triangle({{{10e6, 1e6}, {11e6, 1e6}, {11e6, 2e6}}});
+    hd::CoreShape pad;
+    pad.poly = &triangle;
+    for (const auto& hit : {collision(arc, pad, 825000, 100000), collision(pad, arc, 825000, 100000)}) {
+        REQUIRE(hit);
+        CHECK(hit->hit);
+        CHECK(hit->actual == 0);
+    }
 }

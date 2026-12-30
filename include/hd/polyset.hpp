@@ -38,6 +38,9 @@ PolySet combine(Op op, const PolySet& a, const PolySet& b);
 // The union of all regions of one set.
 PolySet unite(const PolySet& a);
 
+// Remove loops with non-positive winding from a single raw offset path.
+PolySet positive_offset(const Ring& path);
+
 // KiCad Simplify splits an outline at a narrow exterior connection before the union.
 // Throws std::overflow_error if an outline spans more than INT32_MAX nm on either axis.
 PolySet simplify(PolySet input);
