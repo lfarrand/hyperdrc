@@ -158,6 +158,16 @@ bool keep_fp(std::string_view kw) { return kw == "footprint" || kw == "segment";
 bool keep_pad(std::string_view, std::string_view kw, std::string_view raw) { return kw == "pad" || raw.find("keep") != std::string_view::npos; }
 }  // namespace
 
+TEST_CASE("sexpr filters see quotes inside an unquoted keyword", "[sexpr]") {
+    const auto root = parse_sexpr(R"((root (footprint""L 1) ("footprint" 2) (footprint 3)))", keep_fp);
+    REQUIRE(root.size() == 4);
+    CHECK(root.items[1].skipped);
+    CHECK(root.items[1].head() == R"(footprint""L)");
+    CHECK(root.items[2].skipped);
+    CHECK(root.items[2].head().empty());
+    CHECK_FALSE(root.items[3].skipped);
+}
+
 TEST_CASE("sexpr can filter the children of chosen top-level items", "[sexpr]") {
     const char* text =
         "(kicad_pcb\n"

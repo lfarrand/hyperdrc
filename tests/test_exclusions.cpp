@@ -217,6 +217,36 @@ TEST_CASE("exclusions: copper and hole clearance of one pair", "[exclusions]") {
     CHECK(excluded(r, "hole_clearance") == 0);
 }
 
+TEST_CASE("exclusions: a footprint polygon can clear the copper marker but leave the hole active", "[exclusions][graphic]") {
+    const auto path = std::filesystem::path(HD_TEST_KICAD) / "exclusion_graphic_pad.kicad_pcb";
+    Board b = load_board(path);
+    Rules rules;
+    std::vector<std::string> notes;
+    load_project(project_for(path), rules, notes);
+    REQUIRE(rules.exclusions.size() == 1);
+    DrcOptions opt;
+    for (bool all : {false, true}) {
+        CAPTURE(all);
+        opt.all_track_errors = all;
+        const auto r = run_drc(b, rules, opt);
+        REQUIRE(r.violations.size() == (all ? 2 : 1));
+        CHECK(r.exclusions_unconfirmed == 0);
+        CHECK(excluded(r, vt::kClearance) == 1);
+        CHECK(excluded(r, vt::kHoleClearance) == 0);
+        if (all) CHECK(r.violations.back().type == vt::kHoleClearance);
+    }
+
+    // With the graphic first, the pad supplies the second net pointer, even on net 0.
+    std::swap(b.graphics.at(0).uuid, b.pads.at(0).uuid);
+    rules.exclusions.front().type = vt::kShorting;
+    for (int net : {1, 0}) {
+        CAPTURE(net);
+        b.pads.at(0).net = net;
+        const auto r = run_drc(b, rules, opt);
+        CHECK(excluded(r, vt::kShorting) == 1);
+    }
+}
+
 TEST_CASE("exclusions: vias, holes and the board edge", "[exclusions]") {
     Case c;
     c.rules.hole_to_hole = 250000;

@@ -617,6 +617,20 @@ def zone_ties():
     return b
 
 
+def zone_vertex():
+    """A pad connects two pours through a vertex 0.298 nm outside a sloped edge."""
+    b = Board("zone_vertex", write_project=False)
+    b.outline(0, 0, 20, 20)
+    smd_pad(b, "P1", 10, 12, 1, 1, "A", shape="circle")
+    for priority, points in enumerate(("(xy 5 5) (xy 15 8.125) (xy 15 15) (xy 5 15)",
+                                       "(xy 9 3) (xy 11 3) (xy 10.000001 6.5625)")):
+        b.raw(f'\t(zone (net {b.net("A")}) (net_name "A") (layer "F.Cu") (uuid "{b.uuid()}")'
+              f' (hatch edge 0.5) (priority {priority}) (connect_pads yes (clearance 0.2)) (min_thickness 0.25)'
+              ' (filled_areas_thickness no) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+              f' (polygon (pts {points})) (filled_polygon (layer "F.Cu") (pts {points})))')
+    return b
+
+
 def arc_ties():
     """Test the effective 199500 nm limit and the two adjacent distances."""
     b = Board("arc_ties", rules={"min_copper_edge_clearance": 0.2, "min_hole_clearance": 0.2})
@@ -2939,6 +2953,20 @@ def exclusion_shapes():
     b.footprint("G", 90, 30, 90, [], extra=f'(fp_line (start 0 0) (end 3 0) (stroke (width 0.2)) (layer "F.Cu") (uuid "{uid}"))')
     b.track(89, 28, 91, 28, 0.2, "F.Cu", "B")
     mark("shorting_items", 90, 28, *sorted((uid, last_uuid(b))))
+    return b
+
+
+def exclusion_graphic_pad():
+    """The pad comes first in UUID order. Only the copper marker is excluded."""
+    b = Board("exclusion_graphic_pad", rules={"min_clearance": 0.2, "min_hole_clearance": 0.25})
+    b.outline(0, 0, 20, 20)
+    pad, graphic = sorted((b.uuid(), b.uuid()))
+    b.raw(f'\t(footprint "t:pad" (layer "F.Cu") (uuid "{b.uuid()}") (at 10 10)\n'
+          '\t\t(pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu")'
+          f' (net {b.net("A")} "A") (uuid "{pad}")))')
+    b.footprint("G1", 10, 10, 0, [], extra='(fp_poly (pts (xy 0.5 -1) (xy 2 -1) (xy 2 1) (xy 0.5 1))'
+                f' (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "{graphic}"))')
+    b.exclusions.append([f"clearance|10500000|10000000|{pad}|{graphic}", "Copper only"])
     return b
 
 
@@ -6400,7 +6428,7 @@ BOARDS = ARC_BOARDS + [
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,
     graphic_chain_limits, npth_via_clearance,
-    zone_ties, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
+    zone_ties, zone_vertex, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
     padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
     uvia_no_classes, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
@@ -6415,7 +6443,7 @@ BOARDS = ARC_BOARDS + [
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
     tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyard_markers, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
-    via_drill_limits, glyph_inscribed, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_anchors, exclusion_shapes, exclusion_pads, severities, severity_exclusion,
+    via_drill_limits, glyph_inscribed, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_anchors, exclusion_shapes, exclusion_graphic_pad, exclusion_pads, severities, severity_exclusion,
 ] + CREEPAGE_BOARDS
 
 

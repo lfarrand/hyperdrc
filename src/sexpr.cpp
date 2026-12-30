@@ -189,7 +189,9 @@ private:
         ++pos_;
         skip_space();
         std::size_t start = pos_;
-        while (pos_ < text_.size() && !is_space(text_[pos_]) && text_[pos_] != '(' && text_[pos_] != ')' && text_[pos_] != '"')
+        // As in read_atom, a quote starts a string only at the start of the word.
+        if (pos_ < text_.size() && text_[pos_] == '"') return {};
+        while (pos_ < text_.size() && !is_space(text_[pos_]) && text_[pos_] != '(' && text_[pos_] != ')')
             ++pos_;
         return text_.substr(start, pos_ - start);
     }

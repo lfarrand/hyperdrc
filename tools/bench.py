@@ -31,7 +31,9 @@ Each courtyard finding counts, including repeated findings with the same items.
             confirm or refute ours. After 199 matching shorts, KiCad can report additional
             touching or overlapping pads as zero-gap clearances. The table counts these pairs and
             the JSON lists their UUIDs in clearances_after_short_limit. Each pair stays
-            in the capped count. It adds no exact match.
+            in the capped count. It adds no exact match. At both 499 clearances and 199 hole
+            clearances, KiCad skips its copper graphic pass. Additional shorts from that pass
+            also count as capped.
   overlap   found by hyperdrc only: copper of two tracks, arcs or vias of different nets that
             overlaps (a negative gap in hyperdrc's report; or a hole cutting into it), which
             KiCad 10.0.8 doesn't report (exact touching it does; tests/kicad/arc_touch and
@@ -1574,6 +1576,17 @@ def kicad_capped(report):
 ROUTING_KINDS = {"track", "arc", "via"}
 
 
+def capped_graphic_shorts(report, capped):
+    """KiCad 10.0.9 skips testGraphicClearances when both clearance limits are reached.
+    The earlier track pass still checks tracks, arcs and vias against graphics."""
+    if not {"clearance", "hole_clearance"} <= capped:
+        return set()
+    return {_finding_key(v) for v in report.get("violations", [])
+            if v["type"] == "shorting_items" and not net_tie_short(v) and len(v["items"]) == 2
+            and any(i.get("kind") == "graphic" for i in v["items"])
+            and all(i.get("kind") in ("pad", "graphic") for i in v["items"])}
+
+
 def overlaps(report):
     """Findings in a hyperdrc report where two tracks, arcs or vias of different nets overlap
     (a negative gap; exactly touching is 0 and KiCad reports it): the case KiCad 10.0.8's
@@ -1592,9 +1605,11 @@ def load_allowed(path):
     return {k: v for k, v in boards.items() if isinstance(v, int)}
 
 
-def compare(kicad, ours, capped=frozenset(), kicad_sev=None, our_sev=None, overlap=frozenset()):
+def compare(kicad, ours, capped=frozenset(), kicad_sev=None, our_sev=None, overlap=frozenset(),
+            capped_pairs=frozenset()):
     both, missed, extra = kicad & ours, kicad - ours, ours - kicad
     beyond = {f for f in extra if f[0] in capped}
+    beyond.update(extra & capped_pairs)
     extra -= beyond
     unreported = extra & set(overlap)
     extra -= unreported
@@ -2331,7 +2346,7 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=No
     capped = kicad_capped(kicad)
     fallback = clearances_after_short_limit(kicad, ours, k, o, board_text) if "shorting_items" in capped else set()
     k.difference_update(("clearance", ids) for ids in fallback)
-    result = compare(k, o, capped, ksev, osev, overlaps(ours))
+    result = compare(k, o, capped, ksev, osev, overlaps(ours), capped_graphic_shorts(ours, capped))
     result["other_via"] = len(other_via)
     result["excluded"] = sum(" (excluded)" in (ksev.get(f) or "") for f in k & o) - unconfirmed
     result["exclusion_unconfirmed"] = unconfirmed

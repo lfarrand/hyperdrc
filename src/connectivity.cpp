@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "core_shape.hpp"
+#include "kicad_int.hpp"
 #include "kicad_track_box.hpp"
 #include "pad_outlines.hpp"
 #include "track_checks.hpp"
@@ -503,9 +504,23 @@ private:
     // Two islands of one net touch when a corner of one is in the other (checkZoneZoneConnection).
     bool islands_touch(const Island& p, const Island& q) const {
         auto corner_in = [](const Polygon& a, const Polygon& b) {
+            auto point = [](Vec v) { return kicad_int::P{std::llround(v.x), std::llround(v.y)}; };
+            std::vector<std::uint32_t> near;
             for (const auto& ring : a.rings())
-                for (Vec v : ring)
-                    if (b.box().overlaps({v.x, v.y, v.x, v.y}) && b.contains(v)) return true;
+                for (Vec v : ring) {
+                    const BBox box{v.x, v.y, v.x, v.y};
+                    if (!b.box().overlaps(box)) continue;
+                    if (b.contains(v)) return true;
+                    // SHAPE_LINE_CHAIN::Collide also accepts an outside vertex if the
+                    // projection rounds back to it. Only edges whose box contains v can do so.
+                    b.edges_near(box, near);
+                    for (auto i : near) {
+                        const Vec x = b.edge_a(i), y = b.edge_b(i);
+                        if (dot(y - x, y - x) > 9e18) continue;  // keep SEG products in int64
+                        const auto p = point(v);
+                        if (kicad_int::nearest_point(point(x), point(y), p) == p) return true;
+                    }
+                }
             return false;
         };
         const bool p_small = p.poly->edge_count() <= q.poly->edge_count();

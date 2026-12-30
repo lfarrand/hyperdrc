@@ -1524,7 +1524,7 @@ private:
         const auto drawings = parse_sexpr(text_, filter);
         int index = 0;
         for (const auto& n : drawings.items) {
-            if (!n.is_list || n.skipped) continue;
+            if (!n.is_list || n.skipped || (n.head() != "footprint" && n.head() != "module")) continue;
             const auto& fp = b_.footprints.at(static_cast<std::size_t>(index));
             for (const auto& c : n.items)
                 if (c.is_list && !c.skipped && graphic(c.head())) add(c, index, {fp.at, fp.angle});

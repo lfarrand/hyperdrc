@@ -803,6 +803,13 @@
         "unconnected_items/error": 1
       }
     },
+    "exclusion_graphic_pad": {
+      "why": "The pad sorts before a footprint polygon with no net pointer. KiCad excludes their zero-gap clearance at the saved marker and reports the hole clearance separately with all track errors enabled.",
+      "kicad": {
+        "clearance/error (excluded)": 1,
+        "hole_clearance/error": 1
+      }
+    },
     "exclusion_pads": {
       "why": "KiCad excludes each finding of pads and holes at the marker that HyperDRC calculates: turned pads of five shapes, plated and unplated holes, slots, and a via with no pad on an inner layer",
       "kicad": {
@@ -1919,6 +1926,10 @@
         "isolated_copper/warning": 9,
         "unconnected_items/error": 2
       }
+    },
+    "zone_vertex": {
+      "why": "A fill vertex is 0.298 nm outside a sloped edge of a second fill on the same net. The nearest point rounds to the vertex, so the pad connects both fills and neither is isolated.",
+      "kicad": {}
     },
     "zones": {
       "why": "zone fills as KiCad left them: an item over a pour is a clearance violation (never a short) and its hole a hole clearance one, a no-net item against a no-net pour is checked, pours of two nets are compared only when their fills' boxes meet and only by their edges (one inside another isn't reported), one outline finding per zone",

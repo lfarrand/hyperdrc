@@ -83,6 +83,10 @@ fields, groups, text, Edge.Cuts and courtyard graphics and copper-layer items (o
 parentheses, respecting quoted strings and counting lines). The reader also skips each item
 kind that no selected check reads (see [Select the checks](#select-the-checks)). A scan uses a
 bit mask for each 64 bytes to find parentheses, quotes and newlines.
+The filter and the parser both treat a quote as the start of a string only at the
+start of a word. A word such as `footprint""L` stays an unknown item. On a board
+without an outline, only `footprint` and `module` advance the footprint index when
+the reader calculates drawing bounds.
 
 For a footprint, the reader checks the full text of each simple placement, layer, UUID and
 surface-mount pad. If the field has the expected form, the reader keeps its position in
@@ -404,6 +408,9 @@ each node. One net can have several clusters. The rules for zones are KiCad's:
   graphics and vias that are not free).
 - Two islands of one zone never connect directly to each other. Islands of two zones connect
   when they have the same net and layer, and a corner of one is in the other.
+  KiCad also accepts a corner just outside an edge if the nearest point on that
+  edge rounds to the corner in both coordinates. The island test uses
+  `kicad_int::nearest_point` on edges whose bounding boxes contain the corner.
 - Zones do not take part in net propagation. But a via that connects only to zones takes the
   net of one of them, unless one of them has the via's own net.
 - An SMD pad is known only on its first copper layer. A plated pad is known from front to back.
@@ -915,6 +922,11 @@ whole nm, and the uuids of its first and second item. A finding is excluded only
 equal (`BOARD::ResolveDRCExclusions`). HyperDRC's `pos` is the nearest point, which is often not
 KiCad's marker, so `ExclusionPass` calculates the markers for the items that the exclusions name.
 A project without exclusions skips this step.
+For copper touching a footprint graphic, KiCad orders the items by UUID.
+If the graphic comes second, its null net pointer makes the marker a clearance.
+A pad on net 0 still has a net pointer. With `--all-track-errors`, a graphic
+and a drilled pad can have separate copper and hole markers. Each needs its own
+exclusion.
 For a hole clearance between two drilled items, the checker also uses the first marker
 to get KiCad's item order. KiCad lists the copper first. The smallest gap can be in
 the other direction.

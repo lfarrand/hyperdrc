@@ -1,5 +1,31 @@
 # Benchmarks
 
+## Open-hardware corpus, 2026-12-30
+
+On Ubuntu 26.04 x86-64 with KiCad 10.0.9, all 37 boards had zero missed
+findings, extras and severity differences in the compared scope. HyperDRC
+reported complete checks on 24 boards and incomplete checks on 13.
+
+- On `sensor-watch`, KiCad excludes the copper clearance between a pad and
+  a footprint polygon. The hole clearance stays active.
+- On `ulx3s`, KiCad reached both 499 clearances and 199 hole clearances.
+  It skipped its copper graphic pass. HyperDRC reported four pad-to-graphic
+  shorts beyond those limits. Both checkers reported the two track-to-graphic
+  shorts.
+- On `zynq-som`, the nearest point on a fill edge rounds to a vertex of the
+  adjacent fill. The two fills connect.
+
+Callgrind 3.26.0 counted the following instructions with GCC 15.2.0 Release
+builds on the same machine. The new build includes the footprint keyword
+fix. The budget uses a different toolchain. We did not compare elapsed
+times because other jobs shared the machine.
+
+| Demo | Base `5f07aab4` | New build | Change |
+|---|---:|---:|---:|
+| video | 638,272,585 | 637,024,791 | −0.20% |
+| vme-wren | 6,095,483,854 | 6,080,945,810 | −0.24% |
+| jetson-agx-thor-baseboard | 5,166,320,916 | 5,158,357,129 | −0.15% |
+
 ## Batch 4 review fixes, 2026-12-29
 
 The Release build with the review fixes on `c352493` matched 7,511 findings

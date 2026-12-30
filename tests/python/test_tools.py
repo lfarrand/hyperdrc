@@ -742,6 +742,24 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(bench.kicad_capped({"violations": clr[:498]}), set())
         self.assertEqual(bench.kicad_capped({"violations": clr}), {"clearance"})
 
+    def test_graphic_shorts_after_both_clearance_limits(self):
+        def short(a, b):
+            return {"type": "shorting_items", "severity": "error",
+                    "items": [{"kind": a, "uuid": a + "1"}, {"kind": b, "uuid": b + "2"}]}
+
+        graphics = [short("pad", "graphic"), short("graphic", "graphic")]
+        others = [short("pad", "pad")] + [short("graphic", k) for k in ("track", "via", "arc")]
+        for nc, nh in ((499, 199), (498, 199), (499, 198), (498, 198)):
+            with self.subTest(clearance=nc, hole_clearance=nh):
+                limits = [{"type": "clearance", "items": [{"uuid": "outside"}]}] * nc
+                limits += [{"type": "hole_clearance", "items": [{"uuid": "outside"}]}] * nh
+                result = bench.compare_reports({"violations": limits}, {"violations": graphics + others}, set())
+                skipped = nc == 499 and nh == 199
+                self.assertEqual(result["capped"], 2 if skipped else 0)
+                self.assertEqual(result["missed"], 0)
+                expected = others if skipped else graphics + others
+                self.assertEqual(result["extra_items"], sorted(("shorting_items", bench.finding_uuids(v)) for v in expected))
+
     def test_clearances_after_short_limit(self):
         shorts = [{"type": "shorting_items", "severity": "error", "items": [{"uuid": str(i)}, {"uuid": "b"}]}
                   for i in range(199)]

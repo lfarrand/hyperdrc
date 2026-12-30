@@ -643,6 +643,20 @@ TEST_CASE("padstacks: per-layer shapes", "[board][footprint]") {
     CHECK(custom.copper_on(3).kind == PadShapeKind::Circle);
 }
 
+TEST_CASE("drawing bounds skip malformed and quoted footprint heads on a board without an outline", "[board][footprint]") {
+    Pcb p;
+    p.raw(R"((footprint""L (layer "F.Cu") (at 90 90))
+             ("footprint" "t:quoted" (layer "F.Cu") (at 80 80))
+             (footprint "t:valid" (layer "F.Cu") (at 10 20)
+               (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (layer "F.SilkS"))))");
+    const auto b = read_board(p.bare());
+    REQUIRE(b.footprints.size() == 1);
+    REQUIRE(b.drawing_bounds);
+    CHECK(b.drawing_bounds->minx == 9900000);
+    CHECK(b.drawing_bounds->maxx == 11100000);
+    CHECK(b.items_not_checked == 2);
+}
+
 TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footprint]") {
     Pcb p;
     p.raw(R"X((footprint "T" (layer "F.Cu") (transform (translate 5 6) (rotate 180))
