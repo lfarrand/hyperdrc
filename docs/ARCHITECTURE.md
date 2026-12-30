@@ -103,7 +103,9 @@ The reader checks each opening parenthesis as it counts the `xy` entries. If
 whitespace separates a parenthesis from `pts` or `xy`, the reader uses the tree
 for that entire fill (`fill_points`). A fill with an arc remains unchecked.
 On large boards, workers can read different fills at the same time. A fill inside
-a footprint still uses the tree. The loader checks errors in file order and gives
+a footprint still uses the tree. If a fill has no layer, the loader uses the
+final zone layers. This includes a disabled copper layer if it is the only layer.
+The loader checks errors in file order and gives
 each valid fill a slot on the board. It keeps the points and the two indexes
 that identify the zone and the fill. It then releases the node tree,
 the worker arenas and the file copy. Workers move the points into the polygons and build
@@ -149,6 +151,26 @@ it builds ends where the scan says. If the text is malformed, the plain reader r
 from the start, and reports the error and its line. `tests/test_scan.cpp` and
 `fuzz/fuzz_scan.cpp` hold the scan to a byte at a time reference, and the parallel reader to
 the plain one.
+
+The loader reads the header, layers, stack and net table on the calling thread.
+It uses the reader thread count for board construction. With one thread it
+writes directly to the board. To divide the work, it needs at least 512 entries
+in the root list and 2,048 fields in those entries. The loader also uses one
+thread if a malformed board has copper layer IDs in the range for other layers.
+
+Each part contains consecutive entries. The loader counts the direct children
+of each entry and aims for eight parts per thread, with at least 1,024 fields
+per part except the last. A footprint stays with all its children. Each worker
+takes the next part, its prepared fills and a separate board. The workers
+share the file, tree and header tables for reading only.
+
+After all workers stop, the loader checks for errors in file order. It then
+appends each part in that order. It assigns net and layer IDs in order of
+first use and adjusts item indices by the number of preceding items of each
+kind. This includes the track count at each via and the zone index of each
+fill. Repeated notes keep their first line and total count. The loader then
+resolves groups and puts footprint outlines before board outlines, as it
+does with one thread. See the [M1 Max measurements](BENCHMARKS.md#parallel-board-construction).
 
 ## Item kinds
 

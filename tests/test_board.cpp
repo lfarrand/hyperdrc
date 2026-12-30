@@ -8,9 +8,11 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <sstream>
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
+#include "hd/report.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;
@@ -1273,6 +1275,142 @@ TEST_CASE("only a complete xy keyword starts a fill point", "[board][zone]") {
             CHECK_THROWS_WITH(read_board(start + vertex + "))))", nullptr, threads),
                               "line 3: filled_polygon: bad coordinate");
         }
+    }
+}
+
+namespace {
+// The report omits unused nets, group membership and many item indices.
+// Compare these in vector order, including the polygon slots filled after
+// the loader releases the tree. Object bytes contain unrelated pointers.
+std::string item_order(const Board& b) {
+    std::ostringstream out;
+    auto row = [&](const auto&... field) {
+        ((out << field << '|'), ...);
+        out << '\n';
+    };
+    row(b.edge_items, b.incomplete_geometry, b.unread_copper, b.copper_graphics_not_checked,
+        b.scaled_footprints, b.skipped_items, b.unread_connections, b.items_not_checked);
+    for (const auto& n : b.declared_nets) row("declared", n);
+    for (const auto& n : b.nets) row("net", n);
+    for (const auto& l : b.tech_layers) row("layer", l.first, l.second);
+    for (const auto& t : b.tracks) row("track", t.line, t.uuid, t.arc, t.net, t.group);
+    for (const auto& v : b.vias) row("via", v.line, v.net, v.group, v.preceding_tracks);
+    for (const auto& f : b.footprints)
+        row("fp", f.line, f.uuid, f.group, f.first_pad, f.pad_count, f.first_zone, f.zone_count,
+            f.first_tie_copper, f.tie_copper_count);
+    for (const auto& p : b.pads) row("pad", p.line, p.uuid, p.net, p.footprint, p.group);
+    for (const auto& g : b.graphics) row("graphic", g.line, g.net, g.footprint, g.group);
+    for (const auto& t : b.net_tie_copper) row("tie", t.line, t.net, t.graphic);
+    for (const auto& d : b.disabled_items) row("disabled", d.line, d.net, d.footprint);
+    for (const auto& t : b.texts) row("text", t.line, t.value, t.layer, t.footprint, t.group);
+    for (const auto& z : b.zones) {
+        row("zone", z.line, z.net, z.footprint, z.group);
+        for (int l : z.tech_layers) row("tech", l);
+        for (const auto& f : z.fills) row("fill", f.layer, f.poly.edge_count(), f.poly.edge_count() ? f.poly.edge_a(0).x : 0);
+        for (const auto& f : z.other_fills) row("other", f.layer, f.poly.edge_count(), f.poly.edge_count() ? f.poly.edge_a(0).x : 0);
+    }
+    for (const auto& g : b.groups) row("group", g.name, g.parent, g.footprint);
+    for (const auto& g : b.outline) row("outline", g.line, g.footprint);
+    for (const auto& e : b.edges) row("edge", e.line, e.item, e.footprint, e.group);
+    for (const auto& a : b.edge_areas) row("area", a.item);
+    for (const auto& s : b.edge_shapes) row("shape", s.pts.at(0).x);
+    for (const auto& t : b.edge_texts) row("edge text", t.line, t.footprint);
+    for (const auto& note : b.notes) row("note", note);
+    return out.str();
+}
+
+std::string board_report(const Board& b, unsigned threads) {
+    DrcOptions options;
+    options.threads = static_cast<int>(threads);
+    options.all_track_errors = true;
+    const Rules rules;
+    auto result = run_drc(b, rules, options);
+    result.seconds = 0;
+    result.threads_used = 1;
+    std::ostringstream out;
+    write_json(out, b, rules, result, "board");
+    return out.str();
+}
+}  // namespace
+
+TEST_CASE("parallel construction keeps item order, references, notes and report bytes", "[board][parallel]") {
+    std::ostringstream s;
+    s << "(kicad_pcb (version 20250210) (layers (0 F.Cu signal) (31 B.Cu signal) (36 B.SilkS user))\n"
+      << "(group \"later\" (uuid abc) (members a96))\n" << std::string(4 << 20, ' ');
+    for (int i = 1; i <= 96; ++i) {
+        const int x = i * 10;
+        s << "(unknown_a)\n"
+          << "(segment (start " << x << " 0) (end " << x << " 1) (layer F.Cu) (width 0.2) (net 1) (uuid a" << i << "))\n"
+          << "(via (at " << x << " 1) (size 0.8) (drill 0.4) (net \"N" << i << "\"))\n"
+          << "(arc (start " << x << " 1) (mid " << x + 1 << " 2) (end " << x << " 3) (width 0.2) (layer B.Cu) (net 23))\n"
+          << "(footprint X (layer F.Cu) (at " << x << " 4) (net_tie_pad_groups \"1,2\")\n"
+          << " (pad 1 smd rect (at 0 0) (size 1 1) (layers F.Cu) (net 1) (uuid b" << i << "))\n"
+          << " (group \"pins\" (members b" << i << "))\n"
+          << " (fp_line (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (net 1))\n"
+          << " (fp_line (start 0 0) (end 0 1) (layer In1.Cu))\n"
+          << " (fp_text user \"edge\" (at 0 0) (layer Edge.Cuts))\n"
+          << " (fp_rect (start 0 0) (end 2 2) (layer Edge.Cuts) (fill solid))\n"
+          << " (zone (layer F.Cu) (keepout (tracks not_allowed))))\n"
+          << "(unknown_b)\n"
+          << "(gr_line (start " << x << " 0) (end " << x << " 1) (layer In2.Cu) (net 1))\n"
+          << "(gr_line (start " << x << " 6) (end " << x + 1 << " 6) (layer Edge.Cuts))\n"
+          << "(gr_text \"T" << i << "\" (at " << x << " 7) (layer User." << i % 9 << "))\n"
+          << "(dimension (layer B.SilkS) (pts (xy 0 0) (xy 2 2)))\n"
+          << "(zone (layers F.Cu F.Mask) (net \"old" << i << "\") (net_name GND) (fill yes)\n"
+          << " (filled_polygon (layer F.Cu) (pts (xy " << x << " 0) (xy " << x + 1 << " 0) (xy " << x << " 1)))\n"
+          << " (filled_polygon (layer F.Mask) (pts (xy " << x << " 1) (xy " << x + 1 << " 1) (xy " << x << " 2))))\n";
+    }
+    s << "(generated (uuid d1) (type tuning_pattern) (members a1))"
+      << "(net 1 GND) (footprint scaled (scale 2 2)))";
+    const auto text = s.str();
+    const auto one = read_board(text, nullptr, 1);
+    REQUIRE(one.tracks.size() == 192);
+    REQUIRE(one.net_tie_copper.size() == 192);
+    REQUIRE(one.edge_areas.size() == 96);
+    REQUIRE(one.edge_texts.size() == 96);
+    REQUIRE(one.zones.size() == 192);
+    REQUIRE(one.zones.back().other_fills.size() == 1);
+    CHECK(one.tracks[190].group == 0);
+    CHECK(one.tracks.front().group == 97);
+    CHECK(one.pads.at(95).group == 96);
+    REQUIRE(one.notes.size() >= 4);
+    CHECK_THAT(one.notes.front(), ContainsSubstring("'unknown_a' not checked (96 times, first at line 3)"));
+    const auto expected = item_order(one);
+    const auto report = board_report(one, 1);
+    for (unsigned threads : {2u, 4u, 8u, 8u}) {
+        CAPTURE(threads);
+        const auto b = read_board(text, nullptr, threads);
+        CHECK(b.notes == one.notes);
+        CHECK(item_order(b) == expected);
+        CHECK(board_report(b, threads) == report);
+    }
+    const auto tracks = reads::kTracks | reads::kVias;
+    CHECK(item_order(read_board(text, nullptr, 8, tracks)) == item_order(read_board(text, nullptr, 1, tracks)));
+}
+
+TEST_CASE("parallel construction reports the first bad item or fill in file order", "[board][parallel]") {
+    std::string gap;
+    for (int i = 0; i < 600; ++i) gap += "(gr_text \"t\" (at 1 2) (layer F.Cu))";
+    const std::string start = "(kicad_pcb\n" + std::string(4 << 20, ' ') + gap + "\n";
+    const std::string bad = "(zone (layer F.Cu) (filled_polygon (layer F.Cu) (pts (xy bad 1))))";
+    for (unsigned threads : {1u, 2u, 4u, 8u}) {
+        CAPTURE(threads);
+        CHECK_THROWS_WITH(read_board(start + "(segment)\n" + gap + bad + bad + ")", nullptr, threads),
+                          "line 3: 'segment' is missing (start)");
+        CHECK_THROWS_WITH(read_board(start + bad + "\n" + gap + "(segment)" + bad + ")", nullptr, threads),
+                          "line 3: filled_polygon: bad coordinate");
+    }
+}
+
+TEST_CASE("a fill without a layer inherits the final zone mask on every thread count", "[board][zone][parallel]") {
+    const std::string fill = "(filled_polygon (pts (xy 0 0) (xy 1 1) (xy 1 0)))";
+    const auto text = "(kicad_pcb" + std::string(4 << 20, ' ') + "(zone (layer In2.Cu)" + fill + ")(zone (layer B.Mask)" + fill + "))";
+    for (unsigned threads : {1u, 2u, 4u, 8u}) {
+        const auto b = read_board(text, nullptr, threads);
+        REQUIRE(b.zones.at(0).fills.size() == 1);
+        CHECK(b.zones[0].fills[0].layer == b.layer_index("In2.Cu"));
+        REQUIRE(b.zones.at(1).other_fills.size() == 1);
+        CHECK(b.zones[1].other_fills[0].layer == non_copper_layer_index("B.Mask"));
     }
 }
 

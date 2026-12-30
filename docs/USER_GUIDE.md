@@ -784,8 +784,8 @@ wall time in seconds (`total`), and the seconds spent in each stage, in this ord
 | `map_file` | reading the file into memory, and releasing it (with `--input -`, this includes the wait for the program that writes the board) |
 | `scan` | the scan for top-level items, on files of 4 MiB and more read on several threads (0 otherwise: there it is part of `parse`) |
 | `parse` | building the S-expression tree, and freeing it once the board is built |
-| `build_board` | turning the tree into tracks, vias, pads, footprints and zones, fills excepted |
-| `read_fills` | zone fills: their coordinates and polygons |
+| `build_board` | construction of board items from the tree, including the combination of results in file order |
+| `read_fills` | reading zone fill coordinates and building polygon indexes. When workers build items in parallel, the time to read fills inside footprints is part of `build_board`. |
 | `read_rules` | the project file, the custom rules and the baseline |
 | `connectivity` | which items and fills touch, net propagation, via and pad copper layers, missing connections and zone connections |
 | `area_classes` | the custom-rule area and courtyard functions, answered for every item |

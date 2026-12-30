@@ -418,7 +418,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 2 | Pin what is only verified by hand; honest gates | agent, CI | `tests/kicad`, `.github/workflows`, `README.md` | 1 | done 2026-11-18 |
 | 3 | Randomised parity against KiCad | agent, CI | `tools/parity_fuzz.py`, `.github/workflows` | 2 | done 2026-11-19 |
 | 4 | Per-item broad-phase margin, flat constraint cache | agent, CI | `src/drc.cpp`, `src/constraints.cpp`, `src/margins.cpp` | 1 | in progress |
-| 5 | Reader: one pass, wide scanning | agent, CI | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | in progress |
+| 5 | Reader: one pass, wide scanning | agent, CI | `src/sexpr.cpp`, `src/board.cpp`, `src/cli.cpp` | 1 | done 2026-12-30 |
 | 6 | Reader: build less | agent | `src/board.cpp`, `src/sexpr.cpp`, `src/polygon.cpp` | 5 | done 2026-12-25 |
 | 7 | Zone islands in connectivity; dangling tracks and vias | agent, CI | `src/connectivity.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
 | 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | in progress |
@@ -447,7 +447,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
 | 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | done 2026-12-25 |
 | 33 | Narrow phase: tests in batches | agent | `src/drc.cpp`, `src/geometry.cpp` | 4 | done 2026-12-25 |
-| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py` (new), `docs/BENCHMARKS.md` | 5, 6 | in progress |
+| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 5, 6 | done 2026-12-30 |
 | 35 | Peak memory: measured and limited | agent | `tools/bench.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 6 | done 2026-12-25 |
 | 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | done 2026-12-25 |
 | 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | done 2026-12-25 |
@@ -582,7 +582,7 @@ Check the evidence for graphics (10) and routing (64 and 72 to 78). Keep 11
 and 69 open for the text work.
 
 **Earlier results.** Items 6, 30 to 33 and 39 used the code from 4 or 5. Their
-results stand while the measurements for 4 and 5 remain open. The results for
+results stand while the measurements for 4 remain open. The results for
 25 and 116 do not meet the nightly requirement of 24. The seed range for 28
 differs from the range for 27. Keep these completion dates and verify each
 open requirement separately.
@@ -650,8 +650,7 @@ open requirement separately.
 
 **Lee's actions and external requirements**
 
-- Record the measurements for 4 and 5. Repeat the thread sweep (34) on Lee's idle
-  hardware with the item 6 reader. Check each stage above the limit in item 34.
+- Record the measurements for 4.
 - For 24, verify the saved failures from issue #22. Require three consecutive
   successful scheduled nightly runs. A pull request run does not count.
 - On Lee's machine, test unsaved edits, IPC, markers and background checks in the
@@ -680,7 +679,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 55 done, 24 in progress, 7 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
+128 items: 57 done, 22 in progress, 7 ready, 42 waiting. In progress: 4, 7, 8, 9, 10, 11, 15, 24, 26, 27, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
 
 ```mermaid
 flowchart LR
@@ -695,7 +694,7 @@ flowchart LR
   end
   subgraph gB ["B: Speed"]
     i4["4 Per-item broad-phase margin, flat constraint..."]:::busy
-    i5["5 Reader: one pass, wide scanning"]:::busy
+    i5["5 Reader: one pass, wide scanning"]:::done
     i6["6 Reader: build less"]:::done
   end
   subgraph gC ["C: Connectivity"]
@@ -741,7 +740,7 @@ flowchart LR
     i31["31 Reader: numbers as integers"]:::done
     i32["32 Rule conditions: compile one time"]:::done
     i33["33 Narrow phase: tests in batches"]:::done
-    i34["34 Thread scaling on Lee's machines"]:::busy
+    i34["34 Thread scaling on Lee's machines"]:::done
     i35["35 Peak memory: measured and limited"]:::done
     i36["36 Release builds: link-time and profile-guided..."]:::done
     i37["37 Large reports in limited memory"]:::done
@@ -1213,7 +1212,7 @@ Keep this item open until both measurements are recorded.
 - *Measurements.* Use only the summary numbers from `mps-board`. Repeat the
   comparison on an idle machine with `tools/compare_builds.py`.
 
-#### 5. Reader: one pass, wide scanning (in progress)
+#### 5. Reader: one pass, wide scanning (done 2026-12-30)
 
 **Why:** 27% of Jetson's instructions are two byte-at-a-time walks of the file, the first of
 them serial (1.2).
@@ -1257,10 +1256,15 @@ are in `BENCHMARKS.md`. *Target:* Jetson at 0.55 s or less on the benchmark VM.
   the net that the correction for KiCad 10.0.9 in group I gives them.
 
 **Review on 2026-12-27.** PR #28 included the reader. The Windows tests and
-`fuzz_scan` passed in run 52145053580. The measurements on a busy machine cannot
-settle the choice of scan. Follow the commands in [BENCHMARKS.md](BENCHMARKS.md).
-Record the stage times before and after on an idle machine. Compare scans in 1 to
-16 parts. Use the results to decide whether to keep the parallel scan.
+`fuzz_scan` passed in run 52145053580.
+
+**Done on 2026-12-30.** The [idle M1 Max comparison](BENCHMARKS.md#item-5-reader-comparison)
+used `415a7b9` with and without the item 5 reader from `6771b35`.
+The normalized reports and exit codes agreed on all 19 demos and 39
+fixtures from that test set. The [scan tests](BENCHMARKS.md#item-5-scan-parts)
+at `7e03f3a` held parser and checker threads at eight. From one to eight
+scan parts, the median total fell by 30.26 ms on Jetson and 16.98 ms on
+vme-wren. Keep the parallel scan. The benchmark VM target is separate.
 
 #### 6. Reader: build less (done 2026-12-25)
 
@@ -2655,13 +2659,26 @@ Thread-count invariance. TSan.
 
 **Done when:** The reports are byte-identical, and the times before and after are recorded.
 
-#### 34. Thread scaling on Lee's machines (in progress)
+#### 34. Thread scaling on Lee's machines (done 2026-12-30)
 
 The sweep on `6771b35` was before item 6. At eight threads, board construction took
 27.9% of the time on Jetson. Connectivity took 22.5% on vme-wren. The host was busy.
 The [idle Intel sweep](BENCHMARKS.md#intel-core-i7-10710u-thread-sweep-on-2026-12-29)
-with item 6 found one stage over 15% that did not scale. Make board construction
-parallel. At eight threads it took 16.4% on Jetson and 19.8% on vme-wren.
+with item 6 found one stage over 15% that did not scale. Board construction
+took 16.4% on Jetson and 19.8% on vme-wren at eight threads.
+
+The [M1 Max sweep](BENCHMARKS.md#item-34-thread-scaling) on 2026-12-30
+at `7e03f3a` confirmed the same two stages above 15%. Parsing was 4.01×
+faster on Jetson and 2.53× faster on vme-wren with eight threads.
+Board construction took 15.63% and 18.72% and still used one thread.
+
+At `acc223a`, workers build items after the loader reads the net table.
+The loader combines items and diagnostics in file order. In the
+[repeat sweep](BENCHMARKS.md#parallel-board-construction), board construction
+took 7.37% on Jetson and 7.24% on vme-wren at eight threads. Only parsing
+exceeded 15%. It ran 3.99× and 2.53× faster than at one thread. The normalized
+reports and exit codes matched the serial baseline for all 19 demos and
+257 fixtures at 1, 2, 4 and 8 threads in both creepage models.
 
 **Why:** The first speed figures came from a 2-core machine. Measure which
 stages limit the speedup on machines with more cores.
@@ -2672,7 +2689,8 @@ stages limit the speedup on machines with more cores.
 - Name each stage that does not get faster, with its cause.
 - If one such stage is more than 15% of the run at 8 threads, make it parallel.
 
-**Tests:** Python tests for the tool with a false binary.
+**Tests:** Python tests use a test executable for the sweep. C++ tests compare
+item order, indices, fill layers, notes, errors and report bytes across thread counts.
 
 **Done when:** The sweep table is in `BENCHMARKS.md`, and each stage that does not scale has a
 named cause.

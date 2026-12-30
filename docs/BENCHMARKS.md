@@ -1,5 +1,326 @@
 # Benchmarks
 
+## Apple M1 Max measurements on 2026-12-30
+
+We used a MacBook Pro on AC power with 64 GiB of RAM and 10 CPU cores
+(8 performance cores and 2 efficiency cores). The system ran macOS 27.3.1
+(26C91). We used Apple Clang 17.0.0 (clang-1700.6.3.2), arm64, Ninja,
+Release and `HD_WERROR=ON`. The tests used the KiCad 10.0.9 demos with
+their project and rule files. Jetson is `jetson-agx-thor-baseboard`.
+
+We finished the build and all 1,090 CTest tests before the timing series.
+Before each series, we checked that the CPU was at least 90% idle in each
+of three consecutive one-second samples. The load averages are for 1, 5
+and 15 minutes. They include earlier work on the Mac.
+
+| Series | Minimum CPU idle | Load before | Load after |
+|---|---:|---|---|
+| Thread sweep | 91.47% | 2.69, 5.03, 3.93 | 2.88, 4.77, 3.89 |
+| Scan only, both boards | 91.50% | 2.73, 4.71, 3.87 | 2.75, 4.68, 3.86 |
+| Scan parts in full runs | 91.36% | 2.69, 4.64, 3.85 | 2.76, 4.39, 3.80 |
+| Reader before and after | 93.39% | 2.62, 4.33, 3.78 | 2.44, 3.91, 3.67 |
+
+### Item 34 thread scaling
+
+At `7e03f3a`, we ran `tools/thread_sweep.py` on both boards with
+`--threads 1,2,4,8 --repeats 15 --all-track-errors`. All 60 runs per board
+gave the same exit code and the same JSON after normalization. We removed
+only `seconds`, `threads` and `timing` from each report. In a separate
+test at one and eight threads, we compared the normalized report bytes
+and exit codes for all 19 demos and 257 fixtures at `7e03f3a`. They
+matched for each board.
+
+The tables give medians in ms. Total is `timing.total`. Wall time includes
+process startup and output. Reading and checking are sums of stage medians.
+Speedup is the one-thread median divided by the median at the specified
+thread count. The share at eight threads uses the stage median and the
+total median before rounding. We supplied no netlist, so `read_netlist`
+and `schematic_parity` took zero time.
+
+| Board | Threads | Total (ms) | Wall (ms) | Speedup | Reading (ms) | Checking (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Jetson | 1 | 420.41 | 429.85 | 1.00× | 225.03 | 191.51 |
+| Jetson | 2 | 296.12 | 305.75 | 1.42× | 164.47 | 128.80 |
+| Jetson | 4 | 220.01 | 230.07 | 1.91× | 115.28 | 101.58 |
+| Jetson | 8 | 186.29 | 198.77 | 2.26× | 94.86 | 88.62 |
+| vme-wren | 1 | 508.13 | 519.39 | 1.00× | 257.66 | 247.06 |
+| vme-wren | 2 | 405.39 | 414.34 | 1.25× | 234.35 | 165.81 |
+| vme-wren | 4 | 311.27 | 320.06 | 1.63× | 174.46 | 131.44 |
+| vme-wren | 8 | 247.24 | 255.84 | 2.06× | 131.64 | 110.03 |
+
+| Jetson stage | 1 thread | 2 | 4 | 8 | Share at 8 | Speedup at 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| `map_file` | 17.92 | 17.89 | 18.15 | 18.15 | 9.74% | 0.99× |
+| `scan` | 0 | 19.44 | 10.37 | 5.52 | 2.96% | — |
+| `parse` | 135.01 | 75.31 | 43.70 | 33.64 | 18.06% | 4.01× |
+| `build_board` | 28.87 | 28.86 | 29.03 | 29.12 | 15.63% | 0.99× |
+| `read_fills` | 42.45 | 22.21 | 13.26 | 7.61 | 4.08% | 5.58× |
+| `read_rules` | 0.79 | 0.77 | 0.78 | 0.82 | 0.44% | 0.97× |
+| `connectivity` | 55.94 | 33.09 | 20.92 | 16.96 | 9.10% | 3.30× |
+| `area_classes` | 0.01 | 0.01 | <0.01 | <0.01 | 0.00% | 1.25× |
+| `build_shapes` | 7.46 | 7.49 | 7.82 | 8.13 | 4.37% | 0.92× |
+| `broad_phase` | 1.63 | 1.63 | 1.63 | 1.63 | 0.88% | 1.00× |
+| `narrow_phase` | 22.31 | 12.92 | 8.24 | 6.30 | 3.38% | 3.54× |
+| `zones` | 68.51 | 38.30 | 27.40 | 19.35 | 10.39% | 3.54× |
+| `single_item_checks` | 14.25 | 13.92 | 14.00 | 14.60 | 7.84% | 0.98× |
+| `dangling` | 2.99 | 3.00 | 3.02 | 3.13 | 1.68% | 0.96× |
+| `keepouts` | 9.27 | 9.27 | 9.32 | 9.31 | 4.99% | 1.00× |
+| `courtyards` | 8.88 | 8.91 | 8.98 | 8.95 | 4.80% | 0.99× |
+| `creepage` | <0.01 | <0.01 | <0.01 | <0.01 | 0.00% | 1.06× |
+| `sort` | 0.25 | 0.25 | 0.25 | 0.26 | 0.14% | 0.99× |
+| `write` | 1.49 | 1.49 | 1.49 | 1.50 | 0.80% | 0.99× |
+
+| vme-wren stage | 1 thread | 2 | 4 | 8 | Share at 8 | Speedup at 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| `map_file` | 14.78 | 14.70 | 14.83 | 14.86 | 6.01% | 0.99× |
+| `scan` | 0 | 16.53 | 9.91 | 5.32 | 2.15% | — |
+| `parse` | 121.77 | 117.22 | 77.28 | 48.19 | 19.49% | 2.53× |
+| `build_board` | 45.05 | 45.00 | 45.34 | 46.29 | 18.72% | 0.97× |
+| `read_fills` | 74.42 | 39.31 | 25.50 | 15.36 | 6.21% | 4.85× |
+| `read_rules` | 1.64 | 1.58 | 1.59 | 1.62 | 0.66% | 1.01× |
+| `connectivity` | 49.69 | 31.12 | 23.35 | 18.70 | 7.56% | 2.66× |
+| `area_classes` | 9.56 | 9.62 | 9.62 | 9.64 | 3.90% | 0.99× |
+| `build_shapes` | 28.43 | 28.61 | 28.53 | 29.22 | 11.82% | 0.97× |
+| `broad_phase` | 2.36 | 2.34 | 2.37 | 2.36 | 0.95% | 1.00× |
+| `narrow_phase` | 30.35 | 16.21 | 8.73 | 4.70 | 1.90% | 6.45× |
+| `zones` | 103.33 | 54.62 | 35.50 | 22.12 | 8.95% | 4.67× |
+| `single_item_checks` | 13.49 | 13.45 | 13.45 | 13.44 | 5.43% | 1.00× |
+| `dangling` | 5.03 | 5.05 | 5.04 | 5.01 | 2.03% | 1.00× |
+| `keepouts` | 1.70 | 1.70 | 1.71 | 1.71 | 0.69% | 1.00× |
+| `courtyards` | 2.95 | 2.94 | 3.01 | 2.98 | 1.21% | 0.99× |
+| `creepage` | <0.01 | <0.01 | <0.01 | <0.01 | 0.00% | 1.04× |
+| `sort` | 0.16 | 0.15 | 0.15 | 0.15 | 0.06% | 1.05× |
+| `write` | 0.75 | 0.74 | 0.75 | 0.74 | 0.30% | 1.01× |
+
+Only two stages took more than 15% at eight threads on either board.
+
+- `parse` took 18.06% on Jetson and 19.49% on vme-wren. It was 4.01×
+  and 2.53× faster with eight threads. Each worker reads a range of
+  top-level items. Ranges of similar byte size can need different amounts
+  of work. One thread joins the results and frees the tree.
+- `build_board` took 15.63% and 18.72%. It took 0.245 ms longer on Jetson
+  and 1.237 ms longer on vme-wren with eight threads. In this build,
+  one thread read the net table and added items in file order. Only the
+  fill work in `read_fills` used several threads during construction.
+  See [parallel board construction](#parallel-board-construction) for the repeat test.
+
+The other stages with less than 1.5× speedup run on one thread.
+
+- `map_file` reads the file twice and compares the copies. `read_rules`
+  loads the project and custom rules.
+- The checker prepares rule items and copper shapes (`build_shapes`),
+  evaluates area conditions (`area_classes`) and builds the grids
+  (`broad_phase`) before it distributes pair tests.
+- `single_item_checks`, `dangling`, `keepouts` and `courtyards` each use
+  a single pass or a series of passes on the calling thread. Neither board
+  has a creepage rule, so `creepage` returns immediately.
+- `sort` orders findings, removes duplicates and applies severities.
+  `write` formats one JSON report.
+
+With one thread the parser reads the file directly. There is no separate
+`scan` time. From two to eight threads the scan time fell on both boards.
+
+### Parallel board construction
+
+On 2026-12-30 we repeated the [item 34 sweep](#item-34-thread-scaling)
+on the same M1 Max at `acc223a`. The parent commit `e8a8f5f` changed
+only documentation after the first sweep at `7e03f3a`. We used the same
+Release settings, KiCad 10.0.9 demos and `tools/thread_sweep.py` options
+(`--threads 1,2,4,8 --repeats 15 --all-track-errors`). The CPU was
+93.89%, 96.60% and 91.23% idle in the three seconds before the sweep.
+Load averages went from 3.65, 3.75, 3.73 to 3.51, 3.66, 3.69.
+
+The table gives median times in ms. Each speedup compares the first build
+with the second at the same thread count. We calculated the ratios and
+changes before rounding.
+
+| Board | Threads | Build before | Build after | Build speedup | Total before | Total after | Total speedup | Total change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Jetson | 1 | 28.870 | 27.363 | 1.055× | 420.409 | 420.972 | 0.999× | +0.13% |
+| Jetson | 2 | 28.863 | 20.327 | 1.420× | 296.116 | 288.049 | 1.028× | -2.72% |
+| Jetson | 4 | 29.027 | 15.357 | 1.890× | 220.007 | 208.360 | 1.056× | -5.29% |
+| Jetson | 8 | 29.115 | 12.495 | 2.330× | 186.294 | 169.453 | 1.099× | -9.04% |
+| vme-wren | 1 | 45.052 | 44.035 | 1.023× | 508.126 | 507.840 | 1.001× | -0.06% |
+| vme-wren | 2 | 45.003 | 29.184 | 1.542× | 405.389 | 388.092 | 1.045× | -4.27% |
+| vme-wren | 4 | 45.345 | 20.553 | 2.206× | 311.272 | 285.551 | 1.090× | -8.26% |
+| vme-wren | 8 | 46.289 | 15.605 | 2.966× | 247.240 | 215.520 | 1.147× | -12.83% |
+
+At one thread Jetson took 0.562 ms longer overall (+0.13%). Its board
+construction time fell by 1.507 ms. At eight threads the total time fell
+by 9.04% on Jetson and 12.83% on vme-wren. The loader now distributes
+items after it reads the net table. One thread combines the results in
+file order and resolves groups.
+
+The next tables give stage medians in ms for `acc223a`. Speedup compares
+one thread with eight. Neither board had a netlist in this test, so
+`read_netlist` and `schematic_parity` took zero time.
+
+| Jetson stage | 1 thread | 2 | 4 | 8 | Share at 8 | Speedup at 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| `total` | 420.972 | 288.049 | 208.360 | 169.453 | 100.00% | 2.48× |
+| `map_file` | 17.790 | 17.688 | 17.827 | 17.720 | 10.46% | 1.00× |
+| `scan` | 0.000 | 19.486 | 10.394 | 5.465 | 3.22% | — |
+| `parse` | 135.595 | 75.644 | 43.888 | 33.975 | 20.05% | 3.99× |
+| `build_board` | 27.363 | 20.327 | 15.357 | 12.495 | 7.37% | 2.19× |
+| `read_fills` | 42.660 | 21.991 | 13.164 | 7.467 | 4.41% | 5.71× |
+| `read_rules` | 0.776 | 0.793 | 0.787 | 0.829 | 0.49% | 0.94× |
+| `connectivity` | 56.345 | 32.949 | 20.590 | 16.745 | 9.88% | 3.36× |
+| `area_classes` | 0.001 | 0.001 | 0.001 | 0.001 | 0.00% | 1.00× |
+| `build_shapes` | 7.492 | 7.649 | 8.110 | 8.394 | 4.95% | 0.89× |
+| `broad_phase` | 1.659 | 1.623 | 1.661 | 1.639 | 0.97% | 1.01× |
+| `narrow_phase` | 22.643 | 12.987 | 8.355 | 6.282 | 3.71% | 3.60× |
+| `zones` | 68.889 | 38.368 | 28.548 | 19.437 | 11.47% | 3.54× |
+| `single_item_checks` | 14.263 | 13.938 | 14.509 | 14.412 | 8.50% | 0.99× |
+| `dangling` | 3.040 | 3.018 | 3.151 | 3.220 | 1.90% | 0.94× |
+| `keepouts` | 9.403 | 9.321 | 9.615 | 9.417 | 5.56% | 1.00× |
+| `courtyards` | 9.046 | 8.957 | 9.228 | 9.111 | 5.38% | 0.99× |
+| `creepage` | 0.002 | 0.002 | 0.002 | 0.002 | 0.00% | 1.06× |
+| `sort` | 0.260 | 0.251 | 0.257 | 0.258 | 0.15% | 1.01× |
+| `write` | 1.484 | 1.511 | 1.512 | 1.510 | 0.89% | 0.98× |
+
+| vme-wren stage | 1 thread | 2 | 4 | 8 | Share at 8 | Speedup at 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| `total` | 507.840 | 388.092 | 285.551 | 215.520 | 100.00% | 2.36× |
+| `map_file` | 14.696 | 14.569 | 14.609 | 14.642 | 6.79% | 1.00× |
+| `scan` | 0.000 | 16.689 | 9.927 | 5.430 | 2.52% | — |
+| `parse` | 122.299 | 118.754 | 78.022 | 48.358 | 22.44% | 2.53× |
+| `build_board` | 44.035 | 29.184 | 20.553 | 15.605 | 7.24% | 2.82× |
+| `read_fills` | 74.421 | 38.721 | 25.144 | 15.087 | 7.00% | 4.93× |
+| `read_rules` | 1.639 | 1.623 | 1.649 | 1.647 | 0.76% | 1.00× |
+| `connectivity` | 50.223 | 30.994 | 23.365 | 18.803 | 8.72% | 2.67× |
+| `area_classes` | 9.708 | 9.648 | 9.886 | 9.899 | 4.59% | 0.98× |
+| `build_shapes` | 28.452 | 28.227 | 28.734 | 29.268 | 13.58% | 0.97× |
+| `broad_phase` | 2.372 | 2.353 | 2.370 | 2.357 | 1.09% | 1.01× |
+| `narrow_phase` | 31.866 | 16.240 | 8.837 | 4.885 | 2.27% | 6.52× |
+| `zones` | 103.527 | 54.703 | 35.442 | 22.269 | 10.33% | 4.65× |
+| `single_item_checks` | 13.634 | 13.538 | 13.756 | 13.587 | 6.30% | 1.00× |
+| `dangling` | 4.223 | 4.226 | 4.244 | 4.212 | 1.95% | 1.00× |
+| `keepouts` | 1.723 | 1.730 | 1.763 | 1.767 | 0.82% | 0.98× |
+| `courtyards` | 2.972 | 3.023 | 3.068 | 3.081 | 1.43% | 0.96× |
+| `creepage` | 0.002 | 0.002 | 0.002 | 0.002 | 0.00% | 1.00× |
+| `sort` | 0.165 | 0.151 | 0.154 | 0.155 | 0.07% | 1.06× |
+| `write` | 0.758 | 0.748 | 0.752 | 0.762 | 0.35% | 0.99× |
+
+Only `parse` took more than 15% at eight threads. It ran 3.99× faster
+on Jetson and 2.53× faster on vme-wren. Of the stages with less than
+1.5× speedup, the largest was `map_file` on Jetson (10.46%) and
+`build_shapes` on vme-wren (13.58%). The causes for these stages and
+the other serial stages are the same as in the [first sweep](#item-34-thread-scaling).
+The scan has no separate time at one thread.
+
+Each board gave the same exit code and normalized report in all 60 runs.
+We also compared the JSON bytes and exit codes for all 19 demos and
+257 fixtures at 1, 2, 4 and 8 threads against one thread at `e8a8f5f`.
+We used `--all-track-errors` with each creepage model. The tests omitted
+timing and removed only the `seconds` and `threads` lines. All reports
+and exit codes matched.
+
+The fixtures are smaller than the 4 MiB threshold for parallel reading.
+In a separate test, we added spaces and `paper` entries to temporary
+copies of all 257 fixtures. This put the files above the size and item
+thresholds. The normalized reports and exit codes at eight threads
+matched the serial baseline on each of these copies.
+
+We used `/usr/bin/time -l` with the one-thread options from
+`tools/bench_history.py`. We alternated the order of the two builds.
+These are medians of 15 counts of retired instructions on arm64.
+CI uses Callgrind on Linux x86-64 for the separate instruction budget.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| video | 601,025,925 | 600,997,060 | −0.005% |
+| Jetson | 4,672,943,512 | 4,658,938,997 | −0.300% |
+| vme-wren | 5,568,561,352 | 5,556,431,339 | −0.218% |
+
+Workers keep separate item lists until the loader combines them. With
+`tools/bench.py --no-kicad` and eight threads, median peak RSS in seven
+alternating runs rose from 358.58 to 360.91 MB on Jetson and from
+397.02 to 402.03 MB on vme-wren. Both Jetson results on this Mac exceed
+the [item 35 target](#peak-resident-memory-item-35) of 339.23 MB.
+
+### Item 5 scan parts
+
+At `7e03f3a`, we set `HD_SCAN_BOARD` to each board path and ran
+`build/tests/hd_tests "[scan-benchmark]"`. The test reads the file once.
+The table gives the shortest scan time in ms from 25 runs per method.
+The reference scan reads one byte at a time. The other columns give the
+number of parts for the NEON scan.
+
+| Board | Reference | 1 | 2 | 3 | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Jetson | 67.50 | 34.60 | 19.31 | 13.40 | 10.18 | 5.28 | 5.28 |
+| vme-wren | 58.02 | 21.07 | 16.32 | 12.77 | 9.46 | 5.08 | 3.13 |
+
+We also measured the full run with eight parser and checker threads.
+In five temporary builds of `7e03f3a`, we changed only the fourth argument
+of `parse_in_parallel` in `parse_filtered` to 1, 2, 4, 8 or 16. This sets
+the scan part count independently of the parser thread count. We ran
+`stage_compare.run_once` for 15 rounds per board and moved the first
+count to the end after each round. The table gives medians by part count.
+
+| Board and median (ms) | 1 | 2 | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|
+| Jetson scan | 34.77 | 19.64 | 10.40 | 5.53 | 5.51 |
+| Jetson total | 216.48 | 200.25 | 191.30 | 186.22 | 186.01 |
+| vme-wren scan | 21.36 | 16.53 | 9.89 | 5.43 | 4.22 |
+| vme-wren total | 262.30 | 257.03 | 251.65 | 245.33 | 245.04 |
+
+All 75 runs per board matched the exit code and normalized report bytes
+of the unmodified build at 1, 2, 4, 8 and 16 threads. All full runs used
+`--timing --all-track-errors`.
+
+**Keep the parallel scan.** From one to eight parts, the median total
+fell by 30.26 ms on Jetson and 16.98 ms on vme-wren. From eight to
+16 parts, the median total fell by less than 0.3 ms on each board.
+These results support the current default limit of eight reader threads.
+
+### Item 5 reader comparison
+
+We used `415a7b9` for both builds to keep the checker the same. For the
+second build, we took only the reader changes from `6771b35`. We copied
+`sexpr`, `sexpr_parallel.hpp`, `scan`, `parallel.hpp` and `file_text`.
+We added the two new source files to the build, used `FileText` in
+`load_board` and passed the thread count from the CLI to the parser.
+This comparison excludes the other changes in PR #28 and item 6.
+
+We ran `tools/stage_compare.py` with `--repeat 15 --threads 1,2,4,8`.
+The tool alternated the build order. Each cell gives the median in ms
+before and after the change. We used the samples in the JSON file.
+The last column gives the change in the median total.
+
+| Board | Threads | File | Scan | Parse | Board construction | Fills | Total | Change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Jetson | 1 | 23.6 → 17.4 | 49.2 → 0.0 | 64.2 → 130.7 | 19.3 → 17.9 | 54.1 → 54.0 | 398.8 → 410.7 | +3.0% |
+| Jetson | 2 | 23.6 → 17.4 | 49.1 → 18.9 | 64.6 → 103.4 | 19.3 → 19.0 | 54.4 → 54.1 | 335.5 → 337.1 | +0.5% |
+| Jetson | 4 | 23.6 → 17.3 | 49.3 → 10.1 | 64.2 → 62.4 | 19.3 → 19.5 | 54.2 → 54.0 | 300.5 → 252.8 | -15.9% |
+| Jetson | 8 | 23.9 → 17.4 | 49.2 → 5.3 | 64.0 → 60.6 | 19.4 → 19.4 | 54.3 → 54.0 | 280.8 → 225.8 | -19.6% |
+| vme-wren | 1 | 19.2 → 14.4 | 37.0 → 0.0 | 59.7 → 96.9 | 24.7 → 21.5 | 96.3 → 96.3 | 478.8 → 470.3 | -1.8% |
+| vme-wren | 2 | 19.3 → 14.2 | 37.0 → 16.4 | 58.3 → 93.2 | 24.0 → 21.6 | 96.2 → 96.2 | 398.7 → 406.4 | +1.9% |
+| vme-wren | 4 | 19.3 → 14.3 | 36.9 → 9.8 | 58.1 → 86.9 | 24.2 → 23.5 | 96.2 → 96.3 | 362.9 → 359.2 | -1.0% |
+| vme-wren | 8 | 19.2 → 14.2 | 36.9 → 5.3 | 59.3 → 58.0 | 24.4 → 25.3 | 96.1 → 96.3 | 339.9 → 303.5 | -10.7% |
+
+On both boards, the old reader used eight parser threads for every
+`--threads` setting. The new reader obeys the setting. At one thread it
+skips the separate scan. The median total increased by 3.0% on Jetson at
+one thread. At two threads it increased by 0.5% on Jetson and 1.9% on
+vme-wren. At eight threads it decreased by 19.6% and 10.7% respectively.
+The 0.55 s target for Jetson applies to the benchmark VM.
+
+All 120 timed runs per board gave the same exit code and identical
+normalized report bytes. We also checked all 19 demos and the 39 fixtures
+from `415a7b9` with both builds at one and eight threads. All normalized
+reports and exit codes agreed for each board.
+
+To get the original source for both builds, use
+`git fetch origin 415a7b91cd4c2d695e7b367bd4b2dc8d5d9c9c03`.
+Apply the reader changes above to the second copy only. Build both copies
+with `HD_BUILD_TESTS=OFF`. Set `JETSON` and `VME` to the board paths.
+
+```bash
+python3 tools/stage_compare.py --before build-before/hyperdrc --after build-after/hyperdrc \
+  --repeat 15 --threads 1,2,4,8 --json stages.json "$JETSON" "$VME"
+```
+
 ## Batch 4 review fixes, 2026-12-29
 
 The Release build with the review fixes on `c352493` matched 7,511 findings
@@ -128,8 +449,8 @@ sweep on 2026-12-28 ran under load (19.49 to 26.49) and is excluded here.
 At eight threads connectivity sped up by 2.82× on Jetson and 2.50× on
 vme-wren. Parsing took 24.7% and 25.4% but sped up by 2.35× and 1.99%.
 Only `build_board` exceeded 15% without scaling (16.4% and 19.8%).
-`Loader::load` walks top-level items on one thread. The parallel work
-on fills is timed separately. Item 34 remains open for board construction.
+This version of `Loader::load` read top-level items on one thread. The
+timer for fills was separate. See the [later M1 Max test](#parallel-board-construction).
 
 ## Creepage on public fixtures
 
@@ -1648,21 +1969,8 @@ The processor time of the scan alone, in one part, on the same busy host (the be
 for *before*):
 20.5 ms against 50.9 ms on Jetson, and 12.9 ms against 43.2 ms on vme-wren.
 
-**Still to measure, on an unloaded machine:** the stage times before and after, and the scan in 1
-to 16 parts. The tables above this section, and the 0.66 s for Jetson, are from before this
-change. The commands:
-
-```bash
-git worktree add ../hyperdrc-before 415a7b9
-cmake -S ../hyperdrc-before -B build-before -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF && cmake --build build-before
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
-python3 tools/stage_compare.py --before build-before/hyperdrc --after build/hyperdrc \
-  --repeat 15 --threads 1,2,4,8 --json stages.json jetson-agx-thor-baseboard.kicad_pcb vme-wren.kicad_pcb
-HD_SCAN_BOARD=jetson-agx-thor-baseboard.kicad_pcb build/tests/hd_tests "[scan-benchmark]"
-```
-
-`tools/stage_compare.py` runs the two builds in turn, prints the load average, and fails if a
-report differs.
+See the [idle M1 Max reader comparison](#item-5-reader-comparison) for
+stage times and the [scan tests](#item-5-scan-parts) for 1 to 16 parts.
 
 ## The record of each commit, and the instruction budget
 
@@ -2149,8 +2457,9 @@ Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple Clang 21, Release) at
 `6771b35` with `--threads 1,2,4,8,12,16,18 --repeats 3 --all-track-errors` on the KiCad
 10.0.9 demo files. **The host was busy during the sweep: the load average was 141.29,
 113.87, 129.56 before the run and 101.53, 107.20, 125.68 after.** Wall times and stage
-medians include time waiting for the CPU. This sweep was before item 6. Repeat it on
-an idle host with item 6 before closing item 34.
+medians include time waiting for the CPU. This sweep was before item 6.
+See the [M1 Max sweep](#item-34-thread-scaling) for the results with
+item 6 on an idle host.
 
 ### jetson-agx-thor-baseboard (84.8 MB)
 
@@ -2219,12 +2528,12 @@ threads. The remaining stages do not scale on `6771b35` for the following reason
 - `build_board` (27.9% on Jetson, 5.2% on vme-wren at 8 threads): `Loader::load` in
   `src/board.cpp` walks top-level `SNode` children serially on one thread to build tracks,
   vias, footprints, pads and zones. Item 6 runs work on zone fills in parallel.
-  The top-level loop in `Loader::load` still runs on one thread.
+  [Item 34](#parallel-board-construction) later distributed top-level items between workers.
 - `connectivity` (6.0% on Jetson, 22.5% on vme-wren at 8 threads): `compute_connectivity`
   in `src/connectivity.cpp` (called via `Checker::timed_connectivity` in `src/drc.cpp`)
   runs contact grid construction, union-find propagation and copper flashing on one thread.
-  The sweep does not show how much the host load changed the 22.5% share. Measure
-  each stage again at eight threads to check the 15% limit in item 34.
+  The sweep does not show how much the host load changed the 22.5% share.
+  The [idle M1 Max sweep](#parallel-board-construction) measured the later parallel code.
 - `build_shapes` (0.6% on Jetson, 11.4% on vme-wren), `area_classes` (2.0% on vme-wren)
   and `broad_phase` (0.1% on Jetson, 4.3% on vme-wren): `Checker::build_shapes`,
   `Checker::Checker` area evaluation and `Grid::Grid` in `src/drc.cpp` run on one thread.
