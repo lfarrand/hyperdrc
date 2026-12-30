@@ -1,20 +1,19 @@
 name: corpus-weekly
-# Open-hardware board corpus parity against KiCad (tools/corpus.py, docs/PLAN.md item 116):
-# fetches pinned open-hardware KiCad boards (not committed here), compares HyperDRC with KiCad's
-# DRC, uploads the summary and reports, and keeps one corpus-weekly issue open while any board
-# differs or fails.
+# Compare both board sets each week. Only full runs can update the shared issue.
 on:
   schedule:
     - cron: "17 3 * * 0"
   pull_request:
     paths:
       - tools/corpus.json
+      - tools/kicad_qa.json
       - tools/corpus.py
+      - tools/bench.py
       - .github/workflows/corpus-weekly.yml
   workflow_dispatch:
     inputs:
       boards:
-        description: "Comma-separated board names from tools/corpus.json; empty runs all boards"
+        description: "Select open hardware boards by name, separated by commas. All KiCad QA boards run."
         required: false
         default: ""
 permissions:
@@ -46,7 +45,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: corpus-cache
-          key: corpus-${{ hashFiles('tools/corpus.json') }}
+          key: corpus-${{ hashFiles('tools/corpus.json', 'tools/kicad_qa.json') }}
       - name: Compare corpus against KiCad
         id: corpus
         env:
@@ -55,18 +54,25 @@ jobs:
           set +e
           python3 tools/corpus.py run --hyperdrc build/hyperdrc --cache corpus-cache --jobs 4 \
             --boards "$BOARDS" --out corpus-out --json corpus.json --markdown corpus.md
-          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          hardware=$?
+          python3 tools/corpus.py run --manifest tools/kicad_qa.json --hyperdrc build/hyperdrc \
+            --cache corpus-cache --jobs 4 --out qa-out --json qa.json --markdown qa.md
+          qa=$?
+          echo "hardware=$hardware" >> "$GITHUB_OUTPUT"
+          echo "qa=$qa" >> "$GITHUB_OUTPUT"
       - name: Open or update the corpus-weekly issue
-        if: always() && steps.corpus.outcome == 'success' && github.event_name != 'pull_request'
+        if: always() && steps.corpus.outcome == 'success' && github.event_name != 'pull_request' && !inputs.boards
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -f corpus.json ]; then echo "::error::no summary (corpus.json): the corpus run failed before checking"; exit 1; fi
-          python3 tools/corpus.py issue --summary corpus.json --repo "${{ github.repository }}" \
+          python3 tools/corpus.py issue --summary corpus.json --qa-summary qa.json --repo "${{ github.repository }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
       - name: Summary
         if: always()
-        run: if [ -f corpus.md ]; then cat corpus.md >> "$GITHUB_STEP_SUMMARY"; fi
+        run: |
+          for file in corpus.md qa.md; do
+            if [ -f "$file" ]; then cat "$file" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -76,9 +82,15 @@ jobs:
             corpus.json
             corpus.md
             corpus-out/
+            qa.json
+            qa.md
+            qa-out/
       - name: Verdict
-        # The corpus step records its exit code instead of failing, so the issue step runs first.
         if: always()
         run: |
-          rc="${{ steps.corpus.outputs.rc }}"
-          if [ "$rc" != "0" ]; then echo "::error::open-hardware corpus parity failed (exit ${rc:-none}): see corpus.md"; exit 1; fi
+          hardware="${{ steps.corpus.outputs.hardware }}"
+          qa="${{ steps.corpus.outputs.qa }}"
+          if [ "$hardware" != 0 ] || [ "$qa" != 0 ]; then
+            echo "::error::Comparison failed. Open hardware exit ${hardware:-none}. KiCad QA exit ${qa:-none}."
+            exit 1
+          fi

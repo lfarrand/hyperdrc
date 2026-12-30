@@ -328,4 +328,8 @@
 		(property "Reference" "CLASS" (at 0 -3 0) (layer "F.SilkS") (uuid "8aab39a0-802a-5a13-bc1d-de404530a806") (effects (font (size 1 1))))
 		(component_classes (class "sensor"))
 	)
+	(footprint "hyperdrc:FULL" (layer "F.Cu") (uuid "f1729887-a05d-57b0-bf42-f2af0cd30b41") (at 235 55 0)
+		(property "Reference" "FULL" (at 0 -3 0) (layer "F.SilkS") (uuid "7ea725f7-a187-5ec2-ac47-0b6508265643") (effects (font (size 1 1))))
+		(component_classes (class "sensor") (class "input"))
+	)
 )

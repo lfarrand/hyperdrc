@@ -1211,8 +1211,10 @@ The test boards in `tests/kicad` include the following cases.
   lines untested on 131 boards and 13 demos, down from 2,623 before adding
   these three boards.
 - `rule_properties` has one rule for each answered property name. It tests
-  118 rules, including a pad with no clearance override on a footprint that
+  119 rules, including a pad with no clearance override on a footprint that
   has one. The zones have no fill. The rules test the zone settings.
+- `class_assertions` checks a footprint with two classes. The full class name
+  includes both names in order. The pad uses the name of its footprint.
 - `rule_edge_properties` checks nine clearance findings on the sides of
   an outline rectangle. Four assertions check a width of −1 nm, a rotated
   rectangle, a corner radius at its limit and the order of arc endpoints.

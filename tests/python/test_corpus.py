@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Lee Farrand
-"""Tests for tools/corpus.json and tools/corpus.py. Runs completely offline without KiCad."""
+"""Offline tests for the two board sets and their weekly issue."""
+import http.client
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -176,6 +176,12 @@ class RepositoryManifestTests(unittest.TestCase):
         self.assertIn("python3 tools/corpus.py run", code)
         self.assertIn("python3 tools/corpus.py issue", code)
         self.assertIn("github.event_name != 'pull_request'", code)
+        self.assertIn("- tools/kicad_qa.json", code)
+        self.assertIn("- tools/bench.py", code)
+        self.assertIn("--manifest tools/kicad_qa.json", code)
+        self.assertIn("--summary corpus.json --qa-summary qa.json", code)
+        self.assertIn("!inputs.boards", code)
+        self.assertIn('if [ "$hardware" != 0 ] || [ "$qa" != 0 ]', code)
         self.assertNotIn("add-apt-repository", code)
         self.assertNotIn("ppa:", code)
 
@@ -268,6 +274,150 @@ class FetchTests(Tmp):
         self.assertEqual(len(opener.urls), 3)
 
 
+class KiCadQATests(Tmp):
+    def setUp(self):
+        super().setUp()
+        with open(corpus.QA_MANIFEST, encoding="utf-8") as f:
+            self.manifest = json.load(f)
+        self.boards = corpus.load_manifest(corpus.QA_MANIFEST)
+        self.arc, self.keepout, self.classes, self.skew, self.mask = self.boards
+
+    def test_release_and_files(self):
+        self.assertEqual(len(corpus.load_manifest()), 37)
+        self.assertEqual(self.manifest["kicad_version"], "10.0.9")
+        self.assertEqual({e["commit"] for e in self.boards}, {"dbb37d93a26b6d60541c95be4c5ef2bf992c1ab3"})
+        self.assertEqual({e["repo"] for e in self.boards}, {"https://github.com/KiCad/kicad-source-mirror"})
+        self.assertEqual({e["license"] for e in self.boards}, {"GPL-3.0-or-later"})
+        self.assertEqual([(e["name"], e["project"], e["rules"], e["check"], e["require_finding"])
+                          for e in self.boards], [
+            ("drc_arc_arc_edge_clearance", True, False, "copper_edge_clearance", True),
+            ("keepout_disallow", True, False, "items_not_allowed", True),
+            ("component_classes_drc", True, True, "assertion_failure", False),
+            ("drc_skew", True, True, "skew_out_of_range", False),
+            ("net_tie_drc", False, False, "solder_mask_bridge", False),
+        ])
+
+    def test_invalid_qa_manifest(self):
+        for change in ({"commit": "10.0.9"}, {"kicad_version": "10.0.8"}, {"license": ""},
+                       {"boards": []}, {"boards": [self.arc, dict(self.arc, name="copy")]},
+                       *({"boards": [dict(self.arc, **bad)]} for bad in (
+                           {"check": "no_such_check"}, {"check": None}, {"why": " "}, {"rules": 1},
+                           {"project": None}, {"require_finding": "no"}))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                corpus.load_manifest(self.write_manifest(dict(self.manifest, **change)))
+        with self.assertRaisesRegex(ValueError, "no boards"):
+            self.run_boards([])
+
+    def files(self, entry):
+        stem = os.path.splitext(entry["path"])[0]
+        url = corpus.raw_url(entry["repo"], entry["commit"], stem)
+        files = {url + ".kicad_pcb": MIN_PCB}
+        if entry["project"]:
+            files[url + ".kicad_pro"] = "{}"
+        if entry["rules"]:
+            files[url + ".kicad_dru"] = "(version 1)"
+        return files
+
+    def run_boards(self, boards, runner=None, opener=None):
+        files = {url: data for entry in boards for url, data in self.files(entry).items()}
+        return corpus.run_corpus(boards, "hd", "cli", self.tmp, os.path.join(self.tmp, "out"),
+                                 runner=runner or fake_runner(), opener=opener or FakeOpener(files))
+
+    def test_required_files_and_cache(self):
+        files = self.files(self.classes)
+        for url in files:
+            with self.subTest(url=url):
+                remaining = dict(files)
+                del remaining[url]
+                result = self.run_boards([self.classes], runner=self.fail, opener=FakeOpener(remaining))
+                self.assertEqual(result["counts"], {"error": 1})
+                self.assertIn("404", result["failures"][0]["error"])
+                self.assertNotIn("findings", result["rows"][0])
+                self.assertIn("404", corpus.summary_markdown(result))
+        pcb = corpus.fetch_board(self.classes, self.tmp, opener=FakeOpener(files))
+        self.assertEqual(corpus.fetch_board(self.classes, self.tmp, opener=self.fail), pcb)
+        os.remove(os.path.splitext(pcb)[0] + ".kicad_dru")
+        result = self.run_boards([self.classes], runner=self.fail, opener=FakeOpener())
+        self.assertEqual(result["counts"], {"error": 1})
+
+    def test_failed_download(self):
+        url, = self.files(self.mask)
+        for opener in (FakeOpener({url: b""}), FakeOpener(errors={url: urllib.error.URLError("offline")}),
+                       FakeOpener(errors={url: http.client.IncompleteRead(b"partial")})):
+            with self.subTest(opener=opener):
+                result = self.run_boards([self.mask], runner=self.fail, opener=opener)
+                self.assertIn("fetch:", result["failures"][0]["error"])
+
+    def test_no_project_and_same_saved_input(self):
+        runner = fake_runner()
+        opener = FakeOpener(self.files(self.mask))
+        result = self.run_boards([self.mask], runner, opener)
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(opener.urls, list(self.files(self.mask)))
+        hd, cli = runner.calls
+        pcb = hd[hd.index("--input") + 1]
+        self.assertEqual(cli[-1], pcb)
+        self.assertNotIn("--refill-zones", cli)
+        self.assertNotIn("--save-board", cli)
+        with open(os.path.splitext(pcb)[0] + ".kicad_pro", "w") as f:
+            f.write("{}")
+        with self.assertRaisesRegex(ValueError, "unexpected cached file"):
+            corpus.fetch_board(self.mask, self.tmp, opener=self.fail)
+
+    def test_zero_and_unchecked(self):
+        result = self.run_boards(self.boards)
+        self.assertEqual(result["counts"], {"ok": 3, "no evidence": 2})
+        self.assertEqual([r["name"] for r in result["failures"]], [self.arc["name"], self.keepout["name"]])
+        md = corpus.summary_markdown(result)
+        self.assertIn("`skew_out_of_range` 0", md)
+        self.assertIn("`assertion_failure` 0", md)
+        self.assertIn("`solder_mask_bridge` unchecked", md)
+        self.assertNotIn("`solder_mask_bridge` 0", md)
+        self.assertIsNone(result["rows"][-1]["findings"]["solder_mask_bridge"]["in_scope"])
+
+    def test_intended_type_required(self):
+        hit = {"type": "items_not_allowed", "severity": "error", "items": [{"uuid": UUID1}]}
+        result = self.run_boards([self.arc, self.keepout], fake_runner([hit], [hit]))
+        self.assertEqual(result["counts"], {"no evidence": 1, "ok": 1})
+        self.assertEqual(result["failures"][0]["name"], self.arc["name"])
+
+    def test_incomplete_and_invalid_reports_fail(self):
+        result = self.run_boards([self.skew], fake_runner(complete=False))
+        self.assertEqual(result["failures"][0]["status"], "incomplete")
+        self.assertIn("incomplete", corpus.summary_markdown(result))
+        with mock.patch(__name__ + ".kicad_report", return_value={"violations": []}):
+            result = self.run_boards([self.skew])
+        self.assertEqual(result["failures"][0]["status"], "error")
+
+    def test_ignored_type_is_unchecked(self):
+        for item, status in (({"key": "skew_out_of_range"}, "ok"), ({}, "error")):
+            report = kicad_report(self.skew["path"], ignored_checks=[item])
+            with mock.patch(__name__ + ".kicad_report", return_value=report):
+                result = self.run_boards([self.skew])
+            self.assertEqual(result["counts"], {status: 1})
+            if status == "ok":
+                self.assertIn("`skew_out_of_range` unchecked", corpus.summary_markdown(result))
+
+    def test_lower_bounds_include_both_parts_of_a_split_count(self):
+        hit = {"type": "items_not_allowed", "severity": "error", "items": [{"uuid": UUID1}]}
+        outside = dict(hit, items=[{"uuid": "00000000-0000-4000-8000-000000000003"}])
+        other = dict(hit, type="lib_footprint_issues")
+        report = [hit] + [outside] * 198 + [other] * 199
+        result = self.run_boards([self.keepout], fake_runner(report, [hit]))
+        self.assertEqual(result["failures"], [])
+        row = result["rows"][0]
+        self.assertEqual(row["findings"]["items_not_allowed"],
+                         {"in_scope": 1, "outside_scope": 198, "lower_bound": True, "reported": 199})
+        md = corpus.summary_markdown(result)
+        for text in ("`items_not_allowed` ≥1", "`items_not_allowed` ≥198", "`items_not_allowed` ≥199",
+                     "`lib_footprint_issues` ≥199"):
+            self.assertIn(text, md)
+        for count in (498, 499):
+            findings = [dict(hit, type="clearance", items=[{"uuid": UUID1}, {"uuid": UUID2}])] * count
+            result = self.run_boards([self.skew], fake_runner(findings))
+            self.assertEqual(result["rows"][0]["findings"]["clearance"]["lower_bound"], count == 499)
+
+
 class RunAndSummaryTests(Tmp):
     def make_opener(self, entry):
         return FakeOpener(files={corpus.raw_url(entry["repo"], entry["commit"], entry["path"]): MIN_PCB})
@@ -349,13 +499,14 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(seen[1][2], b'{"a": 1}')
 
     def test_find_and_report_issue(self):
-        ok_summary = {"date": "2026-12-25", "boards_total": 1, "seconds": 1.0, "counts": {"ok": 1},
+        ok_summary = {"set": "KiCad QA", "kicad_version": "10.0.9", "date": "2026-12-25", "boards_total": 1, "seconds": 1.0, "counts": {"ok": 1},
                       "rows": [], "failures": []}
         api = FakeAPI()
-        self.assertEqual(corpus.report_issue(ok_summary, "o/r", api), ("none", None))
+        self.assertEqual(corpus.report_issue(ok_summary, ok_summary, "o/r", api), ("none", None))
         self.assertEqual(api.calls, [])
 
         bad_summary = {
+            "set": "Open hardware",
             "date": "2026-12-25",
             "kicad_version": "10.0.9",
             "boards_total": 2,
@@ -365,7 +516,7 @@ class IssueTests(unittest.TestCase):
             "failures": [{"name": "b1", "status": "error", "error": "boom"}],
         }
         # Opens one issue
-        action, num = corpus.report_issue(bad_summary, "o/r", api, run_url="https://run/1")
+        action, num = corpus.report_issue(bad_summary, ok_summary, "o/r", api, run_url="https://run/1")
         self.assertEqual((action, num), ("opened", 50))
         self.assertTrue(any(m == "POST" and p == "/repos/o/r/issues" for m, p, _ in api.calls))
         self.assertTrue(any(m == "POST" and p == "/repos/o/r/issues/50/comments" and "https://run/1" in b["body"]
@@ -377,7 +528,7 @@ class IssueTests(unittest.TestCase):
             {"number": 12, "body": corpus.ISSUE_MARKER + "\nold"},
             {"number": 9, "body": corpus.ISSUE_MARKER + "\nolder"},
         ])
-        action2, num2 = corpus.report_issue(bad_summary, "o/r", api2)
+        action2, num2 = corpus.report_issue(bad_summary, ok_summary, "o/r", api2)
         self.assertEqual((action2, num2), ("updated", 9))
         self.assertTrue(any(m == "PATCH" and p == "/repos/o/r/issues/9" for m, p, _ in api2.calls))
 
@@ -453,27 +604,47 @@ class MainTests(Tmp):
             self.assertEqual(rc, 1)
 
     def test_main_issue(self):
-        sp = os.path.join(self.tmp, "sum.json")
-        with open(sp, "w", encoding="utf-8") as f:
-            json.dump({"date": "2026-12-25", "boards_total": 1, "seconds": 1.0, "counts": {"error": 1},
-                       "rows": [{"name": "x", "status": "error", "error": "e"}],
-                       "failures": [{"name": "x", "status": "error", "error": "e"}]}, f)
+        sp, qp = (os.path.join(self.tmp, name) for name in ("open.json", "qa.json"))
+        args = ["issue", "--summary", sp, "--qa-summary", qp, "--repo", "o/r"]
+
+        def write(path, manifest, name, mismatch=False):
+            rows = [{"name": b["name"], "status": "ok"} for b in corpus.load_manifest(manifest)]
+            if mismatch:
+                rows[0].update(status="mismatch", repo="https://github.com/o/r", commit="a" * 40,
+                               compare={"missed": 1, "extra": 0, "severity_diff": 0})
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"set": name, "date": "2026-12-25", "kicad_version": "10.0.9",
+                           "boards_total": len(rows), "seconds": 1, "counts": {}, "rows": rows,
+                           "failures": rows[:1] if mismatch else []}, f)
+
+        write(sp, corpus.DEFAULT_MANIFEST, "Open hardware")
+        write(qp, corpus.QA_MANIFEST, "KiCad QA")
         with mock.patch.dict(os.environ, {}, clear=True):
-            rc, _, err = self.run_main(["issue", "--summary", sp, "--repo", "o/r"])
+            rc, _, err = self.run_main(args)
             self.assertEqual(rc, 1)
             self.assertIn("GITHUB_TOKEN", err)
-        api = FakeAPI()
-        rc, out, _ = self.run_main(["issue", "--summary", sp, "--repo", "o/r", "--run-url", "https://r"], api=api)
-        self.assertEqual(rc, 0)
-        self.assertIn("issue: opened #50", out)
-        # Exercise GITHUB_TOKEN env path with fake opener
         with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "tok"}):
-            with open(sp, "w", encoding="utf-8") as f:
-                json.dump({"date": "2026-12-25", "boards_total": 1, "seconds": 1.0, "counts": {"ok": 1},
-                           "rows": [], "failures": []}, f)
-            rc, out, _ = self.run_main(["issue", "--summary", sp, "--repo", "o/r"], opener=FakeOpener())
+            rc, out, _ = self.run_main(args, opener=FakeOpener())
             self.assertEqual(rc, 0)
             self.assertIn("issue: none", out)
+        for qa_fails in (False, True):
+            write(sp, corpus.DEFAULT_MANIFEST, "Open hardware", not qa_fails)
+            write(qp, corpus.QA_MANIFEST, "KiCad QA", qa_fails)
+            api = FakeAPI([{"number": 7, "labels": [corpus.ISSUE_LABEL]}])
+            rc, out, _ = self.run_main(args + ["--run-url", "https://r"], api=api)
+            self.assertEqual(rc, 0)
+            self.assertIn("issue: updated #7", out)
+            patch, = [body for method, _, body in api.calls if method == "PATCH"]
+            self.assertNotIn("state", patch)
+            self.assertIn("## Open hardware", patch["body"])
+            self.assertIn("## KiCad QA", patch["body"])
+            self.assertIn("missed=1", patch["body"])
+            self.assertIn("1 failure(s) out of 42", api.calls[-1][2]["body"])
+        with open(qp, "w", encoding="utf-8") as f:
+            json.dump({"rows": []}, f)
+        rc, _, err = self.run_main(args, api=self.fail)
+        self.assertEqual(rc, 2)
+        self.assertIn("incomplete result", err)
 
 
 if __name__ == "__main__":

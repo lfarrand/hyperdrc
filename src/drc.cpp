@@ -477,9 +477,13 @@ private:
     std::map<std::string, int> names_;
 
     void set_footprint_classes(const Rules& r) {
-        if (!r.custom || std::none_of(r.custom->rules.begin(), r.custom->rules.end(),
-                                      [](const DruRule& d) { return d.condition && d.condition->uses_component_class; }))
-            return;
+        auto uses_classes = [](const DruRule& d) {
+            if (d.condition && d.condition->uses_component_class) return true;
+            for (const auto& k : d.constraints)
+                if (k.test && k.test->uses_component_class) return true;
+            return false;
+        };
+        if (!r.custom || std::none_of(r.custom->rules.begin(), r.custom->rules.end(), uses_classes)) return;
         footprint_classes_.reserve(b_.footprints.size());
         const int back = b_.copper_index("B.Cu");
         for (std::size_t f = 0; f < b_.footprints.size(); ++f) {

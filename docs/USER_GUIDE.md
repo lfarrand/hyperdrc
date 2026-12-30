@@ -233,7 +233,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   footprints (`A.memberOfFootprint('U1')`, `A.Reference`), the fields of a footprint
   (`A.getField('Voltage') == '230V'`, see below), groups (`A.memberOfGroup('Buck*')`),
   schematic sheets (`A.memberOfSheet('/power/')`, `A.memberOfSheetOrChildren('/power/')`),
-  component classes (`A.hasComponentClass('power')`, `A.ComponentClass == 'power'`, and
+  component classes (`A.hasComponentClass('power')`, `A.ComponentClass == 'power'`,
+  `A.Component_Class == 'analog,power'` for the full name, and
   `'${Class:power}'` in place of a footprint's reference),
   diff pairs (`A.inDiffPair('*')`, `isCoupledDiffPair()`), paths (`A.fromTo('U1-1', 'U2-1')`),
   and areas and courtyards (`A.intersectsArea('underBGA')`,
@@ -1010,9 +1011,28 @@ It excludes copper text and graphics read for other checks but omitted from cree
 Use a run with all checks selected, since a filtered run may skip reading graphics.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the
-order these are coming in. Beyond KiCad's bundled demos, `tools/corpus.py` also checks a weekly
-corpus of 37 open-hardware boards (`tools/corpus.json`) against KiCad 10.0.9 to catch real-world
-format and rule edge cases.
+order these are coming in.
+
+### Weekly board comparisons
+
+The weekly job compares 37 open hardware boards (`tools/corpus.json`) and five KiCad
+regression boards (`tools/kicad_qa.json`) with KiCad 10.0.9. To run only the KiCad set,
+use this command with `kicad-cli` on your path.
+
+```bash
+python3 tools/corpus.py run --manifest tools/kicad_qa.json --hyperdrc build/hyperdrc --json qa.json
+```
+
+The runner downloads the saved board and the specified project and rule files.
+Both checkers read the same input. In the KiCad QA table, `unchecked` means the
+comparison does not cover that type. A zero means the check ran and found no
+violation in scope. This gives no evidence that the check can detect a violation.
+A count with ≥ is a lower bound because KiCad reached its reporting limit.
+
+The KiCad set fails if a report is incomplete or if the arc or keepout board
+has no finding of its intended type. For open hardware, the runner lists incomplete
+checks and compares the findings in scope. A difference or a run error in either
+set fails the job. Only full runs outside pull requests can update the shared issue.
 
 ## 7. Shrinking a board to isolate a bug
 

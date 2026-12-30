@@ -1,0 +1,6 @@
+(version 1)
+(rule member (condition "A.Type == 'Footprint' && A.Reference == 'R1'") (constraint assertion "A.hasComponentClass('red')"))
+(rule missing (condition "A.Type == 'Footprint' && A.Reference == 'R1'") (constraint assertion "A.hasComponentClass('green')"))
+(rule full (condition "A.Type == 'Pad'") (constraint assertion "A.Component_Class == 'blue,red'"))
+(rule single (condition "A.Type == 'Footprint' && A.Reference == 'R1'") (constraint assertion "A.Component_Class == 'red'"))
+(rule numeric (condition "A.Type == 'Footprint' && A.Reference == 'R2'") (constraint assertion "A.Component_Class == 2mm"))

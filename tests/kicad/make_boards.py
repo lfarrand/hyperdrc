@@ -4898,6 +4898,8 @@ def rule_properties():
         rule(name, f"A.Layer == 'B.SilkS' && A.Position_X == {x}mm", test, "text_height (min 1.2mm)")
     b.footprint("CLASS", 235, 35, 0, [], extra='(component_classes (class "sensor"))')
     rule("ComponentClass", "A.Reference == 'CLASS'", "@ == 'sensor'", "disallow footprint")
+    b.footprint("FULL", 235, 55, 0, [], extra='(component_classes (class "sensor") (class "input"))')
+    rule("Component_Class", "A.Reference == 'FULL'", "@ == 'input,sensor'", "disallow footprint")
     b.dru = "\n".join(rules) + "\n"
     return b
 
@@ -7463,6 +7465,22 @@ ASSERTIONS = [
 ]
 
 
+def class_assertions():
+    """Item 125. Only the assertion expressions read the classes of the footprint."""
+    b = Board("class_assertions", dru="""(version 1)
+(rule member (condition "A.Type == 'Footprint' && A.Reference == 'R1'") (constraint assertion "A.hasComponentClass('red')"))
+(rule missing (condition "A.Type == 'Footprint' && A.Reference == 'R1'") (constraint assertion "A.hasComponentClass('green')"))
+(rule full (condition "A.Type == 'Pad'") (constraint assertion "A.Component_Class == 'blue,red'"))
+(rule single (condition "A.Type == 'Footprint' && A.Reference == 'R1'") (constraint assertion "A.Component_Class == 'red'"))
+(rule numeric (condition "A.Type == 'Footprint' && A.Reference == 'R2'") (constraint assertion "A.Component_Class == 2mm"))
+""")
+    b.outline(0, 0, 20, 10)
+    b.footprint("R1", 5, 5, 0, [("1", "smd", "rect", (0, 0), 0, SMD)],
+                extra='(component_classes (class "red") (class "blue"))')
+    b.footprint("R2", 15, 5, 0, [], extra='(component_classes (class "2mm"))')
+    return b
+
+
 def assertions():
     """Item 57: assertion rules, each asked of every item that its condition selects: tracks, an
     arc, vias of each type, pads, footprints on both sides, zones on one layer, on two and on
@@ -8343,7 +8361,7 @@ def netclass_braces():
     return b
 
 
-BOARDS += [arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces]
+BOARDS += [class_assertions, arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces]
 
 
 def main():

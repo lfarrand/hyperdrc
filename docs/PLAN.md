@@ -538,7 +538,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
 | 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 124 | Findings before and after an edit | agent | `tools/edit_diff.py` (new), `tests/python/test_edit_diff.py` (new), `tests/CMakeLists.txt`, `docs/CI.md` | 107, 108 | done 2026-12-30 |
-| 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | not started |
+| 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | done 2026-12-30 |
 | 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | not started |
 | 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | not started |
 | 128 | Seeded defect check on a temporary copy of a private board | agent, CI | `tools/private_summary.py`, `.github/workflows/ci.yml`, `tests/python/test_tools.py` | 2 | in progress |
@@ -680,7 +680,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 56 done, 25 in progress, 5 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 128. Ready now: 18, 80, 87, 98, 125.
+128 items: 57 done, 25 in progress, 4 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 128. Ready now: 18, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -853,7 +853,7 @@ flowchart LR
     i118["118 Unit tests for the fixture scripts"]:::done
     i119["119 MSVC warnings as errors"]:::done
     i120["120 A shrinker for real boards"]:::done
-    i125["125 KiCad's own DRC regression boards"]:::ready
+    i125["125 KiCad's own DRC regression boards"]:::done
     i128["128 Seeded defect check on a temporary copy of a..."]:::busy
   end
   i1 --> i2
@@ -4829,7 +4829,13 @@ and `noncopper_keepout`.
 
 **Done when:** The tool shrinks one difference from item 116 to a fixture board.
 
-#### 125. KiCad's own DRC regression boards
+#### 125. KiCad's own DRC regression boards (done 2026-12-30)
+
+**Done (2026-12-30).** The weekly job compares five boards from `tools/kicad_qa.json`.
+On Linux and macOS, both checkers found one arc clearance error, three keepout violations and
+two assertion failures. The reduced case `class_assertions` tests the full component
+class name and class membership in assertions. The skew rule gave no findings.
+Check the solder mask again after item 20.
 
 **Why:** KiCad keeps small boards for bugs that a demo or an open-hardware design
 may never exercise. Some tests change the board after loading it. Their expected

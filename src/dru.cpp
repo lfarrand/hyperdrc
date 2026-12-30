@@ -273,7 +273,7 @@ enum class Op : std::uint8_t {
 
 enum class Prop : std::uint8_t {
     NetName, NetClass, Type, Layer, ViaType, Width, Diameter, Hole, PadType, PadShape, PadNumber, Reference, Net,
-    FabProperty, ComponentClass, Height, Thickness, AutoThickness, Bold, Italic, Mirrored, Knockout,
+    FabProperty, ComponentClass, ComponentClassName, Height, Thickness, AutoThickness, Bold, Italic, Mirrored, Knockout,
     AutomaticallyUpdateNet, BackCovering, BackPlugging, BackTenting, Capping, CenterX, CenterY, Clearance,
     ClearanceOverride, CopperLayers, CornerRadius, CornerRadiusRatio, CornerRadiusSize, DoNotPopulate, Enable, EndX,
     EndY, ExcludeFromBillOfMaterials, ExcludeFromPositionFiles, ExemptFromCourtyardRequirement, Fill, FillMode,
@@ -700,6 +700,7 @@ const PropInfo kProps[] = {
     {"Via_Type", Prop::ViaType}, {"Width", Prop::Width}, {"Diameter", Prop::Diameter}, {"Hole", Prop::Hole},
     {"Pad_Type", Prop::PadType}, {"Pad_Shape", Prop::PadShape}, {"Pad_Number", Prop::PadNumber}, {"Reference", Prop::Reference},
     {"ComponentClass", Prop::ComponentClass},
+    {"Component_Class", Prop::ComponentClassName},
     {"Height", Prop::Height}, {"Thickness", Prop::Thickness}, {"Auto_Thickness", Prop::AutoThickness},
     {"Bold", Prop::Bold}, {"Italic", Prop::Italic}, {"Mirrored", Prop::Mirrored}, {"Knockout", Prop::Knockout},
     {"Net", Prop::Net}, {"Fabrication_Property", Prop::FabProperty},
@@ -982,7 +983,7 @@ private:
                 throw SyntaxError{"AB has no properties of this kind"};
             for (const auto& p : kProps) {
                 if (same_property(field.text, p.name)) {
-                    if (p.prop == Prop::ComponentClass) {
+                    if (p.prop == Prop::ComponentClass || p.prop == Prop::ComponentClassName) {
                         // KiCad would ask for the classes while it computes them.
                         if (assignment_) return unsupported("ComponentClass in a component class assignment");
                         c_.uses_component_class = true;
@@ -1078,7 +1079,7 @@ private:
 // --- evaluation ---
 
 // Unknown: HyperDRC does not know the value (indeterminate area/courtyard or holds()).
-enum class VK : std::uint8_t { Undefined, Failed, Null, Num, Str, ComponentClass, NetClass, NetClassName, PinType, Net, Layer, Unknown };
+enum class VK : std::uint8_t { Undefined, Failed, Null, Num, Str, ComponentClass, ComponentClassName, NetClass, NetClassName, PinType, Net, Layer, Unknown };
 
 struct Value {
     VK k = VK::Undefined;
@@ -1153,6 +1154,7 @@ std::string_view as_string(const Ctx& c, const Value& v, std::string& buf) {
         case VK::Str: return v.str;
         case VK::NetClassName:
         case VK::NetClass: return buf = effective_class(c.w, v.item->net);
+        case VK::ComponentClassName:
         case VK::ComponentClass: return buf = class_name_of(c, v);
         case VK::Net: return c.w.net_name(v.item->net);
         case VK::Layer: {
@@ -1165,7 +1167,10 @@ std::string_view as_string(const Ctx& c, const Value& v, std::string& buf) {
 
 double as_double(const Value& v) { return v.k == VK::Num ? v.num : 0.0; }
 
-bool is_stringish(VK k) { return k == VK::PinType || k == VK::NetClassName || k == VK::Str || is_class(k) || k == VK::Net || k == VK::Layer; }
+bool is_stringish(VK k) {
+    return k == VK::PinType || k == VK::NetClassName || k == VK::ComponentClassName || k == VK::Str ||
+           is_class(k) || k == VK::Net || k == VK::Layer;
+}
 
 // LIBEVAL::VALUE::EqualTo
 bool base_equal(const Ctx& c, const Value& a, const Value& b) {
@@ -1612,11 +1617,21 @@ Value property(const Ctx& c, const Operand& e) {
         case Prop::Reference:
             if (it->unknown & unknown::kFootprint) return unknown_value();
             return it->footprint >= 0 ? field_value(c.w.footprint_reference(it->footprint)) : v;
+        case Prop::ComponentClassName:
         case Prop::ComponentClass:
             if (it->unknown & unknown::kFootprint) return unknown_value();
             if (it->footprint < 0) return v;
-            v.k = VK::ComponentClass;
             v.item = it;
+            v.k = VK::ComponentClass;
+            if (e.prop == Prop::ComponentClassName) {
+                // PCBEXPR_VAR_REF reads the full name as a field. Only ComponentClass
+                // also matches individual classes. Keep no view of a temporary name.
+                const auto& names = classes_of(c, v);
+                if (names.size() == 1) return field_value(names.front());
+                const auto name = joined_classes(names);
+                if (Value field = field_value(name); field.k == VK::Num) return field;
+                v.k = VK::ComponentClassName;
+            }
             return v;
         case Prop::LibraryLink:
         case Prop::Orientation:
