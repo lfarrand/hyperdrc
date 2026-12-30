@@ -99,11 +99,10 @@ Only two stages took more than 15% at eight threads on either board.
   top-level items. Ranges of similar byte size can need different amounts
   of work. One thread joins the results and frees the tree.
 - `build_board` took 15.63% and 18.72%. It took 0.245 ms longer on Jetson
-  and 1.237 ms longer on vme-wren with eight threads. In `Loader::load`,
-  one thread reads the net table and adds items in file order. The parallel
-  work on zone fills is in `read_fills`. Item 34 stays open. Split item
-  construction between workers after the net table is ready. Combine the
-  items and diagnostics in file order and repeat this test.
+  and 1.237 ms longer on vme-wren with eight threads. In this build,
+  one thread read the net table and added items in file order. Only the
+  fill work in `read_fills` used several threads during construction.
+  See [parallel board construction](#parallel-board-construction) for the repeat test.
 
 The other stages with less than 1.5× speedup run on one thread.
 
@@ -120,6 +119,124 @@ The other stages with less than 1.5× speedup run on one thread.
 
 With one thread the parser reads the file directly. There is no separate
 `scan` time. From two to eight threads the scan time fell on both boards.
+
+### Parallel board construction
+
+On 2026-12-30 we repeated the [item 34 sweep](#item-34-thread-scaling)
+on the same M1 Max at `acc223a`. The parent commit `e8a8f5f` changed
+only documentation after the first sweep at `7e03f3a`. We used the same
+Release settings, KiCad 10.0.9 demos and `tools/thread_sweep.py` options
+(`--threads 1,2,4,8 --repeats 15 --all-track-errors`). The CPU was
+93.89%, 96.60% and 91.23% idle in the three seconds before the sweep.
+Load averages went from 3.65, 3.75, 3.73 to 3.51, 3.66, 3.69.
+
+The table gives median times in ms. Each speedup compares the first build
+with the second at the same thread count. We calculated the ratios and
+changes before rounding.
+
+| Board | Threads | Build before | Build after | Build speedup | Total before | Total after | Total speedup | Total change |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Jetson | 1 | 28.870 | 27.363 | 1.055× | 420.409 | 420.972 | 0.999× | +0.13% |
+| Jetson | 2 | 28.863 | 20.327 | 1.420× | 296.116 | 288.049 | 1.028× | -2.72% |
+| Jetson | 4 | 29.027 | 15.357 | 1.890× | 220.007 | 208.360 | 1.056× | -5.29% |
+| Jetson | 8 | 29.115 | 12.495 | 2.330× | 186.294 | 169.453 | 1.099× | -9.04% |
+| vme-wren | 1 | 45.052 | 44.035 | 1.023× | 508.126 | 507.840 | 1.001× | -0.06% |
+| vme-wren | 2 | 45.003 | 29.184 | 1.542× | 405.389 | 388.092 | 1.045× | -4.27% |
+| vme-wren | 4 | 45.345 | 20.553 | 2.206× | 311.272 | 285.551 | 1.090× | -8.26% |
+| vme-wren | 8 | 46.289 | 15.605 | 2.966× | 247.240 | 215.520 | 1.147× | -12.83% |
+
+At one thread Jetson took 0.562 ms longer overall (+0.13%). Its board
+construction time fell by 1.507 ms. At eight threads the total time fell
+by 9.04% on Jetson and 12.83% on vme-wren. The loader now distributes
+items after it reads the net table. One thread combines the results in
+file order and resolves groups.
+
+The next tables give stage medians in ms for `acc223a`. Speedup compares
+one thread with eight. Neither board had a netlist in this test, so
+`read_netlist` and `schematic_parity` took zero time.
+
+| Jetson stage | 1 thread | 2 | 4 | 8 | Share at 8 | Speedup at 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| `total` | 420.972 | 288.049 | 208.360 | 169.453 | 100.00% | 2.48× |
+| `map_file` | 17.790 | 17.688 | 17.827 | 17.720 | 10.46% | 1.00× |
+| `scan` | 0.000 | 19.486 | 10.394 | 5.465 | 3.22% | — |
+| `parse` | 135.595 | 75.644 | 43.888 | 33.975 | 20.05% | 3.99× |
+| `build_board` | 27.363 | 20.327 | 15.357 | 12.495 | 7.37% | 2.19× |
+| `read_fills` | 42.660 | 21.991 | 13.164 | 7.467 | 4.41% | 5.71× |
+| `read_rules` | 0.776 | 0.793 | 0.787 | 0.829 | 0.49% | 0.94× |
+| `connectivity` | 56.345 | 32.949 | 20.590 | 16.745 | 9.88% | 3.36× |
+| `area_classes` | 0.001 | 0.001 | 0.001 | 0.001 | 0.00% | 1.00× |
+| `build_shapes` | 7.492 | 7.649 | 8.110 | 8.394 | 4.95% | 0.89× |
+| `broad_phase` | 1.659 | 1.623 | 1.661 | 1.639 | 0.97% | 1.01× |
+| `narrow_phase` | 22.643 | 12.987 | 8.355 | 6.282 | 3.71% | 3.60× |
+| `zones` | 68.889 | 38.368 | 28.548 | 19.437 | 11.47% | 3.54× |
+| `single_item_checks` | 14.263 | 13.938 | 14.509 | 14.412 | 8.50% | 0.99× |
+| `dangling` | 3.040 | 3.018 | 3.151 | 3.220 | 1.90% | 0.94× |
+| `keepouts` | 9.403 | 9.321 | 9.615 | 9.417 | 5.56% | 1.00× |
+| `courtyards` | 9.046 | 8.957 | 9.228 | 9.111 | 5.38% | 0.99× |
+| `creepage` | 0.002 | 0.002 | 0.002 | 0.002 | 0.00% | 1.06× |
+| `sort` | 0.260 | 0.251 | 0.257 | 0.258 | 0.15% | 1.01× |
+| `write` | 1.484 | 1.511 | 1.512 | 1.510 | 0.89% | 0.98× |
+
+| vme-wren stage | 1 thread | 2 | 4 | 8 | Share at 8 | Speedup at 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| `total` | 507.840 | 388.092 | 285.551 | 215.520 | 100.00% | 2.36× |
+| `map_file` | 14.696 | 14.569 | 14.609 | 14.642 | 6.79% | 1.00× |
+| `scan` | 0.000 | 16.689 | 9.927 | 5.430 | 2.52% | — |
+| `parse` | 122.299 | 118.754 | 78.022 | 48.358 | 22.44% | 2.53× |
+| `build_board` | 44.035 | 29.184 | 20.553 | 15.605 | 7.24% | 2.82× |
+| `read_fills` | 74.421 | 38.721 | 25.144 | 15.087 | 7.00% | 4.93× |
+| `read_rules` | 1.639 | 1.623 | 1.649 | 1.647 | 0.76% | 1.00× |
+| `connectivity` | 50.223 | 30.994 | 23.365 | 18.803 | 8.72% | 2.67× |
+| `area_classes` | 9.708 | 9.648 | 9.886 | 9.899 | 4.59% | 0.98× |
+| `build_shapes` | 28.452 | 28.227 | 28.734 | 29.268 | 13.58% | 0.97× |
+| `broad_phase` | 2.372 | 2.353 | 2.370 | 2.357 | 1.09% | 1.01× |
+| `narrow_phase` | 31.866 | 16.240 | 8.837 | 4.885 | 2.27% | 6.52× |
+| `zones` | 103.527 | 54.703 | 35.442 | 22.269 | 10.33% | 4.65× |
+| `single_item_checks` | 13.634 | 13.538 | 13.756 | 13.587 | 6.30% | 1.00× |
+| `dangling` | 4.223 | 4.226 | 4.244 | 4.212 | 1.95% | 1.00× |
+| `keepouts` | 1.723 | 1.730 | 1.763 | 1.767 | 0.82% | 0.98× |
+| `courtyards` | 2.972 | 3.023 | 3.068 | 3.081 | 1.43% | 0.96× |
+| `creepage` | 0.002 | 0.002 | 0.002 | 0.002 | 0.00% | 1.00× |
+| `sort` | 0.165 | 0.151 | 0.154 | 0.155 | 0.07% | 1.06× |
+| `write` | 0.758 | 0.748 | 0.752 | 0.762 | 0.35% | 0.99× |
+
+Only `parse` took more than 15% at eight threads. It ran 3.99× faster
+on Jetson and 2.53× faster on vme-wren. Of the stages with less than
+1.5× speedup, the largest was `map_file` on Jetson (10.46%) and
+`build_shapes` on vme-wren (13.58%). The causes for these stages and
+the other serial stages are the same as in the [first sweep](#item-34-thread-scaling).
+The scan has no separate time at one thread.
+
+Each board gave the same exit code and normalized report in all 60 runs.
+We also compared the JSON bytes and exit codes for all 19 demos and
+257 fixtures at 1, 2, 4 and 8 threads against one thread at `e8a8f5f`.
+We used `--all-track-errors` with each creepage model. The tests omitted
+timing and removed only the `seconds` and `threads` lines. All reports
+and exit codes matched.
+
+The fixtures are smaller than the 4 MiB threshold for parallel reading.
+In a separate test, we added spaces and `paper` entries to temporary
+copies of all 257 fixtures. This put the files above the size and item
+thresholds. The normalized reports and exit codes at eight threads
+matched the serial baseline on each of these copies.
+
+We used `/usr/bin/time -l` with the one-thread options from
+`tools/bench_history.py`. We alternated the order of the two builds.
+These are medians of 15 counts of retired instructions on arm64.
+CI uses Callgrind on Linux x86-64 for the separate instruction budget.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| video | 601,025,925 | 600,997,060 | −0.005% |
+| Jetson | 4,672,943,512 | 4,658,938,997 | −0.300% |
+| vme-wren | 5,568,561,352 | 5,556,431,339 | −0.218% |
+
+Workers keep separate item lists until the loader combines them. With
+`tools/bench.py --no-kicad` and eight threads, median peak RSS in seven
+alternating runs rose from 358.58 to 360.91 MB on Jetson and from
+397.02 to 402.03 MB on vme-wren. Both Jetson results on this Mac exceed
+the [item 35 target](#peak-resident-memory-item-35) of 339.23 MB.
 
 ### Item 5 scan parts
 
@@ -332,8 +449,8 @@ sweep on 2026-12-28 ran under load (19.49 to 26.49) and is excluded here.
 At eight threads connectivity sped up by 2.82× on Jetson and 2.50× on
 vme-wren. Parsing took 24.7% and 25.4% but sped up by 2.35× and 1.99%.
 Only `build_board` exceeded 15% without scaling (16.4% and 19.8%).
-`Loader::load` walks top-level items on one thread. The parallel work
-on fills is timed separately. Item 34 remains open for board construction.
+This version of `Loader::load` read top-level items on one thread. The
+timer for fills was separate. See the [later M1 Max test](#parallel-board-construction).
 
 ## Creepage on public fixtures
 
@@ -2411,12 +2528,12 @@ threads. The remaining stages do not scale on `6771b35` for the following reason
 - `build_board` (27.9% on Jetson, 5.2% on vme-wren at 8 threads): `Loader::load` in
   `src/board.cpp` walks top-level `SNode` children serially on one thread to build tracks,
   vias, footprints, pads and zones. Item 6 runs work on zone fills in parallel.
-  The top-level loop in `Loader::load` still runs on one thread.
+  [Item 34](#parallel-board-construction) later distributed top-level items between workers.
 - `connectivity` (6.0% on Jetson, 22.5% on vme-wren at 8 threads): `compute_connectivity`
   in `src/connectivity.cpp` (called via `Checker::timed_connectivity` in `src/drc.cpp`)
   runs contact grid construction, union-find propagation and copper flashing on one thread.
-  The sweep does not show how much the host load changed the 22.5% share. Measure
-  each stage again at eight threads to check the 15% limit in item 34.
+  The sweep does not show how much the host load changed the 22.5% share.
+  The [idle M1 Max sweep](#parallel-board-construction) measured the later parallel code.
 - `build_shapes` (0.6% on Jetson, 11.4% on vme-wren), `area_classes` (2.0% on vme-wren)
   and `broad_phase` (0.1% on Jetson, 4.3% on vme-wren): `Checker::build_shapes`,
   `Checker::Checker` area evaluation and `Grid::Grid` in `src/drc.cpp` run on one thread.

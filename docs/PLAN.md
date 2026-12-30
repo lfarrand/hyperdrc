@@ -447,7 +447,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 31 | Reader: numbers as integers | agent | `src/sexpr.cpp` | 5 | done 2026-12-25 |
 | 32 | Rule conditions: compile one time | agent | `src/dru.cpp`, `src/constraints.cpp` | 4 | done 2026-12-25 |
 | 33 | Narrow phase: tests in batches | agent | `src/drc.cpp`, `src/geometry.cpp` | 4 | done 2026-12-25 |
-| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 5, 6 | in progress |
+| 34 | Thread scaling on Lee's machines | Lee's machine | `tools/thread_sweep.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 5, 6 | done 2026-12-30 |
 | 35 | Peak memory: measured and limited | agent | `tools/bench.py`, `src/board.cpp`, `docs/BENCHMARKS.md` | 6 | done 2026-12-25 |
 | 36 | Release builds: link-time and profile-guided optimisation | agent, CI | `CMakeLists.txt`, `.github/workflows/release.yml` | 29 | done 2026-12-25 |
 | 37 | Large reports in limited memory | agent | `src/report.cpp`, `src/cli.cpp`, `README.md` | none | done 2026-12-25 |
@@ -650,9 +650,7 @@ open requirement separately.
 
 **Lee's actions and external requirements**
 
-- Record the measurements for 4. For 34, repeat the thread sweep on idle
-  hardware after the change to board construction. Check the reports and
-  each stage that takes more than 15% of the time at eight threads.
+- Record the measurements for 4.
 - For 24, verify the saved failures from issue #22. Require three consecutive
   successful scheduled nightly runs. A pull request run does not count.
 - On Lee's machine, test unsaved edits, IPC, markers and background checks in the
@@ -681,7 +679,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 56 done, 23 in progress, 7 ready, 42 waiting. In progress: 4, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
+128 items: 57 done, 22 in progress, 7 ready, 42 waiting. In progress: 4, 7, 8, 9, 10, 11, 15, 24, 26, 27, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
 
 ```mermaid
 flowchart LR
@@ -742,7 +740,7 @@ flowchart LR
     i31["31 Reader: numbers as integers"]:::done
     i32["32 Rule conditions: compile one time"]:::done
     i33["33 Narrow phase: tests in batches"]:::done
-    i34["34 Thread scaling on Lee's machines"]:::busy
+    i34["34 Thread scaling on Lee's machines"]:::done
     i35["35 Peak memory: measured and limited"]:::done
     i36["36 Release builds: link-time and profile-guided..."]:::done
     i37["37 Large reports in limited memory"]:::done
@@ -2661,21 +2659,26 @@ Thread-count invariance. TSan.
 
 **Done when:** The reports are byte-identical, and the times before and after are recorded.
 
-#### 34. Thread scaling on Lee's machines (in progress)
+#### 34. Thread scaling on Lee's machines (done 2026-12-30)
 
 The sweep on `6771b35` was before item 6. At eight threads, board construction took
 27.9% of the time on Jetson. Connectivity took 22.5% on vme-wren. The host was busy.
 The [idle Intel sweep](BENCHMARKS.md#intel-core-i7-10710u-thread-sweep-on-2026-12-29)
-with item 6 found one stage over 15% that did not scale. Make board construction
-parallel. At eight threads it took 16.4% on Jetson and 19.8% on vme-wren.
+with item 6 found one stage over 15% that did not scale. Board construction
+took 16.4% on Jetson and 19.8% on vme-wren at eight threads.
 
 The [M1 Max sweep](BENCHMARKS.md#item-34-thread-scaling) on 2026-12-30
 at `7e03f3a` confirmed the same two stages above 15%. Parsing was 4.01×
 faster on Jetson and 2.53× faster on vme-wren with eight threads.
 Board construction took 15.63% and 18.72% and still used one thread.
-Keep item 34 open. After the net table is ready, distribute item
-construction between workers. Keep items and diagnostics in file order.
-Repeat the sweep and compare the normalized reports.
+
+At `acc223a`, workers build items after the loader reads the net table.
+The loader combines items and diagnostics in file order. In the
+[repeat sweep](BENCHMARKS.md#parallel-board-construction), board construction
+took 7.37% on Jetson and 7.24% on vme-wren at eight threads. Only parsing
+exceeded 15%. It ran 3.99× and 2.53× faster than at one thread. The normalized
+reports and exit codes matched the serial baseline for all 19 demos and
+257 fixtures at 1, 2, 4 and 8 threads in both creepage models.
 
 **Why:** The first speed figures came from a 2-core machine. Measure which
 stages limit the speedup on machines with more cores.
@@ -2686,7 +2689,8 @@ stages limit the speedup on machines with more cores.
 - Name each stage that does not get faster, with its cause.
 - If one such stage is more than 15% of the run at 8 threads, make it parallel.
 
-**Tests:** Python tests for the tool with a false binary.
+**Tests:** Python tests use a test executable for the sweep. C++ tests compare
+item order, indices, fill layers, notes, errors and report bytes across thread counts.
 
 **Done when:** The sweep table is in `BENCHMARKS.md`, and each stage that does not scale has a
 named cause.

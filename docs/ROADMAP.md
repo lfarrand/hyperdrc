@@ -99,7 +99,7 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
 - **J. Speed, second round** (29 to 39): a benchmark record and a gate for each commit
   (item 29), scan measurement keeping the item 5 scanner (item 30), integer coordinates
   (item 31), compiled rule conditions (item 32), batched narrow-phase tests (item 33),
-  thread scaling (`tools/thread_sweep.py`, item 34 in progress), peak memory measurement and limits
+  thread scaling and parallel board construction (item 34), peak memory measurement and limits
   (item 35), opt-in LTO with measured LTO/PGO decision and CI report comparison (item 36; LTO
   and PGO stay off by default under the 5% Jetson gate), `--max-per-type` and low-memory
   large reports (item 37), `--only`/`--skip` check selection reading only required item kinds
