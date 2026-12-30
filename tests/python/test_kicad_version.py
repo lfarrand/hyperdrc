@@ -178,8 +178,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("python3 tools/kicad_version.py", weekly)
         code = "\n".join(line for line in weekly.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotIn("add-apt-repository", code)
+        # Runs of different pull requests do not cancel each other.
         self.assertIn("\nconcurrency:\n  group: corpus-weekly-${{ github.event_name == 'pull_request' && "
                       "github.event.pull_request.number || 'main' }}\n  cancel-in-progress: false\n", code)
+
+    def test_ci_triggers_and_concurrency(self):
+        self.assertNotIn("on: [push, pull_request]", self.code)
+        self.assertIn(
+            "\non:\n  push:\n    branches: [main]\n    tags: [\"v*\"]\n  pull_request:\n",
+            self.code,
+        )
+        self.assertIn(
+            "\nconcurrency:\n  group: ci-${{ github.event_name == 'pull_request' && "
+            "github.event.pull_request.number || github.ref }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+            self.code,
+        )
 
 
 if __name__ == "__main__":
