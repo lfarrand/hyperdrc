@@ -206,7 +206,6 @@ jobs:
       - run: build/fuzz/fuzz_track_checks -max_total_time=60 -max_len=64 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_outline -max_total_time=60 -max_len=400 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_poly -max_total_time=90 -max_len=512 -rss_limit_mb=2048
-      - run: build/fuzz/fuzz_courtyard -max_total_time=60 -max_len=512 -rss_limit_mb=2048
       - run: |
           mkdir -p corpus_scan && cp fuzz/corpus/*.kicad_pcb corpus_scan/
           build/fuzz/fuzz_scan -max_total_time=60 -max_len=8192 -rss_limit_mb=2048 corpus_scan

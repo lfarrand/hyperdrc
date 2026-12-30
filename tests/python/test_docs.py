@@ -17,7 +17,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BRIEFS = ["AGENTS.md", "CLAUDE.md", "docs/PLAN.md", "docs/CI.md"]
-ITEMS = 125
+ITEMS = 128
 
 LINK = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^(```|~~~)")
