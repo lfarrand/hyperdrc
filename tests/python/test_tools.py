@@ -8,6 +8,7 @@ import io
 import itertools
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -2610,18 +2611,24 @@ class SeededTests(unittest.TestCase):
     def test_public_defects(self):
         if not bench.kicad_version.compare(bench.kicad_version.recorded(), bench.kicad_version.installed_text())[0]:
             self.skipTest("needs the KiCad release that CI uses")
+        # Both limits come from the project. Omit the custom rules because KiCad
+        # can move an unrelated too_many_vias finding between vias on each run.
+        board = self.table.parent / self.board.name
+        shutil.copyfile(self.board, board)
+        shutil.copyfile(self.board.with_suffix(".kicad_pro"), board.with_suffix(".kicad_pro"))
+        hd_bin = str(Path(os.environ["HD_BIN"]).resolve())
         actual = subprocess.run
 
         def run(cmd, **kwargs):
             if cmd[0] == "build/hyperdrc":
-                cmd = [os.environ["HD_BIN"], *cmd[1:]]
+                cmd = [hd_bin, *cmd[1:]]
             return actual(cmd, **kwargs)
 
         with mock.patch.object(subprocess, "run", side_effect=run):
-            ok, summary = private_summary.seeded(self.board, self.table)
+            ok, summary = private_summary.seeded(board, self.table)
         self.assertTrue(ok, summary)
         self.assertIn("KiCad via effects 4.", summary)
-        self.assertEqual(self.board.read_text(encoding="utf-8"), self.text)
+        self.assertEqual(board.read_text(encoding="utf-8"), self.text)
 
     def test_table(self):
         self.assertEqual(private_summary.defect_table(self.table), self.rows)
@@ -2745,6 +2752,13 @@ class SeededTests(unittest.TestCase):
             dict(f, excluded=True), dict(f, type="lib_footprint_issues")])))
         unknown = dict(f, items=[dict(uuid="outside")])
         self.assertFalse(private_summary.findings(kicad_report("test", violations=[unknown]), set()))
+
+    def test_private_runner_environment(self):
+        allowed = {key: key.lower() for key in ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")}
+        with mock.patch.dict(os.environ, allowed, clear=True, MPS_REPO_TOKEN="private", GITHUB_TOKEN="private"), \
+                mock.patch.object(subprocess, "run", return_value=Proc()) as run:
+            private_summary.run_private(["kicad-cli"])
+            self.assertEqual(run.call_args.kwargs["env"], allowed)
 
     def test_private_runner_captures_both_streams(self):
         with mock.patch.object(subprocess, "run", return_value=Proc()) as run:

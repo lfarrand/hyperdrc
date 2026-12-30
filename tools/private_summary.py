@@ -204,7 +204,7 @@ def run_private(cmd, **kwargs):
         raise ValueError("private commands must capture both streams")
     kwargs.update(capture_output=True, text=True)
     # Do not pass repository credentials to either process. Keep diagnostics private.
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "SYSTEMROOT", "TMPDIR") if k in os.environ}
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP") if k in os.environ}
     proc = subprocess.run(cmd, timeout=300, env=env, **kwargs)
     # With findings, even an incomplete HyperDRC run returns 2. Its KiCad
     # report has no completeness flag, so reject diagnostics on stderr.
