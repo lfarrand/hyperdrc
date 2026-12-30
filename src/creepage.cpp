@@ -2238,10 +2238,19 @@ private:
         }
         std::reverse(r.path.begin(), r.path.end());
         // Crossing a conductor is free and may leave it elsewhere: say so, so the path joins up.
+        // Merge consecutive arc steps on the same circle so tangent nodes from unrelated
+        // conductors do not split the reported arc.
         std::vector<Step> joined;
         for (const Step& s : r.path) {
             if (!joined.empty() && length(s.from - joined.back().to) > kTol)
                 joined.push_back({joined.back().to, s.from, false, {}, 0, 0, kConductor});
+            if (!joined.empty() && s.arc && joined.back().arc && joined.back().face == s.face &&
+                joined.back().centre.x == s.centre.x && joined.back().centre.y == s.centre.y &&
+                joined.back().radius == s.radius && length(s.from - joined.back().to) <= kTol) {
+                joined.back().to = s.to;
+                joined.back().length += s.length;
+                continue;
+            }
             joined.push_back(s);
         }
         r.path = std::move(joined);

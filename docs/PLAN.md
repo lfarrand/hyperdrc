@@ -384,8 +384,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | in progress |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14, 4 | in progress |
-| 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
-| 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1, 41 | not started |
+| 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | in progress |
+| 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1, 41 | in progress |
 | 18 | Connection width, intersecting zones | agent, CI | `src/drc.cpp`, `src/polygon.cpp` | 79 | not started |
 | 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
 | 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12, 79 | not started |
@@ -409,17 +409,17 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 38 | Select the checks; read only what they use | agent | `src/checks.cpp`, `src/cli.cpp`, `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 39 | GPU broad phase: go or no-go | agent | `docs/BENCHMARKS.md`, `docs/ROADMAP.md` | 4, 33 | done 2026-12-25 |
 | 40 | Read a board from standard input | agent | `src/cli.cpp`, `src/input.cpp` (new), `README.md` | none | done 2026-12-25 |
-| 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | not started |
-| 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | not started |
-| 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | not started |
-| 44 | Incremental creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15, 43, 45 | not started |
-| 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | not started |
-| 46 | The live board through the IPC API, with no save | agent, Lee's machine | `kicad_plugin/hyperdrc`, `docs/BENCHMARKS.md` | 17, 40 | not started |
-| 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | not started |
-| 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47 | not started |
-| 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
+| 41 | The serve protocol: a specification and schemas | agent | `docs/PROTOCOL.md` (new), `docs/schema` (new), `tests/python` | 16 | in progress |
+| 42 | Each check declares its reach | agent | `src/drc.cpp`, `include/hd/drc.hpp`, `tests` | 16 | in progress |
+| 43 | Incremental connectivity | agent | `src/connectivity.cpp` | 16, 8 | in progress |
+| 44 | Incremental creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp` | 16, 15, 43, 45 | in progress |
+| 45 | A zone refill as an edit | agent | `src/board.cpp`, `src/drc.cpp` | 16 | in progress |
+| 46 | The live board through the IPC API, with no save | agent, Lee's machine | `kicad_plugin/hyperdrc`, `docs/BENCHMARKS.md` | 17, 40 | in progress |
+| 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | in progress |
+| 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47 | in progress |
+| 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | in progress |
 | 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
-| 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
+| 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | in progress |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
 | 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
@@ -477,7 +477,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
 | 107 | A baseline: only the new findings | agent | `src/cli.cpp`, `src/report.cpp` | none | done 2026-12-25 |
 | 108 | The options and exit codes of `kicad-cli` | agent, CI | `src/cli.cpp`, `src/drc.cpp`, `src/report.cpp`, `README.md` | none | done 2026-12-25 |
-| 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
+| 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | in progress |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | done 2026-12-25 |
 | 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
@@ -547,10 +547,14 @@ open requirement separately.
 3. **Batch 5, PR #34 then #52.** Test groove widths (98 and 99) with 100 and 101.
    Extend physical coverage for 113. Record the cutout and speed tests under
    121 and 122. Keep the CSV report (103) separate.
-4. **Batch 6, PR #40 then #51, with #45.** Check 16 after 4 to 6 and 9. Test
-   the protocol (41) before the plugin (17). Check reach (42), connectivity (43),
-   refills (45), the edit benchmark (51) and the C interface (109). Test the plugin
-   changes for 46 to 49. Keep PR #54 (44) separate.
+4. **Batch 6 and W11.** Combine PRs #40, #51, #45 and #54. Keep 16 open
+   until 4, 5 and 9 are complete and the edit tests pass in CI. Item 6 is complete.
+   Items 41, 42, 45, 51 and 109 depend on 16. Item 43 also needs 8.
+   Item 44 needs 15, 16, 43 and 45 and a time for one track move from the
+   private CI job. Record only the time and counts in [BENCHMARKS.md](BENCHMARKS.md).
+   Items 17 and 46 to 49 need tests in the KiCad editor on Lee's machine.
+   Check board transfer, selection, markers and background checks there.
+   Test the IPC plugin in KiCad 10.0.9 and 11.0.0-rc1.
 5. **Batch 7, PR #49.** Test width, zone intersections and copper slivers (18 and
    80). Prepare the curve converter (83) with item 79. Compare reports after edits.
    Run Callgrind again on the combined code. Item 83 still needs the mask check (20).
@@ -624,7 +628,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 54 done, 25 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98.
+123 items: 54 done, 38 in progress, 4 ready, 27 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 16, 17, 24, 26, 27, 34, 41, 42, 43, 44, 45, 46, 47, 48, 49, 51, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 109, 113. Ready now: 18, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -660,8 +664,8 @@ flowchart LR
     i15["15 Creepage as a check"]:::busy
   end
   subgraph gG ["G: Incremental checking and the plugin"]
-    i16["16 Incremental re-check"]:::waiting
-    i17["17 Plugin on the serve mode; IPC spike"]:::waiting
+    i16["16 Incremental re-check"]:::busy
+    i17["17 Plugin on the serve mode; IPC spike"]:::busy
   end
   subgraph gH ["H: Neck width, silkscreen, solder mask"]
     i18["18 Connection width, intersecting zones"]:::ready
@@ -694,17 +698,17 @@ flowchart LR
   end
   subgraph gK ["K: The edit loop, second round"]
     i40["40 Read a board from standard input"]:::done
-    i41["41 The serve protocol: a specification and..."]:::waiting
-    i42["42 Each check declares its reach"]:::waiting
-    i43["43 Incremental connectivity"]:::waiting
-    i44["44 Incremental creepage"]:::waiting
-    i45["45 A zone refill as an edit"]:::waiting
-    i46["46 The live board through the IPC API, with no..."]:::waiting
-    i47["47 The plugin as an IPC plugin"]:::waiting
-    i48["48 Findings as markers in the editor"]:::waiting
-    i49["49 Checks in the background"]:::waiting
+    i41["41 The serve protocol: a specification and..."]:::busy
+    i42["42 Each check declares its reach"]:::busy
+    i43["43 Incremental connectivity"]:::busy
+    i44["44 Incremental creepage"]:::busy
+    i45["45 A zone refill as an edit"]:::busy
+    i46["46 The live board through the IPC API, with no..."]:::busy
+    i47["47 The plugin as an IPC plugin"]:::busy
+    i48["48 Findings as markers in the editor"]:::busy
+    i49["49 Checks in the background"]:::busy
     i50["50 A PCM package with the binaries"]:::waiting
-    i51["51 A benchmark of the edit loop"]:::waiting
+    i51["51 A benchmark of the edit loop"]:::busy
   end
   subgraph gL ["L: Board and item checks"]
     i52["52 A scope map of all KiCad finding types"]:::done
@@ -780,7 +784,7 @@ flowchart LR
     i106["106 A SARIF report"]:::done
     i107["107 A baseline: only the new findings"]:::done
     i108["108 The options and exit codes of kicad-cli"]:::done
-    i109["109 A C interface for callers in one process"]:::waiting
+    i109["109 A C interface for callers in one process"]:::busy
     i110["110 A pre-commit hook and a CI recipe"]:::done
     i111["111 Release v0.2.0"]:::waiting
   end
@@ -1884,7 +1888,7 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
 
 ### Group G: the edit loop
 
-#### 16. Incremental re-check
+#### 16. Incremental re-check (in progress)
 
 **Why:** reading is two thirds of a run (1.2), so incremental checking is first incremental
 reading.
@@ -1908,7 +1912,7 @@ target; protocol tests for `--serve` (malformed request, board deleted, board re
 **Done when:** the differential test is green in CI. *Target:* Jetson, one track moved, 50 ms
 or less from file change to report.
 
-#### 17. Plugin on the serve mode; IPC spike
+#### 17. Plugin on the serve mode; IPC spike (in progress)
 
 **Why:** the plugin starts a new process and forces a save for every check; item 16 removes
 the first cost, and item 1 measures the second.
@@ -2717,7 +2721,7 @@ the option.
 - The reader (`src/sexpr.cpp`) did not change. Standard input gives its text to `read_board`, as a
   file does. Thus the work of item 5 on the reader also applies to standard input.
 
-#### 41. The serve protocol: a specification and schemas
+#### 41. The serve protocol: a specification and schemas (in progress)
 
 **Why:** A second client (the plugin, a CI tool, HyperRoute) needs a protocol that does not
 change without notice.
@@ -2733,7 +2737,7 @@ change without notice.
 **Done when:** The schema step is green in CI, and the plugin uses only messages that are in the
 specification.
 
-#### 42. Each check declares its reach
+#### 42. Each check declares its reach (in progress)
 
 **Why:** Items 7 to 20 and 52 to 103 add checks after the incremental engine exists. A new check
 with an incorrect reach gives old findings after an edit.
@@ -2749,7 +2753,7 @@ with an incorrect reach gives old findings after an edit.
 **Done when:** The test covers each finding type in `TYPES`, and [AGENTS.md](../AGENTS.md) says
 that a new check adds its reach.
 
-#### 43. Incremental connectivity
+#### 43. Incremental connectivity (in progress)
 
 **Why:** After item 8, an edit to one track changes the clusters of one or two nets. A full
 connectivity pass on Jetson costs more than the 50 ms target of item 16.
@@ -2766,7 +2770,12 @@ step.
 **Done when:** The differential test is green, and the connectivity time for one moved track on
 Jetson is recorded.
 
-#### 44. Incremental creepage
+#### 44. Incremental creepage (in progress)
+
+The session keeps the board surface and the search results for each pair.
+The edit tests compare the reports with a new check in both models.
+The private CI job compares the reports after it moves one track on a copy
+of the board. The job gives only times and counts.
 
 **Why:** Creepage is the slowest check: 49 s on the MPS board in KiCad's model (item 15). An
 edit far from the high-voltage nets changes no path.
@@ -2783,7 +2792,7 @@ a fresh run, in the two models.
 **Done when:** The differential test is green, and the time for one moved track on the MPS board
 is recorded (summary numbers only).
 
-#### 45. A zone refill as an edit
+#### 45. A zone refill as an edit (in progress)
 
 **Why:** A refill in KiCad writes each fill again. Most islands do not change, but all their
 text moves.
@@ -2798,7 +2807,7 @@ fresh run.
 **Done when:** The differential test is green. *Target:* a Jetson refill with one changed island
 gives a report in 100 ms or less.
 
-#### 46. The live board through the IPC API, with no save
+#### 46. The live board through the IPC API, with no save (in progress)
 
 **Why:** *Hypothesis.* `Board.get_as_string()` of KiCad 10's IPC API gives the board as it is in
 the editor, with the edits that are not saved. A review of the protocol by a third party says
@@ -2814,7 +2823,7 @@ so; KiCad's source was not read. It can fail if the call is slower than a save.
 
 **Done when:** The two times are in `BENCHMARKS.md`, and the plugin uses the faster path.
 
-#### 47. The plugin as an IPC plugin
+#### 47. The plugin as an IPC plugin (in progress)
 
 **Why:** KiCad 11 removes the SWIG `pcbnew` module (KiCad's `kicad-python` repository says so).
 The plugin is a SWIG action plugin.
@@ -2831,7 +2840,7 @@ answer.
 
 **Done when:** The plugin runs a check in KiCad 10 and in KiCad 11.0.0-rc1 with no SWIG module.
 
-#### 48. Findings as markers in the editor
+#### 48. Findings as markers in the editor (in progress)
 
 **Why:** *Hypothesis.* KiCad 10's API call `InjectDrcError` makes a marker with a message, a
 position and item ids. KiCad's own DRC run removes such a marker. The same third-party review
@@ -2848,7 +2857,7 @@ board.
 **Done when:** A finding selected in the list selects its items in the editor, and the result of
 the trial is in `ROADMAP.md`.
 
-#### 49. Checks in the background
+#### 49. Checks in the background (in progress)
 
 **Why:** The IPC API sends no message when the board changes (stated by the same review). The
 user must start each check.
@@ -2881,7 +2890,7 @@ Manager (PCM) installs a ZIP file with `metadata.json`, `plugins/` and `resource
 **Done when:** The release workflow builds the archive and its SHA-256, and the check tool
 passes on the three systems.
 
-#### 51. A benchmark of the edit loop
+#### 51. A benchmark of the edit loop (in progress)
 
 **Why:** Item 16 has one target for one edit. A user makes many types of edit.
 
@@ -3165,7 +3174,8 @@ are several paths, the selected items can differ. HyperDRC marks the check
 incomplete if changing the order of the neighbours changes the answer
 to a call that the rule evaluates. Pad pairs in each connected component
 share one order. Disconnected components are checked independently.
-Other orders can still give different results. See item 73.
+If eight competing nodes or 24 trials do not suffice, calls on that
+component can also make the report incomplete. See item 73.
 
 **Do:**
 - Read that file at the tag.
@@ -4236,7 +4246,7 @@ counts, not from the list. A run without the options gives the same report as be
   exclusions are asked for. If a run asks for exclusions and leaves out a finding whose exclusion is
   not confirmed, the run is not complete.
 
-#### 109. A C interface for callers in one process
+#### 109. A C interface for callers in one process (in progress)
 
 **Why:** HyperRoute does a DRC of each board that it routes. It starts a process now. The serve
 mode of item 16 keeps a board in memory, but a caller in the same process needs no pipe.
@@ -4382,10 +4392,19 @@ and `npth_via_clearance`. The limit stayed at 2,963. Compared with the
 251-board baseline, `board.cpp` and `graphic.cpp` each had one more unrun
 line, and `drc.cpp` and `kicad_marker.cpp` each had one fewer.
 
+**Batch 6 and W11 on 2026-12-30.** With GCC 13.3.0 on Ubuntu 24.04
+x86-64, the 270 boards did not run 4,961 of 28,455 lines (17.4%).
+The previous limit was 2,742. The comparison starts a new process for each
+board. No board can send a second request, change a file between checks
+or call the C API. The increase includes 933 lines in the board reader,
+560 in the checker, 245 in the C API and 214 in connectivity. The edit,
+protocol and C API tests use separate counters.
+
 **Remaining work.** Keep the report, severity and schematic comparisons.
 In Batch 5, test a width of 250 µm on
 `creep_slot` and `creep_notch`. Also test pollution degree 2 on `creep_slot`.
-Keep these runs in Batch 6. Exclude the counters from unit tests of the APIs.
+Batch 6 uses the board geometry from `5f07aab`. Add these runs when Batch 5
+is present. Exclude the counters from unit tests of the APIs.
 Verify the job summary and the measured limit after each batch.
 
 - *The number.* On `ba539fc`, the 13 demo boards and 57 test boards did not run 1,406 of 8,026

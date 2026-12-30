@@ -81,8 +81,10 @@ Items 1 to 20 (planned 2026-11-18):
 - **E. Courtyards** (13, in progress). All five courtyard types and the
   `courtyard_clearance` custom rule matched KiCad on the public boards.
   The new `fuzz_courtyard` step still needs a successful run in CI.
-- **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
-  top of it, and a measured answer on KiCad's IPC API.
+- **G. The edit loop** (16, 17, in progress). The checker can reuse data
+  between edits in `--watch` and `--serve`. Both plugins use the
+  [serve protocol](PROTOCOL.md). Test the combined plugins in the editor
+  on Lee's machine before you close items 17 and 46 to 49.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
@@ -108,7 +110,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
-  and Content Manager.
+  and Content Manager. The checker now reuses creepage paths after local edits
+  in both models. Item 44 still needs the private one-track timing from CI.
 - **L. Board and item checks** (52 to 63): scope map of all 67 KiCad finding types (see below),
   track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`,
   in progress pending tests of pre-KiCad-6 `Edge.Cuts` arcs),

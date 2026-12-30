@@ -14,12 +14,14 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import bench  # noqa: E402
 import bench_history as bh  # noqa: E402
+import edit_bench  # noqa: E402
 
 COUNTS = {"video": 1000000, "vme-wren": 20000000, "jetson-agx-thor-baseboard": 30000000}
 PROFILE = "# callgrind format\nversion: 1\nevents: Ir\nsummary: %d\n\nfn=(1) main\n0 5\n\ntotals: %d\n"
@@ -42,6 +44,8 @@ class Tools:
             return subprocess.CompletedProcess(cmd, 0, "%s 1.2\nmore\n" % cmd[0], "")
         if cmd[0] == "git":
             return subprocess.CompletedProcess(cmd, 0, "abc123\n", "")
+        if cmd[0] == "sysctl":
+            return subprocess.CompletedProcess(cmd, 0, "test processor\n", "")
         if cmd[0] == "cc":
             return subprocess.CompletedProcess(cmd, self.cc_rc, "", "cc: bad")
         n = self.counts[os.path.splitext(os.path.basename(cmd[cmd.index("--input") + 1]))[0]]
@@ -120,7 +124,10 @@ class MeasureTests(Case):
         n = bh.count_instructions("hd", "/d/video.kicad_pcb", self.path("p"), run)
         self.assertEqual(n, COUNTS["video"])
         cmd = run.calls[0]
-        self.assertEqual(cmd[:4], ["valgrind", "--tool=callgrind", "--callgrind-out-file=" + self.path("p"), "hd"])
+        self.assertEqual(cmd[:2], ["valgrind", "--tool=callgrind"])
+        self.assertTrue(cmd[2].startswith("--callgrind-out-file="))
+        self.assertNotEqual(cmd[2].split("=", 1)[1], self.path("p"))
+        self.assertEqual(cmd[3], "hd")
         self.assertEqual(cmd[-2:], ["--threads", "1"])
         self.assertIn("--creepage-kicad", cmd)
         self.assertTrue(os.path.exists(self.path("p")))  # kept, to find the cause of a slowdown
@@ -344,6 +351,348 @@ class SelfTestTests(Case):
             self.assertEqual((p.returncode, p.stderr), (0, ""))
 
 
+class EditRecordTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.rec = self.path("perf.json")
+        self.edits = self.path("edit-bench.json")
+        self.args = ["record", "--hyperdrc", "hd", "--bench", self.path("bench.json"),
+                     "--edit-bench", self.edits, "--out", self.rec, "--profiles", self.path("prof"),
+                     "--demos", self.demos]
+
+        def measure(binary, path, repeats, **kwargs):
+            name = os.path.splitext(os.path.basename(path))[0]
+            offset = 10 if name == "vme-wren" else 0
+            edits = {}
+            for i, kind in enumerate(edit_bench.EDIT_TYPES):
+                edits[kind] = edit_bench.summarize_samples([
+                    {"wall_ms": offset + i + n, "check_ms": n, "total_ms": n + 1, "complete": n >= i}
+                    for n in range(repeats)])
+            return {"board": name, "initial": {"exit_code": 2, "complete": True}, "edits": edits}
+
+        with mock.patch.object(edit_bench, "DEMO_ROOTS", [self.demos]), \
+                mock.patch.object(edit_bench, "benchmark_board", side_effect=measure), redirect_stdout(io.StringIO()):
+            self.assertEqual(edit_bench.main(["--hyperdrc", __file__, "--demos", "--threads", "8", "--repeats", "3",
+                                              "--json", self.edits], runner=Tools()), 0)
+        with open(self.edits, encoding="utf-8") as f:
+            self.data = json.load(f)
+
+    def test_record_includes_both_demos_and_keeps_the_count_gate(self):
+        self.assertEqual(self.main(*self.args)[0], 0)
+        record = bh.load(self.rec, "record")
+        self.assertEqual(record["edit_loop"], {"schema_version": 1, "threads": 8, "repeats": 3,
+                                               "boards": self.data["bench_record"]})
+        boards = record["edit_loop"]["boards"]
+        self.assertEqual(set(boards), {"jetson-agx-thor-baseboard", "vme-wren"})
+        for edits in boards.values():
+            self.assertEqual(set(edits), {"move_track", "add_via", "delete_footprint", "zone_refill"})
+            for count, kind in enumerate(edit_bench.EDIT_TYPES):
+                self.assertEqual(edits[kind]["incomplete_samples"], count)
+        self.assertEqual(boards["vme-wren"]["zone_refill"]["wall_p95_ms"], 14.9)
+        self.assertEqual(boards["jetson-agx-thor-baseboard"]["move_track"]["wall_median_ms"], 1)
+        legacy = self.record()
+        self.assertNotIn("edit_loop", legacy)
+        self.assertEqual(record["stage_seconds"], legacy["stage_seconds"])
+        self.assertEqual(bh.updated_budget(record, None), bh.updated_budget(legacy, None))
+        budget = self.write("budget.json", bh.updated_budget(legacy, None))
+        self.assertEqual(self.main("check", "--record", self.rec, "--budget", budget)[0], 0)
+        self.write("perf.json", self.scaled(record, 1.05, "video"))
+        self.assertEqual(self.main("check", "--record", self.rec, "--budget", budget)[0], 1)
+
+    def test_short_commit_and_server_without_total_times(self):
+        self.data["commit"] = "abc"
+        self.data.pop("bench_record")
+        stats = self.data["boards"][0]["edits"]["move_track"]
+        stats.update(total_ms=None, total_median_ms=None, total_p95_ms=None)
+        self.write("edit-bench.json", self.data)
+        self.assertEqual(self.main(*self.args)[0], 0)
+        self.assertEqual(bh.load(self.rec, "record")["edit_loop"]["boards"], edit_bench.to_bench_record(self.data))
+
+    def assert_rejected(self):
+        self.write("perf.json", {"stale": True})
+        run = Tools()
+        rc, _, err = self.main(*self.args, runner=run)
+        self.assertEqual(rc, 2)
+        self.assertIn("edit times", err)
+        self.assertFalse(os.path.exists(self.rec))
+        self.assertFalse(any(cmd[0] == "valgrind" for cmd in run.calls))
+
+    def test_empty_incomplete_duplicate_or_stale_input(self):
+        os.remove(self.edits)
+        self.assert_rejected()
+        with open(self.edits, "w", encoding="utf-8"):
+            pass
+        self.assert_rejected()
+        first, second = self.data["boards"]
+        for field, value in (("boards", []), ("boards", [first]), ("boards", [second, second]),
+                             ("boards", [first, dict(second, edits={})]), ("schema_version", 2),
+                             ("commit", "fff"), ("repeats", 0), ("threads", True), ("bench_record", {})):
+            with self.subTest(field=field, value=value):
+                self.write("edit-bench.json", dict(self.data, **{field: value}))
+                self.assert_rejected()
+
+    def test_bad_samples_or_summary(self):
+        self.data.pop("bench_record")
+        for field, value in (("samples", 0), ("wall_ms", []), ("check_ms", [0, -1, 2]),
+                             ("total_ms", None), ("wall_p95_ms", float("inf")), ("check_median_ms", True),
+                             ("wall_median_ms", float("nan")), ("total_p95_ms", 42)):
+            with self.subTest(field=field, value=value):
+                data = copy.deepcopy(self.data)
+                data["boards"][1]["edits"]["add_via"][field] = value
+                self.write("edit-bench.json", data)
+                self.assert_rejected()
+
+    def test_missing_malformed_or_inconsistent_completion(self):
+        def reject(data):
+            self.write("edit-bench.json", data)
+            runner = Tools()
+            rc, _, err = self.main(*self.args, runner=runner)
+            self.assertEqual(rc, 2)
+            self.assertIn("edit times", err)
+            self.assertEqual(runner.calls, [])
+
+        for bad in (False, 0.0, 1, None):
+            data = copy.deepcopy(self.data)
+            name = data["boards"][0]["board"]
+            data["bench_record"][name]["move_track"]["incomplete_samples"] = bad
+            reject(data)
+        self.data.pop("bench_record")
+        for field, bad in (("complete", None), ("complete", True), ("complete", [True, False]),
+                           ("complete", [1, True, True]), ("complete", [True, True, False]),
+                           ("incomplete_samples", False), ("incomplete_samples", 0.0),
+                           ("incomplete_samples", 3), ("incomplete_samples", None)):
+            data = copy.deepcopy(self.data)
+            stats = data["boards"][0]["edits"]["move_track"]
+            if bad is None:
+                del stats[field]
+            else:
+                stats[field] = bad
+            with self.subTest(field=field, bad=bad):
+                reject(data)
+        for code, flag in ((2, "true"), (0, False), (3, True), (2.0, True)):
+            self.data["boards"][0]["initial"] = {"exit_code": code, "complete": flag}
+            reject(self.data)
+
+    def test_edit_board_in_another_folder_is_an_input_even_when_samples_are_bad(self):
+        board = self.write("copy.kicad_pcb", {})
+        project = self.write("copy.kicad_pro", {"project": True})
+        self.data["boards"][0]["path"] = board
+        for repeats in (3, 0):
+            self.write("edit-bench.json", dict(self.data, repeats=repeats))
+            runner = Tools()
+            rc, _, err = self.main(*self.args, "--out", project, runner=runner)
+            self.assertEqual(rc, 2)
+            self.assertIn("cannot overwrite", err)
+            self.assertEqual(runner.calls, [])
+            self.assertEqual(json.loads(Path(project).read_text()), {"project": True})
+
+    def test_record_and_profiles_cannot_overwrite_the_edit_file(self):
+        os.link(self.edits, self.rec)
+        self.assertEqual(self.main(*self.args)[0], 2)
+        self.assertTrue(os.path.samefile(self.edits, self.rec))
+        os.unlink(self.rec)
+        os.mkdir(self.path("prof"))
+        profile = self.path("prof", "video.callgrind")
+        os.rename(self.edits, profile)
+        self.assertEqual(self.main(*self.args, "--edit-bench", profile)[0], 2)
+        with open(profile, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), self.data)
+
+
+class RecordPathTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.exe = self.write("hd", {"binary": True})
+        self.rec = self.path("perf.json")
+        self.stage = self.path("bench.json")
+        self.prof = self.path("prof")
+        self.profile = self.path("prof", "video.callgrind")
+        self.args = ["record", "--hyperdrc", self.exe, "--bench", self.stage,
+                     "--profiles", self.prof, "--demos", self.demos, "--out", self.rec]
+        self.boards = bench.demo_boards([self.demos])
+        for board in self.boards:
+            bh.write_json(board.replace(".kicad_pcb", ".kicad_dru"), {"rules": board})
+
+    def reject(self, *args):
+        runner = Tools()
+        rc, _, err = self.main(*self.args, *args, runner=runner)
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(runner.calls, [])
+        return err
+
+    def test_every_board_project_rules_and_measurement_is_reserved(self):
+        os.mkdir(self.prof)
+        for source in [self.exe, self.stage] + [p for b in self.boards for p in bh.board_files(b)]:
+            with self.subTest(source=source):
+                before = Path(source).read_bytes()
+                self.assertIn("cannot overwrite", self.reject("--out", source))
+                for alias in (self.rec, self.profile):
+                    os.link(source, alias)
+                    self.assertIn("cannot overwrite", self.reject())
+                    self.assertTrue(os.path.samefile(alias, source))
+                    os.unlink(alias)
+                self.assertEqual(Path(source).read_bytes(), before)
+        self.assertIn("cannot overwrite", self.reject("--out", self.profile))
+
+    def test_absent_sidecar_and_its_directory_are_reserved(self):
+        sidecar = self.boards[-1].replace(".kicad_pcb", ".kicad_dru")
+        os.remove(sidecar)
+        for path in (sidecar, os.path.join(os.path.dirname(sidecar), ".", os.path.basename(sidecar))):
+            self.assertIn("cannot overwrite", self.reject("--out", path))
+        self.assertIn("cannot overwrite", self.reject("--profiles", os.path.join(sidecar, "nested")))
+        self.assertIn("cannot overwrite", self.reject("--profiles", os.path.join(sidecar, "..", "nested")))
+        self.assertFalse(os.path.lexists(sidecar))
+        self.assertFalse(os.path.exists(self.prof))
+
+    def test_protect_the_executable_found_on_path(self):
+        with mock.patch.object(shutil, "which", return_value=self.exe):
+            self.assertIn("cannot overwrite", self.reject("--hyperdrc", "hd", "--out", self.exe))
+        self.assertTrue(os.path.isfile(self.exe))
+
+    def test_symbolic_links_and_missing_targets(self):
+        os.mkdir(self.prof)
+        board = self.boards[0]
+        sidecar = board.replace(".kicad_pcb", ".kicad_dru")
+        os.remove(sidecar)
+        try:
+            os.symlink(board, self.profile)
+        except OSError:
+            self.skipTest("symbolic links unavailable")
+        self.assertIn("cannot overwrite", self.reject())
+        self.assertTrue(os.path.islink(self.profile))
+        os.unlink(self.profile)
+        os.symlink(sidecar, self.rec)
+        self.assertIn("cannot overwrite", self.reject())
+        self.assertTrue(os.path.islink(self.rec))
+        self.assertFalse(os.path.exists(sidecar))
+
+    def test_missing_or_invalid_inputs_do_not_delete_boards_or_start_tools(self):
+        board = self.boards[0]
+        before = Path(board).read_bytes()
+        for flag in ("--bench", "--edit-bench"):
+            for path in (self.path("missing"), self.write("bad.json", {})):
+                self.reject(flag, path, "--out", board)
+                self.assertEqual(Path(board).read_bytes(), before)
+                self.assertIn("cannot read", self.reject(flag, path))
+        os.remove(self.boards[-1])
+        self.assertIn("not installed", self.reject("--out", board))
+        self.assertEqual(Path(board).read_bytes(), before)
+        self.assertFalse(os.path.exists(self.prof))
+
+    def test_malformed_stage_rows_are_rejected_before_measurement(self):
+        for rows in (None, ["wrong"], [{"path": 5}], [{"hyperdrc_timing": {"total": 1.5}}]):
+            self.write("bench.json", {"rows": rows})
+            self.assertIn("cannot read", self.reject())
+
+    def test_unreadable_input_and_path_errors_stop_before_tools(self):
+        source = self.boards[-1].replace(".kicad_pcb", ".kicad_pro")
+        real_open = open
+
+        def fail_read(name, *args, **kwargs):
+            if name == source:
+                raise PermissionError("blocked read")
+            return real_open(name, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=fail_read):
+            self.assertIn("blocked read", self.reject())
+        with mock.patch.object(os.path, "samefile", side_effect=PermissionError("blocked stat")):
+            self.assertIn("blocked stat", self.reject())
+        self.assertFalse(os.path.exists(self.prof))
+
+    def test_also_protect_other_demos_and_boards_in_stage_times(self):
+        board = self.write("extra.kicad_pcb", {})
+        self.write("bench.json", {"rows": self.rows + [{"board": "extra", "path": board}]})
+        self.assertIn("cannot overwrite", self.reject("--out", board))
+        extra = self.path("demos", "ecc83", "ecc83-pp.kicad_pcb")
+        os.makedirs(os.path.dirname(extra))
+        bh.write_json(extra, {})
+        self.assertIn("cannot overwrite", self.reject("--out", extra))
+
+    def test_late_links_never_receive_the_profile_or_record(self):
+        source = self.boards[-1].replace(".kicad_pcb", ".kicad_pro")
+        before = Path(source).read_bytes()
+        os.mkdir(self.prof)
+        for when, alias in (("git", self.profile), ("measure", self.profile),
+                            ("measure", self.path("prof", "vme-wren.callgrind")), ("version", self.rec)):
+            tools = Tools()
+
+            def redirect(cmd, **kwargs):
+                first = "--tool=callgrind" in cmd and cmd[cmd.index("--input") + 1].endswith("video.kicad_pcb")
+                if ((when == "git" and cmd[0] == "git") or (when == "measure" and first) or
+                        (when == "version" and cmd[0] == "c++")):
+                    os.link(source, alias)
+                return tools(cmd, **kwargs)
+
+            with self.subTest(when=when, alias=alias):
+                rc, _, err = self.main(*self.args, runner=redirect)
+                self.assertEqual(rc, 2, err)
+                self.assertIn("cannot overwrite", err)
+                self.assertTrue(os.path.samefile(source, alias))
+                self.assertEqual(Path(source).read_bytes(), before)
+                if when == "git":
+                    self.assertEqual([cmd[0] for cmd in tools.calls], ["git"])
+                os.unlink(alias)
+        # A normal rerun replaces stale profiles and writes a usable record.
+        self.assertEqual(self.main(*self.args)[0], 0)
+        self.assertEqual(bh.load(self.rec, "record")["boards"]["video"]["instructions"], COUNTS["video"])
+        self.assertEqual(bh.parse_callgrind(Path(self.profile).read_text()), COUNTS["video"])
+
+    def test_link_created_at_the_final_open_cannot_truncate_an_input(self):
+        source = self.boards[0]
+        before = Path(source).read_bytes()
+        real_open = open
+        for target in (self.profile, self.rec):
+            def insert_link(path, mode="r", **kw):
+                if path == target and mode.startswith("x"):
+                    os.link(source, target)
+                return real_open(path, mode, **kw)
+
+            with mock.patch("builtins.open", side_effect=insert_link):
+                self.assertEqual(self.main(*self.args)[0], 2)
+            self.assertTrue(os.path.samefile(source, target))
+            self.assertEqual(Path(source).read_bytes(), before)
+            os.unlink(target)
+
+    def test_count_cannot_replace_its_own_board(self):
+        runner = Tools()
+        with self.assertRaisesRegex(bh.PerfError, "cannot overwrite"):
+            bh.count_instructions(self.exe, self.boards[0], self.boards[0], runner)
+        self.assertFalse(runner.calls)
+        os.remove(self.boards[0])
+        with self.assertRaises(FileNotFoundError):
+            bh.inputs_digest(self.boards[0])
+
+    def test_input_change_during_callgrind_cannot_certify_a_count(self):
+        tools = Tools()
+
+        def change(cmd, **kwargs):
+            if "--tool=callgrind" in cmd:
+                Path(cmd[cmd.index("--input") + 1]).write_text("changed")
+            return tools(cmd, **kwargs)
+
+        rc, _, err = self.main(*self.args, runner=change)
+        self.assertEqual(rc, 2)
+        self.assertIn("inputs changed", err)
+        self.assertFalse(os.path.exists(self.rec))
+
+    def test_earlier_board_must_still_match_at_publication(self):
+        rules = Path(self.demos, "video", "video.kicad_dru")
+        for when in ("vme-wren", "c++", "valgrind"):
+            tools = Tools()
+
+            def change(cmd, **kwargs):
+                if ("--input" in cmd and Path(cmd[cmd.index("--input") + 1]).stem == when
+                        or "--version" in cmd and cmd[0] == when):
+                    rules.write_text(when)
+                return tools(cmd, **kwargs)
+
+            with self.subTest(when=when):
+                rc, _, err = self.main(*self.args, "--jobs", "1", runner=change)
+                self.assertEqual(rc, 2)
+                self.assertIn("video: board inputs changed", err)
+                self.assertFalse(os.path.exists(self.rec))
+
+
 class MainTests(Case):
     def test_the_whole_sequence(self):
         rec, bud = self.path("perf.json"), self.path("budget.json")
@@ -431,9 +780,13 @@ class RepositoryTests(unittest.TestCase):
         at = [job.index("bench_history.py " + c) for c in ("record", "check", "self-test")]
         self.assertEqual(at, sorted(at))
         self.assertGreater(at[0], job.index("--json bench.json"))
+        edits = job[job.index("python3 tools/edit_bench.py"):at[0]]
+        self.assertIn("--demos", edits)
+        self.assertIn("--json edit-bench.json", edits)
+        self.assertIn("--edit-bench edit-bench.json", job[at[0]:at[1]])
         self.assertNotIn("continue-on-error", job)
         upload = job[job.index("upload-artifact"):]
-        for name in ("perf.json", "perf-out/"):
+        for name in ("perf.json", "perf-out/", "edit-bench.json"):
             self.assertIn(name, upload)
 
 

@@ -1,0 +1,495 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hyperdrc.org/schema/report.schema.json",
+  "title": "HyperDRC Report",
+  "description": "JSON report written by hyperdrc --report and by hyperdrc --serve check replies.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "hyperdrc_version",
+    "source",
+    "file_version",
+    "units",
+    "seconds",
+    "threads",
+    "stats",
+    "rules",
+    "custom_rules",
+    "counts",
+    "notes",
+    "violations"
+  ],
+  "properties": {
+    "hyperdrc_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string"
+    },
+    "file_version": {
+      "type": "string"
+    },
+    "units": {
+      "const": "mm"
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "threads": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "timing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "map_file",
+        "scan",
+        "parse",
+        "build_board",
+        "read_fills",
+        "read_rules",
+        "connectivity",
+        "area_classes",
+        "build_shapes",
+        "broad_phase",
+        "narrow_phase",
+        "zones",
+        "single_item_checks",
+        "keepouts",
+        "creepage",
+        "sort",
+        "write"
+      ],
+      "properties": {
+        "total": { "type": "number", "minimum": 0 },
+        "map_file": { "type": "number", "minimum": 0 },
+        "scan": { "type": "number", "minimum": 0 },
+        "parse": { "type": "number", "minimum": 0 },
+        "build_board": { "type": "number", "minimum": 0 },
+        "read_fills": { "type": "number", "minimum": 0 },
+        "read_rules": { "type": "number", "minimum": 0 },
+        "read_netlist": { "type": "number", "minimum": 0 },
+        "connectivity": { "type": "number", "minimum": 0 },
+        "area_classes": { "type": "number", "minimum": 0 },
+        "build_shapes": { "type": "number", "minimum": 0 },
+        "broad_phase": { "type": "number", "minimum": 0 },
+        "narrow_phase": { "type": "number", "minimum": 0 },
+        "zones": { "type": "number", "minimum": 0 },
+        "single_item_checks": { "type": "number", "minimum": 0 },
+        "dangling": { "type": "number", "minimum": 0 },
+        "keepouts": { "type": "number", "minimum": 0 },
+        "courtyards": { "type": "number", "minimum": 0 },
+        "creepage": { "type": "number", "minimum": 0 },
+        "schematic_parity": { "type": "number", "minimum": 0 },
+        "sort": { "type": "number", "minimum": 0 },
+        "write": { "type": "number", "minimum": 0 }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "track_items",
+        "vias",
+        "track_joints_unchecked",
+        "track_lengths_unchecked",
+        "outline_items",
+        "shapes",
+        "pairs_tested",
+        "footprints",
+        "pads",
+        "zones",
+        "zones_not_checked",
+        "creepage_pairs",
+        "creepage_searches"
+      ],
+      "properties": {
+        "track_items": { "type": "integer", "minimum": 0 },
+        "vias": { "type": "integer", "minimum": 0 },
+        "track_joints_unchecked": { "type": "integer", "minimum": 0 },
+        "net_lengths_unchecked": { "type": "integer", "minimum": 0 },
+        "pair_gaps_unchecked": { "type": "integer", "minimum": 0 },
+        "pair_lengths_unchecked": { "type": "integer", "minimum": 0 },
+        "track_lengths_unchecked": { "type": "integer", "minimum": 0 },
+        "annular_widths_unchecked": { "type": "integer", "minimum": 0 },
+        "texts": { "type": "integer", "minimum": 0 },
+        "graphics": { "type": "integer", "minimum": 0 },
+        "copper_graphics_not_checked": { "type": "integer", "minimum": 0 },
+        "items_not_checked": { "type": "integer", "minimum": 0 },
+        "text_thickness_unchecked": { "type": "integer", "minimum": 0 },
+        "outline_items": { "type": "integer", "minimum": 0 },
+        "shapes": { "type": "integer", "minimum": 0 },
+        "pairs_tested": { "type": "integer", "minimum": 0 },
+        "footprints": { "type": "integer", "minimum": 0 },
+        "pads": { "type": "integer", "minimum": 0 },
+        "zones": { "type": "integer", "minimum": 0 },
+        "zones_not_checked": { "type": "integer", "minimum": 0 },
+        "parity_unchecked": { "type": "integer", "minimum": 0 },
+        "pads_not_checked": { "type": "integer", "minimum": 0 },
+        "net_ties_not_checked": { "type": "integer", "minimum": 0 },
+        "courtyards_not_checked": { "type": "integer", "minimum": 0 },
+        "creepage_pairs": { "type": "integer", "minimum": 0 },
+        "creepage_searches": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "clearance",
+        "min_clearance",
+        "min_track_width",
+        "min_via_diameter",
+        "min_drill",
+        "min_annular",
+        "hole_to_hole",
+        "hole_clearance",
+        "edge_clearance"
+      ],
+      "properties": {
+        "clearance": { "type": "number", "minimum": 0 },
+        "min_clearance": { "type": "number", "minimum": 0 },
+        "min_text_height": { "type": "number", "minimum": 0 },
+        "min_text_thickness": { "type": "number", "minimum": 0 },
+        "min_track_width": { "type": "number", "minimum": 0 },
+        "min_via_diameter": { "type": "number", "minimum": 0 },
+        "min_drill": { "type": "number", "minimum": 0 },
+        "min_annular": { "type": "number", "minimum": 0 },
+        "hole_to_hole": { "type": "number", "minimum": 0 },
+        "hole_clearance": { "type": "number", "minimum": 0 },
+        "edge_clearance": { "type": "number", "minimum": 0 }
+      }
+    },
+    "custom_rules": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "complete", "errors", "rules"],
+          "properties": {
+            "file": { "type": "string" },
+            "complete": { "type": "boolean" },
+            "errors": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "line", "status", "why"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "line": { "type": "integer", "minimum": 0 },
+                  "severity": {
+                    "enum": ["error", "warning", "ignore", "exclusion"]
+                  },
+                  "from_to": { "type": "boolean" },
+                  "status": {
+                    "enum": ["applied", "partly applied", "not applied", "not checked"]
+                  },
+                  "why": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checked", "not_checked"],
+      "properties": {
+        "checked": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/violation_type" }
+        },
+        "not_checked": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/violation_type" }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/violation_type" },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "max_per_type": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "removed": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/violation_type" },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "new", "known"],
+      "properties": {
+        "file": { "type": "string" },
+        "new": { "type": "integer", "minimum": 0 },
+        "known": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "exclusions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["in_project", "excluded", "unconfirmed"],
+      "properties": {
+        "in_project": { "type": "integer", "minimum": 0 },
+        "excluded": { "type": "integer", "minimum": 0 },
+        "unconfirmed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "included_severities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["error", "warning", "exclusion"]
+      }
+    },
+    "severity_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "error": { "type": "integer", "minimum": 0 },
+        "warning": { "type": "integer", "minimum": 0 },
+        "exclusion": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "split_clusters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["net", "items"],
+        "properties": {
+          "net": { "type": "string" },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" }
+          },
+          "zone_links": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "violations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "severity",
+          "actual",
+          "gap",
+          "required",
+          "layer",
+          "pos",
+          "rule",
+          "description",
+          "items"
+        ],
+        "if": { "properties": { "type": { "enum": ["missing_tuning_profile", "missing_footprint"] } } },
+        "then": { "properties": { "items": { "maxItems": 0 } } },
+        "else": {
+          "if": { "properties": { "type": { "const": "invalid_outline" } } },
+          "then": {},
+          "else": { "properties": { "items": { "minItems": 1 } } }
+        },
+        "properties": {
+          "type": { "$ref": "#/$defs/violation_type" },
+          "severity": {
+            "enum": ["error", "warning", "exclusion"]
+          },
+          "known": { "type": "boolean" },
+          "excluded": { "type": "boolean" },
+          "comment": { "type": "string" },
+          "exclusion_unconfirmed": { "type": "boolean" },
+          "exclusion_rule_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "actual": { "type": "number" },
+          "gap": { "type": "number" },
+          "required": { "type": "number" },
+          "layer": { "type": "string" },
+          "pos": { "$ref": "#/$defs/point" },
+          "rule": { "type": "string" },
+          "rule_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "message": { "type": "string" },
+          "net_class": { "type": "string" },
+          "tuning_profile": { "type": "string" },
+          "ignored_spokes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "path": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/point" }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "net", "layer", "uuid", "line"],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "track",
+                    "arc",
+                    "via",
+                    "board",
+                    "graphic",
+                    "text",
+                    "edge",
+                    "pad",
+                    "zone",
+                    "footprint",
+                    "gr_line",
+                    "gr_arc",
+                    "gr_circle",
+                    "gr_rect",
+                    "gr_poly",
+                    "gr_curve",
+                    "gr_text",
+                    "gr_text_box",
+                    "fp_line",
+                    "fp_arc",
+                    "fp_circle",
+                    "fp_rect",
+                    "fp_poly",
+                    "fp_curve",
+                    "fp_text",
+                    "fp_text_box",
+                    "property",
+                    "dimension",
+                    "table",
+                    "table_cell",
+                    "barcode",
+                    "target"
+                  ]
+                },
+                "net": { "type": "string" },
+                "layer": { "type": "string" },
+                "uuid": { "type": "string" },
+                "line": { "type": "integer", "minimum": 0 },
+                "kicad_unnamed": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "point": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "violation_type": {
+      "enum": [
+        "annular_width",
+        "assertion_failure",
+        "clearance",
+        "copper_edge_clearance",
+        "courtyards_overlap",
+        "creepage",
+        "diff_pair_gap_out_of_range",
+        "diff_pair_uncoupled_length_too_long",
+        "drill_out_of_range",
+        "duplicate_footprints",
+        "extra_footprint",
+        "footprint",
+        "footprint_filters_mismatch",
+        "footprint_symbol_field_mismatch",
+        "footprint_symbol_mismatch",
+        "footprint_type_mismatch",
+        "hole_clearance",
+        "hole_to_hole",
+        "holes_co_located",
+        "invalid_outline",
+        "isolated_copper",
+        "item_on_disabled_layer",
+        "items_not_allowed",
+        "length_out_of_range",
+        "malformed_courtyard",
+        "microvia_drill_out_of_range",
+        "mirrored_text_on_front_layer",
+        "missing_courtyard",
+        "missing_footprint",
+        "missing_tuning_profile",
+        "net_conflict",
+        "nonmirrored_text_on_back_layer",
+        "npth_inside_courtyard",
+        "padstack",
+        "padstack_invalid",
+        "pth_inside_courtyard",
+        "shorting_items",
+        "skew_out_of_range",
+        "starved_thermal",
+        "text_height",
+        "text_on_edge_cuts",
+        "text_thickness",
+        "through_hole_pad_without_hole",
+        "too_many_vias",
+        "track_angle",
+        "track_dangling",
+        "track_not_centered_on_via",
+        "track_on_post_machined_layer",
+        "track_segment_length",
+        "track_width",
+        "tracks_crossing",
+        "unconnected_items",
+        "via_dangling",
+        "via_diameter"
+      ]
+    }
+  }
+}

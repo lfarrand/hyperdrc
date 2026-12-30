@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hyperdrc.org/schema/serve-request.schema.json",
+  "title": "HyperDRC Serve Client Request (Version 1)",
+  "description": "One JSON Lines request sent by a client to hyperdrc --serve on stdin.",
+  "$defs": {
+    "sidecar": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$"
+    }
+  },
+  "oneOf": [
+    {
+      "title": "hello",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "version"],
+      "properties": {
+        "op": { "const": "hello" },
+        "version": {
+          "type": "integer",
+          "const": 1
+        }
+      }
+    },
+    {
+      "title": "check",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "input"],
+      "properties": {
+        "op": { "const": "check" },
+        "input": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        }
+      }
+    },
+    {
+      "title": "check_text",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "bytes", "project", "rules"],
+      "properties": {
+        "op": { "const": "check_text" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+        "project": { "$ref": "#/$defs/sidecar" },
+        "rules": { "$ref": "#/$defs/sidecar" }
+      }
+    },
+    {
+      "title": "quit",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "op": { "const": "quit" }
+      }
+    }
+  ]
+}

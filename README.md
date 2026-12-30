@@ -36,7 +36,8 @@ connection for each link needed to join the clusters. Board graphics connect
 tracks, vias, pads and zone fills on the same copper layer.
 A `fromTo()` rule can select different paths in KiCad. If changing the order
 of the neighbours changes the answer to a call that a rule evaluates, HyperDRC marks
-the check incomplete. When two tracks near a pour can query the same area
+the check incomplete. It also marks the check incomplete if the search
+reaches its limit and a rule uses an uncertain result. When two tracks near a pour can query the same area
 with `intersectsArea()` and `intersectsKeepout()` and a different track
 order changes a reported finding, HyperDRC reports board order and marks
 the check incomplete. See `docs/USER_GUIDE.md` for these limits.
@@ -91,7 +92,9 @@ before CI reports a count. Both the CI job and
 [`creepage_summary.py`](tools/creepage_summary.py) reject missing or invalid
 reports and measurements. The summary counts active findings, including those
 with an unconfirmed exclusion. A complete check with only confirmed exclusions
-has zero active findings. These results do not affect the comparison gate.
+has zero active findings. The job also moves one track on a temporary copy of
+the pinned board. It reports the times only if the warm check matches a fresh
+check. These results do not affect the comparison gate.
 
 The [speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8. On the same machine,
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
@@ -127,6 +130,8 @@ The binary is `build/hyperdrc` (`build\Release\hyperdrc.exe` with Visual Studio)
 
 ```bash
 hyperdrc --input board.kicad_pcb                       # summary on stdout
+hyperdrc --watch board.kicad_pcb                       # check the file after edits
+hyperdrc --serve                                       # read JSON requests from standard input
 hyperdrc --input board.kicad_pcb --report drc.json     # plus the JSON report
 hyperdrc --input - --project board.kicad_pro --rules board.kicad_dru < board.kicad_pcb   # from standard input
 hyperdrc --input board.kicad_pcb --report drc.sarif --format sarif   # a SARIF report
@@ -136,6 +141,10 @@ hyperdrc --input board.kicad_pcb --baseline drc.json   # only the findings that 
 kicad-cli sch export netlist -o board.net board.kicad_sch
 hyperdrc --input board.kicad_pcb --netlist board.net
 ```
+
+See the [serve protocol](docs/PROTOCOL.md) for the messages and schemas.
+A program can also use the [C interface](include/hd/capi.h) to check edits
+in the same process.
 
 The rules come from `board.kicad_pro` next to the board, as in KiCad: the board-wide
 constraints, net classes (explicit assignments and patterns, KiCad 6 to 10 formats, with
@@ -203,14 +212,37 @@ a footprint whose nets can't be compared with the netlist, or an omitted check),
 not change, so `3` still tells you that the check is not complete (`kicad-cli` uses `3` for a
 board that it cannot read).
 
-### In KiCad: the action plugin
+### In KiCad: the SWIG and IPC plugins
 
-Copy (or symlink) `kicad_plugin/hyperdrc` into KiCad's scripting plugins folder and put the
-`hyperdrc` binary in the plugin's `bin/` folder (or on the PATH, or set `HYPERDRC` to its
-path). In the PCB editor, use **Tools > External Plugins > HyperDRC** or its toolbar button.
-It checks a temporary copy of the board as it is in the editor (unsaved edits included)
-with the project settings and the saved `.kicad_dru` rules. It lists the findings. The release zips package the plugin with
-the binary inside.
+- **KiCad 9 and 10 (SWIG action plugin):** Copy (or symlink) `kicad_plugin/hyperdrc` into
+  KiCad's scripting plugins folder and put the `hyperdrc` binary in `hyperdrc/bin/` (or on
+  the PATH, or set `HYPERDRC`). In the PCB editor, use **Tools > External Plugins > HyperDRC**
+  or its toolbar button.
+- **KiCad 10.0.9 (IPC plugin, no SWIG `pcbnew` needed):** Copy `kicad_plugin/` (with
+  `plugin.json`, `toolbar.py`, `hyperdrc.png`, `requirements.txt` and `hyperdrc/`) into KiCad's IPC
+  plugins folder. Enable the IPC API in KiCad Preferences. Put the checker on the
+  PATH or set `HYPERDRC` to its path. Click **Run HyperDRC** in the PCB editor.
+  The findings dialog requires wxPython in the plugin's Python environment.
+  Without it, click the warning icon in the KiCad 10.0.9 status bar to read
+  the result in **Messages**. See the [user guide](docs/USER_GUIDE.md).
+
+Both plugins keep a checker process and a temporary folder for each open
+board. Save the project settings and custom rules before a check. The check
+includes unsaved board edits. Select a finding to select its items in the
+editor. The SWIG plugin can also zoom to the first item. The IPC plugin can
+add markers if you enable this option. To check after each pause in editing,
+enable **Check in background**.
+
+The release plugin ZIP contains the SWIG plugin and the checker.
+For IPC, copy the full `kicad_plugin/` folder from the source tree.
+
+The IPC plugin reads the live board with `get_as_string()` by default. Set
+`HYPERDRC_IPC_TRANSPORT=direct` to send that text through the checker pipe.
+The plugin uses a temporary board file with older checkers or when there is
+no project file, so KiCad's default rules still apply. Board line numbers refer to the
+live text for a direct check and the temporary copy for a file check. KiCad can format the saved
+file differently. See the [user guide](docs/USER_GUIDE.md) for copy options and
+the [Jetson measurements](docs/BENCHMARKS.md) for the report comparison.
 
 ## Compare with KiCad's DRC
 
@@ -306,8 +338,8 @@ that the map does not have.
 | `tests/schemas/` | A copy of KiCad's JSON Schema for its DRC report ([origin and licence](tests/schemas/README.md)) |
 | `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the netlist reader and schematic parity checks; the outline check (`fuzz_outline`); the polygon kernel, polygon sets, area tests and KiCad polygons (`fuzz_kicad_poly`); the creepage engine; the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
 | `tools/` | `bench.py`: speed, peak memory and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `thread_sweep.py`: sweeps 1 to N threads, measures per-stage speedups and shares, and flags non-scaling stages; `metamorphic.py`: tests by transformation (the same findings on a board that is moved, turned, mirrored or written in a different sequence); `compared_coverage.py`: the lines of `src` that no board compared with KiCad runs, and the gate on their number (`compared_coverage.json`); `corpus.py` and `corpus.json`: pinned manifest and weekly parity runner for 37 open-hardware KiCad boards (fetched at run time, not committed); `shrink_board.py`: shrinks any real `.kicad_pcb` board (top-level items, Edge.Cuts, footprint children, and `.kicad_dru` rules) while preserving a parity difference or HyperDRC crash, with a privacy warning for boards not in `tools/corpus.json`; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
-| `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
-| `docs/` | User guide, architecture, roadmap, benchmark results |
+| `kicad_plugin/` | KiCad SWIG action plugin and KiCad 10 IPC plugin (`serve_client.py`, `background.py`, `findings.py`, `action.py`, `ipc_action.py`, `plugin.json`, `toolbar.py`) |
+| `docs/` | User guide, architecture, serve protocol (`PROTOCOL.md` + `schema/`), roadmap, benchmark results |
 | `docs/research/` | Reference material, not built: the DRC and creepage work from the MPS Switching Cell project |
 | `AGENTS.md`, `CLAUDE.md` | In the repository only: the standing brief for AI agents working on the code (gates, how work is done, traps). `CLAUDE.md` points to `AGENTS.md` |
 | `docs/PLAN.md` | In the repository only: the numbered plan of what is built next (items 1 to 123), with its order of work and a dependency graph, updated by the pull request that completes each item; `tests/python/test_docs.py` checks it and the briefs hold together, and `tests/python/test_plan_graph.py` that the graph is the one its tables give |

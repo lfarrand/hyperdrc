@@ -1,5 +1,56 @@
 # Benchmarks
 
+## Batch 6 and incremental creepage on 2026-12-30
+
+We compared Release builds of `5f07aab` and Batch 6 with W11 on an Apple
+M5 Max. We used KiCad 10.0.9 boards and `--all-track-errors --creepage-kicad`.
+For each board, `tools/compare_builds.py` ran each build nine times with
+one thread. It changed the order after each pair of runs. The findings and
+pair counts agreed. The table gives the median check time and the change
+in the lowest instruction count for the full process on macOS arm64.
+
+| Board | Base (ms) | Batch 6 with W11 (ms) | Instructions |
+|---|---:|---:|---:|
+| video | 21.49 | 20.84 | −0.06% |
+| vme-wren | 173.03 | 187.46 | +0.95% |
+| Jetson | 125.57 | 121.27 | +0.92% |
+
+The median check on vme-wren took 8.34% longer. Other processes ran at
+the same time. The one-minute load average went from 9.91 to 11.08.
+The Linux instruction budgets did not change.
+
+We ran `tools/edit_bench.py` with eight threads and ten edits of each
+type. Each cell gives the median and 95th percentile in milliseconds
+from the request to the reply.
+
+| Board | Move a track | Add a via | Delete a footprint | Refill a zone |
+|---|---:|---:|---:|---:|
+| Jetson | 54.4 / 56.1 | 105.4 / 107.6 | 113.1 / 114.2 | 61.3 / 62.7 |
+| vme-wren | 81.0 / 85.2 | 135.1 / 137.9 | 150.7 / 152.0 | 88.1 / 93.5 |
+
+All 40 Jetson checks were complete. The median track move exceeded the
+50 ms target by 4.4 ms. All 40 vme-wren reports were incomplete. The
+checker reported limits on path selection and differential pair checks.
+
+For each of 257 fixtures we checked the original file, an edit and the
+restored file in both creepage models. We moved a track on 163 boards.
+On the other boards we added a line break. All 1,542 reports from the
+eight-thread server matched a new one-thread process after removal of
+the run fields and the line breaks used for transport.
+
+On Linux x86-64, `tools/bench.py` compared 13 demos and 257 fixtures with
+KiCad 10.0.9. It matched 7,594 findings. There were no missed findings,
+extra findings or severity differences. KiCad's limits prevented the
+comparison of 233 more findings.
+
+On macOS, `tools/bench.py` compared 13 demos and 257 fixtures with KiCad
+10.0.9. It found 7,577 matches, one missed finding, 17 extra findings and
+no severity differences. The missed and extra findings were on
+`zone_query_both`, `zone_query_holes`, `zone_query_providers`,
+`zone_query_track` and `zone_query_twopours`. The base build gave the
+same findings on all 270 boards. On `from_to`, the new search marked
+the check incomplete because the path can depend on the search order.
+
 ## Batch 4 review fixes, 2026-12-29
 
 The Release build with the review fixes on `c352493` matched 7,511 findings
@@ -2450,6 +2501,481 @@ context initialization (10 to 200 ms) makes the run slower than the CPU path. By
 PDRC (DAC 2024) reported a large GPU speedup on 1,097,664 segments (23 times more shapes than
 `vme-wren`) with spacing checks only and no file reading, zone fills, connectivity or custom
 rules, against an R-tree baseline of 12,821 ms.
+
+## Incremental re-check (item 16)
+
+Item 16 of [PLAN.md](PLAN.md) adds `--serve` and `--watch` to keep the parsed board,
+connectivity, grids and findings in memory across edits. Measured on 2026-12-25 on an Apple
+M5 Max (Apple clang 21, Release, `--threads 8 --all-track-errors --timing`) on KiCad 10.0.9's
+demo files. Each warm edit moves one segment's endpoints by 0.125 mm and atomically replaces
+the board file; every warm report matched a fresh full run byte for byte (`local check, 1
+elements parsed` on all five edits per board).
+
+Other work ran on the computer during the measurements (load average 179 to 189 across 18
+logical CPUs), so wall times include heavy scheduler contention. Process CPU time
+(`ru_utime + ru_stime`, averaged over 10 warm single-track edits) does not depend on host
+load. Milliseconds:
+
+| Board | File (MB) | Fresh CPU | Warm edit CPU | CPU speed-up | Fresh wall (best / med) | Warm edit wall (best / med) | Unchanged `--serve` wall |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| video | 5.8 | 59.5 | 11.2 | 5.3x | 35.9 / 59.8 | 7.8 / 9.0 | 6.5 |
+| vme-wren | 69.6 | 420.4 | 84.9 | 5.0x | 2,100.7 / 2,191.7 | 374.1 / 682.8 | 631.3 |
+| jetson-agx-thor-baseboard | 84.8 | 362.9 | 73.4 | 4.9x | 2,149.0 / 2,359.8 | 696.6 / 868.8 | 151.6 |
+
+On Jetson, warm single-track edits used 73.4 ms of total CPU across 8 threads (4.9x less than
+the 362.9 ms of a fresh run), with `read_fills` at 0.0 ms, `build_board` at 1.8 ms, `scan` at
+6.2 ms, `parse` at 7.0 ms, `build_shapes` at 6.1 ms, `broad_phase` at 1.8 ms, `narrow_phase`
+at 0.6 ms and `zones` at 0.08 ms in uncontended stage minimums. The 50 ms wall-time target on
+Jetson is not confirmed under load average 189 and needs a measurement on a quiet machine.
+
+### Zone refill as an edit (item 45)
+
+Item 45 of [PLAN.md](PLAN.md) diffs zone fills island by island and re-checks only changed
+islands and the items in their search boxes. Measured on 2026-12-25 on an Apple M5 Max (18
+logical CPUs, Apple Clang 21, Release, `--threads 8 --all-track-errors --timing`) on KiCad
+10.0.9's `jetson-agx-thor-baseboard.kicad_pcb` (84.8 MB, 125 zones, 120 filled polygons, 167
+`generated` groups). The one-minute host load average was 24.6 to 25.0 during the test.
+
+Each warm series ran 10 edits through `--serve` after one cold read; fresh runs averaged 5
+independent processes. Every warm report matched a fresh full run byte for byte. Milliseconds:
+
+| Scenario | Elements parsed | Process CPU (avg) | CPU speed-up | Wall (best / med) | `timing.total` (best / med) |
+|---|---:|---:|---:|---:|---:|
+| Fresh full run (5 runs) | 28,535 | 300.6 | 1.0x | 141.1 / 143.8 | 132.0 / 133.5 |
+| All 125 zones rewritten + 1 island changed | 125 | 98.5 | 3.1x | 43.0 / 45.5 | 42.0 / 44.6 |
+| 1 zone rewritten + 124 zones shifted + 1 island changed | 1 | 59.8 | 5.0x | 31.8 / 34.7 | 30.9 / 33.7 |
+
+In the fastest run where all 125 zones were rewritten and only one island changed, stage times
+were: `map_file` 9.25 ms, `scan` 3.03 ms, `parse` 3.96 ms, `build_board` 1.95 ms, `read_fills`
+8.95 ms (119 unchanged islands reused), `connectivity` 3.83 ms, `build_shapes` 4.66 ms,
+`broad_phase` 1.24 ms, `narrow_phase` 0.22 ms, `zones` 0.24 ms, `keepouts` 2.15 ms, `write`
+1.01 ms (`total` 42.01 ms). When one zone was rewritten and the remaining 124 zones and 167
+generated blocks shifted lines, `read_fills` dropped to 0.02 ms and `total` was 30.92 ms. Both
+cases meet the 100 ms target on Jetson.
+
+## Edit-loop benchmark (item 51)
+
+Item 51 of [PLAN.md](PLAN.md) adds `tools/edit_bench.py`. It plays a fixed sequence of
+four edit types through `hyperdrc --serve --timing` using serve protocol v1 (`hello`,
+`check`, `quit`): move a track, add a via, delete a footprint and refill a zone. Between edit
+types, the tool restores the original board with one unmeasured sync request so each edit type
+starts from the same state.
+
+The tool skips lines whose first nonblank character is `#`, as KiCad 10.0.9
+does. It ignores quoted text when it selects a track, footprint or zone.
+For the refill it moves the first two vertices of a stored fill. The fill
+must have at least three `xy` vertices and use only straight edges. The tool
+stops if it cannot select the geometry for an edit.
+
+The table gives the number of incomplete checks out of the number timed for
+each edit. All checks count towards the timings. Exit code 2 means that the
+checker found violations. A check with violations can also be incomplete.
+The tool reads the boolean `complete` from each report. The historical
+measurements below did not record that flag.
+
+Use separate files for `--json` and `--markdown`. Before the first run, the tool
+checks both paths against the executable and every board, project and rule file.
+It also checks links to these files. Use `--markdown -` for standard output.
+
+Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple Clang 21, Release) at commit
+`f2f4c4b` with `--threads 8 --repeats 10 --all-track-errors` on the KiCad 10.0.9 demo
+files. **The host was busy during the run: the load average was 88.60, 107.15, 150.99
+before the run and 73.10, 102.14, 147.92 after.** Wall times include scheduler contention and
+will be refreshed on an idle host. The initial cold check took 229.3 ms wall (101.2 ms check,
+357 findings) on Jetson and 222.5 ms wall (109.6 ms check, 93 findings) on vme-wren.
+
+| Board | Edit | Wall median (ms) | Wall p95 (ms) | Check median (ms) | Check p95 (ms) |
+|---|---|---:|---:|---:|---:|
+| jetson-agx-thor-baseboard | Move a track | 51.9 | 63.7 | 19.1 | 21.2 |
+| jetson-agx-thor-baseboard | Add a via | 152.0 | 338.8 | 90.6 | 188.1 |
+| jetson-agx-thor-baseboard | Delete a footprint | 322.9 | 431.0 | 190.6 | 267.5 |
+| jetson-agx-thor-baseboard | Zone refill | 150.2 | 167.8 | 89.4 | 101.1 |
+| vme-wren | Move a track | 64.3 | 66.4 | 40.5 | 42.7 |
+| vme-wren | Add a via | 175.9 | 178.9 | 107.5 | 111.3 |
+| vme-wren | Delete a footprint | 177.5 | 298.8 | 97.6 | 105.2 |
+| vme-wren | Zone refill | 172.3 | 335.7 | 106.3 | 111.4 |
+
+The `kicad-compare` job measures each edit ten times per board with eight threads
+and `--all-track-errors`. It puts the table in the job summary and keeps the samples
+in `edit-bench.json`. The command `bench_history.py record --edit-bench edit-bench.json`
+checks the samples and puts the median and p95 times and `incomplete_samples`
+in `perf.json` under `edit_loop.boards`, by board and edit. Times are in
+milliseconds. The `complete` list in each edit in `edit-bench.json` follows
+the order of the samples. The job fails if a board, sample or flag is missing
+or the count disagrees with the flags. Only instruction counts have a budget.
+If Git is unavailable, both tools use `GITHUB_SHA` for the commit when it is set.
+
+For a local run without edit times, omit `--edit-bench`. The comparison still accepts
+older records without `edit_loop`.
+
+### Incremental connectivity (item 43)
+
+These times are for the original item 43 implementation. They exclude the checks
+of items 7 to 9 and the cost of their copper graph.
+
+Item 43 of [PLAN.md](PLAN.md) keeps per-net connectivity clusters and a dynamic spatial grid in
+`ConnectivityCache` and rebuilds only affected nets on a local edit. Measured on 2026-12-25 on
+an Apple M5 Max (18 logical CPUs, Apple Clang 21, Release, `--serve --all-track-errors
+--timing`) on `jetson-agx-thor-baseboard` (KiCad 10.0.9 demo, 84.8 MB). Each run moved one
+segment's endpoints by 0.125 mm and 0.250 mm across 20 warm edits, comparing item 16
+(`f2f4c4b`, *Before*) against item 43 (*After*). Host load average was 33.3 to 35.9 across 18
+logical CPUs. Every cold and warm report matched byte for byte between the two builds.
+Milliseconds:
+
+| Threads | Build | Cold `connectivity` | Warm `connectivity` (min / med) | Warm `total` (min / med) | Warm edit CPU (avg of 20) |
+|---:|---|---:|---:|---:|---:|
+| 1 | Before (`f2f4c4b`) | 34.58 | 3.31 / 3.43 | 47.09 / 48.28 | 48.31 |
+| 1 | After (item 43) | 37.63 | 0.54 / 0.56 | 44.95 / 45.73 | 45.96 |
+| 8 | Before (`f2f4c4b`) | 35.83 | 3.32 / 3.41 | 28.40 / 29.15 | 50.79 |
+| 8 | After (item 43) | 37.53 | 0.52 / 0.54 | 25.38 / 25.96 | 47.53 |
+
+On Jetson, median warm `connectivity` time dropped from 3.43 ms to 0.56 ms on 1 thread (6.1x
+faster) and from 3.41 ms to 0.54 ms on 8 threads (6.3x faster; 69x faster than the 37.53 ms
+cold pass). Average process CPU time (`ru_utime + ru_stime`) per warm edit decreased by
+2.35 ms on 1 thread and 3.26 ms on 8 threads. Cold `connectivity` increased by 1.7 to 3.0 ms
+to build the cache.
+
+### Incremental creepage (item 44)
+
+The private CI job runs `python3 tools/private_summary.py edit`. For each model,
+it copies the pinned board, project and rules to a temporary directory. It
+starts a server, checks the board, moves both ends of the first straight track
+by 0.125 mm in X and checks the copy again. A separate process checks the
+edited copy. The reports must match byte for byte after removal of the line
+breaks for the serve protocol and the run fields `seconds`, `threads` and
+`timing`. The job checks that the second pass used the cache and that all
+three checks ran creepage. It reports only counts and times. The first private
+measurement is pending.
+
+On 2026-12-27 the same helper checked four public boards in each model on
+macOS arm64 with an Apple Clang 21 Release build. All eight edited reports
+matched a fresh run. On `creep_zones`, KiCad's model reused one of two searches
+and took 0.301 ms for the warm creepage stage. The physical model reused two
+of four and took 0.436 ms. These are single samples on a busy machine.
+
+We also used `bench.py` on all 57 `creep_*` boards before and after this change.
+The cold reports matched Batch 7 (`8cc2bb4b`). The first separate runs took
+4.034 s and 7.837 s in total. The host load varied during the runs. We then
+alternated the order of the two builds and took the median of five runs per
+board. The sum of these medians fell from 5.914 s to 4.667 s of elapsed time.
+The sum for process CPU time increased from 369.033 ms to 371.513 ms (+0.67%).
+Do not use these elapsed times to predict a speed change on an idle machine.
+
+## KiCad 10.0.9 IPC API spike (item 17)
+
+On 2026-12-27 we ran the KiCad 10.0.9 PCB editor on a disposable copy of the
+Jetson AGX Thor baseboard demo. We used Xvfb, a private profile and a private
+IPC socket in Ubuntu 24.04. Docker emulated Linux x86-64 on an arm64 Mac with
+a limit of one CPU. HyperDRC used one thread. These wall times include the
+effect of emulation and host load. Use them only to compare these runs.
+
+We called the SWIG plugin's `HyperDrcAction.Run()` three times from the editor's
+wx event loop without an edit. We timed `pcbnew.SaveBoard` and `ServePool.check`
+separately. The last column also includes the findings window and other UI work.
+
+| Run | Serve PID | Elements parsed | Save (s) | Check (s) | Whole action (s) |
+|---|---:|---:|---:|---:|---:|
+| First | 346 | 27,147 | 10.696 | 3.062 | 35.092 |
+| Second | 346 | 0 | 8.674 | 0.298 | 27.552 |
+| Third | 346 | 0 | 11.955 | 0.670 | 35.843 |
+
+The reports were identical after removal of `seconds`, `threads` and `timing`.
+Each had 357 clearance findings. In the same editor the median time to read
+the live board with `get_as_string()` was 6.100 s. The two warm saves and
+checks took 8.971 s and 12.625 s before the UI work. The IPC time covers
+only transfer. The default IPC path also writes the board to a temporary
+file and runs a check.
+
+The board and project paths stayed the same. The SHA-256 hashes of the board,
+project and rule files also stayed the same. We verified the paths through IPC
+because `GetFileName()` alone misses a change of project. In KiCad 10.0.9
+`pcbnew_scripting_helpers.cpp`, the default `SaveBoard` calls `SaveProjectAs`.
+On the ecc83-pp demo this redirected the editor to a temporary project.
+The plugin now passes `aSkipSettings=True`. When we repeated the test on
+ecc83-pp the paths stayed the same and one process parsed 88, 0 and 0 elements.
+
+Audit findings from KiCad 10.0.9 source:
+
+- **Structured `GetItems` cannot give 0-diff parity.** `BoardDesignRules` in
+  `api/proto/board/board.proto` is empty (`message BoardDesignRules {}`), and no IPC handler
+  returns board-wide constraints, severities or `.kicad_dru` custom rules. Custom pad curves
+  are exposed only as chorded polygons (`GetPadShapeAsPolygon`), thermal relief bridge settings
+  are absent from the protos, and the IPC server emits no board-change notifications.
+- **`SaveDocumentToString` does not remove KiCad's formatting cost.**
+  `API_HANDLER_PCB::handleSaveDocumentToString` calls `CLIPBOARD_IO::SaveBoard`, which runs
+  the same S-expression `Format(aBoard)` and `KICAD_FORMAT::Prettify` as `SaveBoard`, then
+  copies the 81.3 MB board text through `wxString`, UTF-8 protobuf and the NNG Unix socket
+  (`ipc:///tmp/kicad/api.sock`). It avoids temporary-file disk I/O only, not formatting time.
+- **DRC markers require the IPC API.** `API_HANDLER_PCB::handleInjectDrcError` creates real
+  `PCB_MARKER` items with `DRC_ITEM::Create`, message, position and item `KIID`s. In contrast,
+  live KiCad 10.0.9 SWIG `pcbnew` exposes `PCB_MARKER` but omits `RC_ITEM` and `DRC_ITEM`, so
+  a SWIG action plugin cannot construct markers.
+
+Keep the SWIG board-only save and persistent checker. The IPC text has
+different line numbers, and a structured IPC reader would omit design data.
+See the [recommendation](ROADMAP.md) and the measurements below.
+
+## Live board through IPC (`SaveDocumentToString`, item 46)
+
+We audited KiCad 10.0.9's live-board IPC handlers (`pcbnew/api/api_handler_pcb.cpp`,
+`pcbnew/kicad_clipboard.cpp`, `pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp`, and
+`common/api/api_server.cpp`):
+
+- **Unsaved edits:** `API_HANDLER_PCB::handleSaveDocumentToString` (exposed by `kipy` as
+  `Board.get_as_string()`) serializes `frame()->GetBoard()` directly from memory, so unsaved
+  edits are included with no disk write.
+- **Formatting:** Both paths write a board header and call `Format(aBoard)`.
+  In `pcb_io_kicad_sexpr.h`, `CTL_FOR_BOARD` omits footprint version headers.
+  `CTL_FOR_CLIPBOARD` keeps them. In `kicad_clipboard.cpp`, the clipboard always
+  uses `COMPACT_TEXT_PROPERTIES`. The file writer in `common/richio.cpp`
+  uses normal formatting unless the compact save setting is on. The clipboard
+  also skips the file writer's update of embedded fonts.
+- **UI thread blocking:** `common/api/api_server.cpp` dispatches every IPC request via
+  `QueueEvent` onto KiCad's wxWidgets main loop, so both `SaveDocumentToString` and
+  `SaveCopyOfDocument` block the GUI thread during `Format(aBoard)` and `Prettify`.
+
+### Jetson measurements in the same editor
+
+We used `kicad-python` 0.9.3 and timed three calls per method. The ratio uses
+the best times. The project directory was read-only for the IPC copy tests.
+
+| Board | Size (MB) | `get_as_string()` best / med (s) | `save_as()` best / med (s) | Save / IPC | Text match | HyperDRC report |
+|---|---:|---:|---:|---:|---|---|
+| jetson-agx-thor-baseboard.kicad_pcb | 81.3 | 5.429 / 6.100 | 4.059 / 6.433 | 0.75x | 1741831 diff lines | DIFFER |
+
+**The strict comparison failed.** Both checker runs exited 2. The timing tool
+exited 1. The clipboard text had 2,933,274 lines (81,348,085 bytes). The copy
+had 3,971,841 lines (85,476,776 bytes). For example, the clipboard text added
+footprint headers and put stroke properties on one line.
+
+We also ran both transfers through the IPC plugin and the same checker process.
+All 357 findings matched in order by type, severity, rule, measured value, limit,
+position, net and item UUID. We checked all 714 item references against the UUID
+at the reported location in each input. Only board line numbers differed, in the
+items, descriptions and one note. The note about 52 pads pointed to a pad on
+line 278,977 of the clipboard text and line 395,140 of the copy. We kept these
+differences in the comparison. Both checks used temporary files. Each line
+number refers to the file that the plugin checked.
+
+The best transfer times and the medians favour different methods. Keep
+`get_as_string()` as the default for IPC because it leaves the project alone.
+Do not substitute its text for a saved board when file locations must match.
+
+### Why the line numbers differ
+
+KiCad 10.0.9 has no supported IPC request for the file writer's output
+in memory. The source references below use the `10.0.9` tag.
+
+- `api/proto/common/commands/editor_commands.proto:436–457` gives
+  `SaveDocumentToString` only a document identifier. There is no format
+  option. `pcbnew/api/api_handler_pcb.cpp:2045–2088` uses the clipboard
+  writer for both the board and the selection. The board call uses
+  `CTL_FOR_CLIPBOARD` and `COMPACT_TEXT_PROPERTIES`
+  (`pcbnew/kicad_clipboard.cpp:46–53,478–496`).
+- `SaveCopyOfDocument` requires a path. It calls `SavePcbCopy`
+  (`pcbnew/api/api_handler_pcb.cpp:226–269`). This saves local project
+  settings and synchronizes the board before writing a file
+  (`pcbnew/files.cpp:1123–1141`). Even with `include_project=False`,
+  KiCad can save the active project in a writable directory
+  (`pcbnew/pcbnew_config.cpp:141–157,191–192`).
+- In `pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.h:216–224,407`,
+  only the board writer sets `CTL_OMIT_FOOTPRINT_VERSION`.
+  `pcb_io_kicad_sexpr.cpp:1211–1216` writes the version, generator and generator version
+  for each footprint when that flag is clear.
+- The file formatter defaults to normal mode (`include/richio.h:520–522`).
+  The advanced compact save setting can change the mode
+  (`common/richio.cpp:699–718`). It does not change the footprint flag.
+  In `common/io/kicad/kicad_io_utils.cpp:113,171–182,234–309`,
+  `Prettify` keeps nested items such as font and stroke properties on one
+  line in compact mode. Normal mode expands them.
+
+The SWIG binding exposes `FormatBoardToFormatter`. On a separate copy of
+`text_dims`, a `STRING_FORMATTER` returned text with zero newlines.
+The function also updates embedded fonts on the board. The file writer
+calls `Finish` to format the lines and write the file
+(`pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:317–347`).
+KiCad's internal history code requests formatting later
+(`pcbnew/board.cpp:4111–4124`). Neither path gives an IPC plugin the
+formatted board without a write or a change to board state.
+
+### Reproduce the shift on a small board
+
+Copy `text_dims.kicad_pcb`, `text_dims.kicad_pro` and `text_dims.kicad_dru`
+from `tests/kicad` into a disposable directory. Make the directory and
+files read-only for the editor and client. Open the board in KiCad
+10.0.9 with IPC enabled and the default file format. From the repository
+root, run this command with kicad-python 0.9.3 available.
+
+```bash
+python3 tools/ipc_board_timing.py --repeat 1 --hyperdrc build/hyperdrc --markdown
+```
+
+The tool compares the live text with a fresh temporary copy from the
+same editor. Both checks exit 2. The comparison exits 1. In our Linux
+editor, the live text had 367 lines and the copy had 449. All 25 findings
+had the same item UUIDs in the same order. All 25 differed in their
+source lines and the corresponding descriptions.
+
+The footprint starts on line 78 in both inputs. The live text adds three
+header lines. The copy expands the Reference font from one line to three.
+The Value property therefore starts on line 93 in the live text and 92
+in the copy. By the User text, five fonts have expanded by two lines
+each. Its location is 129 in the live text and 136 in the copy. The
+offset changes sign within one footprint.
+
+We repeated the comparison on `copper_graphics`. Both inputs gave 330
+findings. We verified all 594 item references against the UUIDs at their
+reported locations in each input. The strict comparison still failed.
+The board, project and rule file hashes stayed unchanged on both boards.
+
+### Direct transfer to the checker
+
+In a separate KiCad 10.0.9 session under the same Linux emulation, we opened
+the `ecc83-pp` demo from a read-only directory. We changed a track from 0.8 to
+0.1 mm in the editor and restored it without saving. The IPC client used
+`get_as_string()` and `--board-transport direct`. The same checker process
+parsed 88 elements on the first check, zero on a repeat, one after the edit,
+zero on a repeat and one after the restore. The `track_width` finding appeared
+for the edited track and cleared on restore. All five reports matched fresh
+`--input -` runs on the same text and project after excluding only `seconds`,
+`threads` and `timing`. The plugin wrote no board file. The document paths
+and the hashes of the original board and project stayed the same.
+
+We replayed the captured IPC text on native macOS arm64 with a Release
+build and one checker thread. Each method used a separate process with the
+same sequence of inputs. We alternated which method went first. For
+`ecc83-pp` we sent the original board, the unsaved edit, seven repeats of
+the edit, then the original board. For Jetson we sent the captured board
+and repeated it seven times. The repeat rows give the median of seven runs.
+
+**Transfer** measures the work to send the board bytes. For a file it starts
+when the plugin opens a new temporary board file and includes the write,
+close and rename. For the pipe it starts at the header write, includes the
+wait for `ready` and ends when the plugin flushes the body and delimiter.
+**Total** runs from the same snapshot in memory until the plugin returns the
+parsed report. It includes encoding, file creation and writes, any hashing,
+the check and the reply. First checks include process startup. These times
+exclude the editor call measured above.
+
+| Board and cache state | Bytes | File transfer (ms) | File total (ms) | Pipe transfer (ms) | Pipe total (ms) |
+|---|---:|---:|---:|---:|---:|
+| ecc83-pp, first check | 155,275 | 0.245 | 5.706 | 0.133 | 6.945 |
+| ecc83-pp, unsaved edit | 155,275 | 0.309 | 1.199 | 0.105 | 1.252 |
+| ecc83-pp, repeated edit | 155,275 | 0.337 | 1.045 | 0.103 | 1.081 |
+| ecc83-pp, restore | 155,275 | 0.319 | 1.043 | 0.092 | 1.141 |
+| Jetson, first check | 81,348,085 | 38.539 | 596.523 | 28.957 | 782.088 |
+| Jetson, repeated board | 81,348,085 | 7.667 | 68.101 | 82.814 | 345.886 |
+
+We verified every board byte and both rule inputs. Both processes parsed
+88 elements on the first small board and one each on edit and restore.
+They parsed 27,147 on the first Jetson check and zero on all repeats of
+either board. The findings matched, including lines, on all 18 pairs of
+checks. Each report matched a fresh check with its own source and settings
+paths after removing only the three run fields above.
+
+On Jetson the direct path took 277.786 ms longer at the median. Its total
+ranged from 130 to 609 ms on repeats. We repeated the replay with the
+combined checker based on `6fbc1435`. All 18 pairs still matched. The Jetson
+medians were 73.194 ms for the file and 268.776 ms for the pipe. Keep direct
+transfer optional. The replay uses the same IPC text for both paths. The
+saved-file line differences above remain in the strict comparison.
+
+### Live edit and project settings on Linux
+
+We also ran the combined checker (`ca1d8bc4`, GCC 13.3 Release, one thread)
+in an isolated Linux x86-64 container under emulation. KiCad 10.0.9 had
+a disposable copy of the public `ecc83-pp` demo open. The two IPC paths
+used separate checker processes. We alternated which ran first. Each of
+14 pairs had identical board bytes (155,275 bytes per check) and identical
+findings. Each report matched a fresh run with the same input and settings
+paths after removal of only `seconds`, `threads` and `timing`.
+
+An unsaved edit from 0.8 to 0.1 mm produced one `track_width` finding.
+Both paths named the edited track on line 3905 of the live text. For seven
+repeats of this edit the median times were 6.446 ms with a temporary file
+and 7.101 ms with the pipe. These totals include the editor call through
+return of the parsed report. Neither checker parsed any elements on repeats.
+
+Changing the project minimum from 0.2 to 0.05 mm cleared the finding.
+Restoring the minimum brought it back. Both changes caused full checks
+with zero elements parsed. Restoring the track cleared the finding again.
+With background checks enabled, each mode also reported the edit and its
+reversal once. The board file stayed unchanged. We restored the disposable
+project file and verified both files against their original SHA-256 hashes.
+
+With the graphics checker from `4f08eca5`, we repeated the comparison on
+a small board built from the public `copper_graphics` and `text_dims` tests.
+It had a copper line near a track and a short label on the front silkscreen.
+For all 13 pairs, including edits to the label height, copper line width,
+track width and project minimum, each report matched a fresh check of
+the same input. The two IPC paths agreed on all findings and lines.
+The strict comparison with the saved copy still failed. In the live
+text (2,351 bytes) the line, label and track began on lines 80, 96 and
+104. In the saved copy (2,381 bytes) they began on lines 80, 102 and
+113. Each location matched the item's UUID in that input. In the copy,
+the line and outline rectangle each have a four-line stroke instead of
+one line. This adds six lines before the label. Its font takes four
+lines instead of one, adding three more before the track.
+
+### Check source lines on identical inputs
+
+We replayed the KiCad 10.0.9 captures for Jetson, `text_dims`,
+`copper_graphics` and the small board above. On each board we sent
+the live text, the saved text and the live text again to one running
+checker. For each input we used the temporary file and then the pipe.
+We used a macOS arm64 Release build with one checker thread. Each of
+the 24 reports matched a fresh run on the same bytes with the same
+settings and paths. We excluded only `seconds`, `threads` and `timing`.
+We checked all 8,016 item references against the UUIDs in those inputs.
+
+In the Linux editor we also checked the small board before and after
+an unsaved change in track width from 0.2 to 0.1 mm and after restoring
+the track. All six reports matched fresh checks. Both methods reported
+the width finding on line 104 and cleared it on restore. The strict
+comparison of live and saved text still failed on all four boards.
+
+### Repeat the measurement
+
+Open a disposable copy of `jetson-agx-thor-baseboard.kicad_pcb` in KiCad 10.0.9
+with the IPC API enabled. Make the demo directory read-only for the editor
+and client before the comparison. Write the results outside that directory.
+
+```bash
+python3 tools/ipc_board_timing.py --repeat 3 --hyperdrc build/hyperdrc --markdown --json ipc-jetson.json
+```
+
+For a project in a writable directory, use `--no-save-copy` to time only
+`get_as_string()`. Add `--saved FILE` to compare the result with a file you already have.
+Both checks use the active project's `.kicad_pro` and the open board's `.kicad_dru`
+from the project directory. The tool copies both settings files once before
+the two checks. It stops if it finds a broken link or detects a change of
+document during capture. The `--saved` option supplies only the reference board text.
+
+Use a separate file for `--json`, or use `--json -` for standard output. Omit
+`--markdown` with `--json -` so the output contains only JSON. The tool rejects
+the open board, the `--saved` board, their project and custom rule files, the checker
+and links to those files as JSON destinations.
+
+The command times `Board.get_as_string()` and `Board.save_as()`. The latter sends
+`SaveCopyOfDocument`. The tool and plugin both allow 120 seconds for a reply. Both
+use a new absolute path for every copy, with `overwrite=False` and `include_project=False`.
+KiCad 10.0.9 can send a success reply when `SavePcbCopy` fails, so both callers require
+a nonempty file. The JSON field and transport option retain the name `save_copy`.
+
+KiCad 10.0.9 `SavePcbCopy` calls `SaveProjectLocalSettings` even with
+`include_project=False`. It can write the active project if the directory is writable
+and the project exists. On the writable ecc83-pp demo, KiCad rewrote the source
+project. Both callers now refuse a copy in that case. On the read-only Jetson
+demo we also tested `include_project=True`. KiCad created missing project and
+rule files at the destination. It left existing destination project and rule
+files alone. The active board and project paths and all three source file
+hashes stayed the same throughout the Jetson IPC tests.
+
+The tool compares all the board bytes, including line endings. To count line
+changes on large boards, it splits the text at matching UUID lines in order.
+It counts each replacement as a removal and an addition. A difference in the
+reports or exit codes makes the command fail. The JSON and Markdown results
+still show the times.
 
 ## How to reproduce
 

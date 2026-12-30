@@ -3,13 +3,17 @@
 # Copyright (C) 2026 Lee Farrand
 """Run the private board job. Only fixed labels and numeric results may leave the job."""
 import contextlib
+import json
 import os
+import re
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 
 import bench
 import creepage_summary
+import edit_bench
 from creepage_summary import complete, measurement
 
 
@@ -52,18 +56,109 @@ def creepage_result(label, model, board, args):
     return creepage_summary.checked_row(label, model, *result, show_resources=True, require_search=label == "Pinned")
 
 
+def edit_sample(raw, code):
+    """Keep every byte except the three run fields. Serve removes line breaks."""
+    report = json.loads(raw)
+    if not complete(report, code):
+        raise ValueError("incomplete check")
+    stats, timing = report["stats"], report["timing"]
+    counts = (stats["creepage_pairs"], stats["creepage_searches"])
+    times = (timing["creepage"], timing["total"])
+    if (not all(type(n) is int and n > 0 for n in counts)
+            or not all(measurement(t) for t in times)
+            or not measurement(report["seconds"])
+            or type(report["threads"]) is not int or report["threads"] <= 0):
+        raise ValueError("invalid edit measurement")
+    # Match only the consecutive fields that write_report emits before stats.
+    stable, removed = re.subn(r'  "seconds": [0-9.eE+-]+,  "threads": [0-9]+,  "timing": \{[^{}]*\},(?=  "stats": )',
+                              "", raw.replace("\n", ""), count=1)
+    if not removed:
+        raise ValueError("invalid report layout")
+    return stable, counts, times
+
+
+def serve_sample(proc, board):
+    proc.stdin.write(json.dumps({"op": "check", "input": board}) + "\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    reply = json.loads(line)
+    if reply.get("ok") is not True or reply.get("op") != "check" or "error" in reply:
+        raise ValueError("check failed")
+    # Keep the checker's formatting, including the spelling of every distance.
+    raw = line.rstrip("\n").partition('"report":')[2]
+    if not raw.endswith("}"):
+        raise ValueError("missing report")
+    return edit_sample(raw[:-1], reply["exit_code"])
+
+
+def cache_counts(log, searches):
+    """Require a full pass and a local pass, including on Windows."""
+    passes = re.findall(rb"^creepage (full|local), (\d+) reused, (\d+) searched\r?$", log, re.M)
+    if len(passes) != 2 or passes[0][0] != b"full" or passes[1][0] != b"local":
+        raise ValueError("no warm check")
+    reused, searched = map(int, passes[1][1:])
+    if reused + searched != searches:
+        raise ValueError("inconsistent search count")
+    return reused, searched
+
+
+def one_track(binary, board, args):
+    """Time one move on an isolated copy and verify it in a fresh process."""
+    cmd = [binary, "--timing", "-q", *args]
+    with tempfile.TemporaryDirectory() as folder:
+        copy = edit_bench.copy_board_bundle(str(board), folder)
+        with open(copy, encoding="utf-8", newline="") as handle:
+            original = handle.read()
+        scan = edit_bench.scan_board(original, 0, track_only=True)
+        edited = edit_bench.edit_move_track(original, scan, 0)
+        with tempfile.TemporaryFile() as log, subprocess.Popen(
+                [*cmd, "--serve", "-v"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=log, text=True, encoding="utf-8") as proc:
+            try:
+                edit_bench.send_hello(proc)
+                _, _, cold = serve_sample(proc, copy)
+                edit_bench.write_atomic(copy, edited)
+                warm, counts, elapsed = serve_sample(proc, copy)
+                edit_bench.send_quit(proc)
+                if proc.wait(timeout=30):
+                    raise ValueError("server failed")
+                log.seek(0)
+                reused, searched = cache_counts(log.read(), counts[1])
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        fresh = subprocess.run([*cmd, "--input", copy, "--report", "-"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, encoding="utf-8", timeout=900)
+        expected, _, check = edit_sample(fresh.stdout, fresh.returncode)
+        if warm != expected:
+            raise ValueError("edit mismatch")
+    return ("Pairs %d, searches %d, reused %d, repeated %d. Creepage and total seconds, initial %.6f / %.6f, "
+            "warm %.6f / %.6f, fresh %.6f / %.6f." % (counts + (reused, searched) + cold + elapsed + check))
+
+
 def main(mode):
-    if mode not in ("compare", "creepage"):
+    if mode not in ("compare", "creepage", "edit"):
         return 1
     failed = False
     if mode == "creepage":
         print("| Board | Model | Findings or status | Net pairs | Searches | Creepage (s) | Run (s) | Peak (MB) | Rules |")
         print("|---|---|---:|---:|---:|---:|---:|---:|---|", flush=True)
     for label, root in (("Pinned", "mps-pinned"), ("Live", "mps")):
+        if mode == "edit" and label != "Pinned":
+            continue
         try:
             output = sys.stdout
             with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 board, = Path(root).rglob("MPS_Switching_Cell.kicad_pcb")
+                if mode == "edit":
+                    for model, args in creepage_summary.MODES:
+                        try:
+                            summary = one_track("build/hyperdrc", board, args)
+                        except Exception:
+                            failed = True
+                            summary = "Check failed."
+                        print(label, model, summary, file=output, flush=True)
+                    continue
                 if mode == "creepage":
                     for model, args in creepage_summary.MODES:
                         try:
