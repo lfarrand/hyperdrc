@@ -132,6 +132,28 @@ TEST_CASE("baseline: no new finding", "[baseline][cli]") {
     CHECK_THAT(c.text, ContainsSubstring("\"counts\": {\"clearance\": 2}"));
 }
 
+TEST_CASE("baseline: a change of severity keeps the finding known", "[baseline][cli]") {
+    const std::string board = pairs(1).str();
+    for (const std::string before : {"warning", "error"}) {
+        const std::string after = before == "warning" ? "error" : "warning";
+        CAPTURE(before, after);
+        auto project = [](const std::string& severity) {
+            const std::string name = "bl_edit_" + severity;
+            write_tmp(name + ".kicad_pro", R"({"board":{"design_settings":{"rule_severities":{"track_dangling":"ignore","clearance":")" +
+                                              severity + R"("}}}})");
+            return name;
+        };
+        const auto base = report_of(project(before), board);
+        CHECK(read_baseline(read_file(base), base.string()).findings.at(0).severity == before);
+        const auto current = compared(project(after), board, base);
+        CHECK(current.run.rc == kExitClean);
+        CHECK(current.fresh == 0);
+        CHECK(current.known == 1);
+        CHECK(read_baseline(current.text, "after.json").findings.at(0).severity == after);
+    }
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("tools/edit_diff.py --help"));
+}
+
 TEST_CASE("baseline: one new finding", "[baseline][cli]") {
     const fs::path base = report_of("bl_new_base", pairs(2).str());
     const Compared c = compared("bl_new", pairs(3).str(), base);
