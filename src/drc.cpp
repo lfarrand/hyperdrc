@@ -6592,6 +6592,12 @@ private:
     }
 };
 
+// KiCad always reports both for zones. Only the pad-to-pad test ignores --all-track-errors.
+bool separate_copper_and_hole(const Violation& v, bool all_track_errors) {
+    const auto a = v.items[0].kind, b = v.items[1].kind;
+    return a == ItemKind::Zone || b == ItemKind::Zone || (all_track_errors && !(a == ItemKind::Pad && b == ItemKind::Pad));
+}
+
 // Compares the findings with the project's exclusions, as BOARD::ResolveDRCExclusions does: a
 // marker is excluded when its type, position and items are those of an exclusion. A finding here can
 // stand for more than one marker of KiCad; it is excluded when each of them is.
@@ -6782,15 +6788,10 @@ private:
     static bool is(const Violation& v, ItemKind k) { return v.items[0].kind == k || v.items[1].kind == k; }
     static bool hole_type(std::string_view t) { return t == vt::kHoleClearance; }
     static bool copper_type(std::string_view t) { return t == vt::kClearance || t == vt::kShorting || t == vt::kTracksCrossing; }
-    // Whether copper and hole clearance are two findings for this pair, not one.
-    bool separate(const Violation& v) const {
-        if (is(v, ItemKind::Zone)) return true;
-        return rules_.all_track_errors && (is(v, ItemKind::Track) || is(v, ItemKind::Via));
-    }
     bool covers(const Violation& v, std::string_view type) const {
         const bool copper = copper_type(v.type), hole = hole_type(v.type);
         if (!copper && !hole) return v.type == type;
-        if (separate(v)) return copper ? copper_type(type) : hole_type(type);
+        if (separate_copper_and_hole(v, rules_.all_track_errors)) return copper ? copper_type(type) : hole_type(type);
         return copper_type(type) || hole_type(type);
     }
 
@@ -6824,7 +6825,8 @@ private:
         if (copper_type(v.type) || hole_type(v.type)) {
             if (is(v, ItemKind::Zone)) return find_.zone(v);
             m = find_.copper(v.items[0], v.items[1]);
-            if (separate(v)) std::erase_if(m.list, [&](const Marker& k) { return hole_type(k.type) != hole_type(v.type); });
+            if (separate_copper_and_hole(v, rules_.all_track_errors))
+                std::erase_if(m.list, [&](const Marker& k) { return hole_type(k.type) != hole_type(v.type); });
         } else if (v.type == vt::kHoleToHole) {
             m = find_.holes(v.items[0], v.items[1], vt::kHoleToHole);
         } else if (v.type == vt::kHolesColocated) {
@@ -7248,10 +7250,7 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
             res.violations.erase(std::remove_if(res.violations.begin(), res.violations.end(),
                                                 [&](Violation& v) {
                                                     if (v.unreported || v.type != std::string(vt::kHoleClearance)) return false;
-                                                    bool pads = v.items[0].kind == ItemKind::Pad && v.items[1].kind == ItemKind::Pad;
-                                                    // KiCad's zone test reports both, always.
-                                                    if (v.items[0].kind == ItemKind::Zone || v.items[1].kind == ItemKind::Zone) return false;
-                                                    if (opt.all_track_errors && !pads) return false;
+                                                    if (separate_copper_and_hole(v, opt.all_track_errors)) return false;
                                                     auto it = copper_layers.find(std::minmax(ref_key(v.items[0]), ref_key(v.items[1])));
                                                     if (it == copper_layers.end()) return false;
                                                     const std::uint64_t remaining = v.layers & ~it->second;

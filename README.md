@@ -242,6 +242,11 @@ If the value is unavailable, the table shows a dash and the JSON value is `null`
 Use `--max-peak-rss-mb N` to fail the comparison if a peak exceeds N million bytes or
 if a measurement is unavailable.
 
+If KiCad reaches both 499 clearances and 199 hole clearances, it skips the copper
+graphic check. The comparison counts additional shorts between a graphic and a pad
+or another graphic as beyond KiCad's limit. KiCad checks graphics against tracks,
+arcs and vias earlier, so the comparison still checks those pairs.
+
 The comparison checks exclusions and their comments. It lists unconfirmed exclusions separately.
 The comparison uses KiCad's creepage model (`--creepage-kicad`). Equal paths can give
 different witness items between runs, so findings match by rule, displayed net pair

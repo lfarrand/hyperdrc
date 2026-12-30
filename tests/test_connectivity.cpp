@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <filesystem>
 #include <iterator>
 #include <random>
 #include <set>
@@ -190,6 +191,26 @@ TEST_CASE("zones of one net connect where a corner of one is in the other", "[co
     CHECK(linked(g, 0, 1));
     for (std::uint32_t k : {2u, 3u, 4u, 5u}) CHECK_FALSE(linked(g, 0, k));
     CHECK(g.nodes[0].cluster == g.nodes[1].cluster);
+}
+
+TEST_CASE("zone connections round the nearest point on a sloping edge to whole nm", "[connectivity]") {
+    Board b = load_board(std::filesystem::path(HD_TEST_KICAD) / "zone_vertex.kicad_pcb");
+    auto& fill = b.zones.at(1).fills.at(0).poly;
+    auto rings = fill.rings();
+    // The edge has slope 5/16. Moving right 1 nm puts the tip 0.298 nm outside.
+    auto check = [&](int dx, int dy, bool connected) {
+        CAPTURE(dx, dy);
+        rings.at(0).at(2) = {10000000.0 + dx, 6562500.0 + dy};
+        fill = Polygon(rings);
+        const auto g = compute_connectivity(b).graph;
+        CHECK(linked(g, island(g, 0, 0), island(g, 1, 0)) == connected);
+        CHECK((island_states(b, g).at(1).at(0) == IslandState::Isolated) == !connected);
+    };
+    check(0, -1, false);
+    check(0, 0, true);
+    check(1, 0, true);
+    check(2, 0, false);
+    check(0, 1, true);
 }
 
 TEST_CASE("a via that touches zones only takes the net of one of them", "[connectivity]") {

@@ -307,7 +307,9 @@ std::optional<MarkerFinder::Shape> MarkerFinder::shape(ItemRef r, int layer, boo
 }
 
 void MarkerFinder::track_test(ItemRef track, ItemRef other, int layer, Markers& out) const {
-    if (net(track) == net(other) || !in_tree(other, layer)) return;
+    // A footprint graphic has a null net pointer. A connected item on net 0 still has a net.
+    auto has_net = [&](ItemRef r) { return r.kind != ItemKind::Graphic || b_.graphics[at(r.index)].footprint < 0; };
+    if ((net(track) == net(other) && has_net(track) == has_net(other)) || !in_tree(other, layer)) return;
     auto item_shape = shape(track, layer, true), other_shape = shape(other, layer, false);
     // An NPTH pad with no copper on the layer: only its hole counts.
     const bool no_copper = other.kind == ItemKind::Pad && !has_pad(other, layer) && b_.pads[at(other.index)].attr == PadAttr::NPTH;
@@ -333,7 +335,8 @@ void MarkerFinder::track_test(ItemRef track, ItemRef other, int layer, Markers& 
             const auto hit = kicad_int::collide(*item_shape, *other_shape, less_epsilon(*required));
             const int na = net(item), nb = net(other);
             if (hit && !(r_.net_tie(na, layer, hit->at, other) || r_.net_tie(nb, layer, hit->at, item))) {
-                const bool is_short = hit->actual == 0 && r_.shorts;
+                // KiCad tests the second net pointer after sorting by UUID.
+                const bool is_short = hit->actual == 0 && has_net(other) && r_.shorts;
                 if (is_short || r_.clearances) {
                     add(out, {is_short ? vt::kShorting : vt::kClearance, hit->at, item, other});
                     if (!r_.all_track_errors) return;
