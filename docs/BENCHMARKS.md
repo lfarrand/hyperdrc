@@ -50,6 +50,60 @@ routing findings, path warnings and counts of unchecked routes.
 All 1,140 reports from `tools/platform_reports.py` agreed with one and
 eight threads after we removed the run fields.
 
+## KiCad 11 reader on Ubuntu (item 87), 2026-12-31
+
+Callgrind 3.26.0 counted one run of each Release build on Ubuntu 26.04
+x86-64 with GCC 13.4.0, glibc 2.43 and outline fonts off. The checker used
+one thread, `--all-track-errors` and `--creepage-kicad`. The reader could
+use all four processors. All three input hashes matched the budget, which
+used GCC 13.3.0, glibc 2.39 and Callgrind 3.22.0.
+
+| Demo | Main (`72b5ff0a`) | Item 87 | Change from main | Change from budget |
+|---|---:|---:|---:|---:|
+| `video` | 587,407,262 | 587,338,406 | −0.012% | −19.503% |
+| `vme-wren` | 6,259,763,136 | 6,264,163,466 | +0.070% | −4.603% |
+| `jetson-agx-thor-baseboard` | 5,974,236,056 | 5,978,052,068 | +0.064% | −1.735% |
+
+The reader checks the board text once before searching individual items
+for custom properties. The fast segment reader still handles ordinary
+tracks. It leaves extra fields to the full parser.
+
+KiCad 10.0.9 and HyperDRC matched 8,724 findings on 370 fixtures and 13
+demos, including 16 schematic comparisons. There were no misses, extras
+or severity differences in scope. KiCad's limits prevented comparison of
+233 further findings. The cluster check covered 1,601 copper clusters
+on split nets. The report check found no differences in 7,309 entries
+on the final run. It compared one more entry on an earlier run because
+KiCad named a different witness for `track_on_post_machined_layer` on
+`backdrill`. Both runs matched the same findings.
+
+With outline fonts enabled and `--fontconfig`, KiCad 10.0.9 and HyperDRC
+matched 105 findings on ten text fixtures and the Tiny Tapeout demo. The
+rotated text boxes gave two height warnings and two disallow errors in
+both builds.
+
+The 37 open-hardware boards and five KiCad QA boards gave the same comparison
+counts and completeness on both revisions. The check was complete on 24
+open-hardware boards and all five QA boards. The old-format comparison
+found no differences on 63 boards.
+
+All 200 fixed and 167 saved geometry seeds ran. KiCad varied on fixed seeds
+11 and 89 and saved seed 104061006. In each case one of KiCad's own runs
+matched HyperDRC. The other 364 seeds matched on the first run. All 200 rule
+seeds matched, with 100 rules accepted and 100 rejected.
+
+## KiCad 11 reader on macOS (item 87), 2026-12-27
+
+On macOS, we compared Release builds of `8cc2bb4b` and the item 87 changes
+on KiCad 10.0.9's `video` demo. We used one thread, the project settings,
+`--all-track-errors --creepage-kicad --timing` and a JSON report. We ran one
+warm-up per build, then 31 pairs. We alternated which build ran first.
+
+Median process CPU time (user plus system) rose from 50.961 to 51.555 ms
+(+1.17%). Median elapsed time in the report rose from 218.554 to 230.659 ms
+(+5.54%). Other builds and tests shared the machine. These measurements
+include scheduling and load effects.
+
 ## Text and physical clearances on 2026-12-31
 
 On Ubuntu 26.04 x86-64, Callgrind 3.26.0 counted one run per board with

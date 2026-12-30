@@ -1615,6 +1615,13 @@
         "track_dangling/warning": 3
       }
     },
+    "text_box_rotation": {
+      "why": "The height and disallow rules select text boxes with a board angle of 90 degrees. KiCad adds the footprint rotation to the local angle. T1 and T2 each give one warning and one error. The reference and project variables resolve. The rotations of T3 add to 360 degrees. T4 has no rotation. The quoted custom_property in the board caption is plain text.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "text_height/warning": 2
+      }
+    },
     "text_dims": {
       "why": "KiCad checks empty visible text, hidden board text, knockout text, boxes and dimensions. It skips hidden fields. A later hide no makes the Value field visible. The board sets silkscreen minima. Custom rules set limits on boxes, fabrication and mask layers. The pen uses width for automatic bold and normal strokes and clips large pens. Check both mirror directions and a 1 nm difference. Five board text boxes have saved outline glyphs. KiCad reports a collapsed stroke, a change of more than 10% in area and a collapsed frame. The two wider strokes pass. The first saved exclusion is at the box anchor. Moving the next marker 1 nm and reversing the last pair of IDs leaves both findings active.",
       "kicad": {

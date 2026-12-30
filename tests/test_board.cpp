@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <numbers>
 
 #include "fixtures.hpp"
@@ -860,7 +861,8 @@ TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footp
     CHECK(b.sliver_unread == UINT64_MAX);
     CHECK(has_note(b, "scaled footprint not read"));
     CHECK(b.scaled_footprints == 1);
-    CHECK(has_note(b, "footprints in a board file newer than KiCad 10 read as KiCad 10 writes them"));
+    CHECK_FALSE(has_note(b, "newer than KiCad"));
+    CHECK(has_note(read_board(with_version(p.str(), "20270101")), "newer than KiCad 11"));
 
     // One axis is enough, and a scale without its two numbers is not taken for 1.
     for (auto [scale, scaled] : {std::pair{"(scale 1 1)", false}, {"(scale 1 2)", true}, {"(scale 0.5 1)", true},
@@ -1805,4 +1807,519 @@ TEST_CASE("footprint line filter preserves source lines and copper", "[board][sc
     auto extra = start + drawing("User.12", id);
     extra.insert(extra.size() - 1, "(layer \"F.Cu\")");
     CHECK(read_board(extra + "))").graphics.size() == 1);
+}
+
+TEST_CASE("KiCad 11 clean board formats read with no errors and no notes", "[board][kicad11]") {
+    for (const char* ver : {"20251101", "20260410", "20260508", "20260512", "20260513", "20260616", "20260816",
+                            "20260830", "20260831", "20261031"}) {
+        INFO(ver);
+        Pcb p(false, 2);
+        p.segment(0, 0, 10, 0, 0.25, "F.Cu", "GND", "t1");
+        p.via(5, 5, 0.6, 0.3, "GND");
+        p.edge_rect(-5, -5, 20, 20);
+        p.raw(R"X((footprint "R:R_0603" (layer "F.Cu") (uuid "fp1")
+            (transform (translate 10 10) (rotate 90) (scale 1 1))
+            (height 0.55)
+            (attr smd exclude_from_sim)
+            (property "Reference" "R1" (at 0 -1 90) (layer "F.SilkS"))
+            (model (type extruded) (uuid "b1") (overall_height 0.55) (body_pcb_gap 0.05) (layer "F.Fab")
+                   (material plastic) (color unspecified) (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))
+            (constraint (type coincident) (uuid "fc1") (members (member "p1" start)))
+            (fp_line (start -1 0) (end 1 0) (stroke (width 0.1) (type solid)) (start_shape none) (end_shape none) (layer "F.Cu"))
+            (fp_ellipse (center 0 0) (major_radius 1) (minor_radius 0.5) (rotation_angle 0) (stroke (width 0.1)) (layer "F.SilkS"))
+            (fp_ellipse_arc (center 0 0) (major_radius 1) (minor_radius 0.5) (rotation_angle 0) (start_angle 0) (end_angle 90) (layer "F.Fab"))
+            (pad "1" smd rect (at -1 0 90) (size 1 0.5) (layers "F.Cu") (net "GND") (uuid "p1"))))X");
+        p.raw(R"X((zone (net "GND") (layer "F.Cu") (uuid "z1")
+            (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+            (placement (enabled yes) (link "lk1" (placement yes) (routing yes) (anchor "fp1")))
+            (polygon (pts (xy 0 0) (xy 2 0) (xy 2 2)))))X");
+        p.raw(R"X((zone (net "GND") (layer "F.Cu") (uuid "z2") (fill yes)
+            (polygon (pts (xy 12 12) (xy 15 12) (xy 15 15)))
+            (filled_polygon (layer "F.Cu") (island yes) (pts (xy 12 12) (xy 15 12) (xy 15 15)))))X");
+        p.raw("(gr_ellipse (center 1 1) (major_radius 2) (minor_radius 1) (rotation_angle 15) (layer \"F.SilkS\"))");
+        p.raw("(gr_ellipse_arc (center 1 1) (major_radius 2) (minor_radius 1) (rotation_angle 15) (start_angle 0) (end_angle 180) (layer \"F.Fab\"))");
+        p.raw("(gr_line (start 0 0) (end 2 0) (stroke (width 0.2)) (start_shape arrow (length 1) (width 0.5)) (layer \"F.SilkS\"))");
+        p.raw("(drill_chart (uuid \"dc1\") (layer \"F.Fab\") (units mm) (precision 3) (cells (table_cell \"0.3\" (layer \"F.Fab\"))))");
+        p.raw("(stackup_table (uuid \"st1\") (layer \"Dwgs.User\") (units mm) (precision 3) (cells (table_cell \"F.Cu\" (layer \"Dwgs.User\"))))");
+        p.raw("(drill_map (uuid \"dm1\") (layer \"User.Drawings\") (offset 0 0) (size 2) (span all) (outline_slots yes) (guide_cross no))");
+        p.raw("(grid_item xy (at 0 0) (spacing 1 1) (extent 10 10) (angle 0) (priority 1) (tick_interval 5) (uuid \"g1\"))");
+        p.raw("(grid_item polar (at 5 5) (spacing 1 15) (extent 10 360) (uuid \"g2\"))");
+        p.raw("(constraint (type horizontal) (uuid \"c1\") (members (member \"t1\" start) (member \"t1\" end)) (driving yes))");
+        p.raw("(net_chains)");
+        const Board b = read_board(with_version(p.str(), ver));
+        CHECK(b.version == ver);
+        CHECK(b.notes.empty());
+        CHECK(b.items_not_checked == 0);
+        CHECK(b.unread_copper == 0);
+        CHECK_FALSE(b.incomplete_geometry);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].has_attribute("exclude_from_sim"));
+        REQUIRE(b.pads.size() == 1);
+        CHECK(b.pads[0].at.x == Approx(10e6));
+        CHECK(b.pads[0].at.y == Approx(11e6));
+        REQUIRE(b.zones.size() == 2);
+        CHECK(b.zones[1].fills.size() == 1);
+    }
+}
+
+TEST_CASE("KiCad 11 footprint placements follow file order", "[board][kicad11]") {
+    auto placed = [](const std::string& fields, double x, double y, double angle) {
+        CAPTURE(fields);
+        const auto text = Pcb(false).raw("(footprint F (layer F.Cu) " + fields +
+            " (pad 1 smd rect (at 1 0) (size 1 1) (layers F.Cu)))").str();
+        const auto b = read_board(with_version(text, "20261031"));
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints.front().angle == angle);
+        REQUIRE(b.pads.size() == 1);
+        CHECK(b.pads.front().at.x == x * 1e6);
+        CHECK(b.pads.front().at.y == y * 1e6);
+        CHECK(b.items_not_checked == 0);
+    };
+    placed("(transform (translate 1 2) (rotate 180) (translate 5 6) (rotate 90))", 5, 5, 90);
+    placed("(at 5 6 90) (transform (rotate 180))", -1, 0, 180);
+    placed("(at 5 6 90) (transform (translate 2 3))", 3, 3, 0);
+    // The simple header reader takes (at ...). A newline forces the tree reader.
+    for (const std::string at : {"(at ", "(at\n"}) {
+        const auto prefix = "(transform (translate 8 9) (rotate 90)) " + at;
+        placed(prefix + "5 6)", 5, 5, 90);
+        placed(prefix + "5 6 0)", 6, 6, 0);
+        placed(prefix + "5 6 180) (at 3 4)", 2, 4, 180);
+    }
+    CHECK_THROWS_AS(placed("(transform (translate 2 3) (translate bad 4))", 0, 0, 0), ParseError);
+    CHECK_THROWS_AS(placed("(transform (rotate bad) (rotate 90))", 0, 0, 0), ParseError);
+}
+
+TEST_CASE("KiCad 11 uses the final generator type for notes and group membership", "[board][kicad11]") {
+    for (const auto& [types, note] : {
+             std::pair{"(type tuning_pattern) (type via_stitch)", "via stitching"},
+             {"(type tuning_pattern) (type via_stitch) (guarded_net_name SIG)", "guard zones"},
+             {"(type tuning_pattern) (type via_stack)", "microvia stacks"},
+             {"(type tuning_pattern) (type future)", "generated item type 'future'"},
+             {"(type tuning_pattern) (type \"\")", "generated item without a type"},
+             {"(type via_stitch) (type tuning_pattern)", ""}}) {
+        CAPTURE(types);
+        Pcb p(false);
+        p.segment(0, 1, 1, 1, 0.2, "F.Cu", "A", "1")
+            .raw(std::string("(generated (uuid a1) ") + types + " (name G) (members 1))");
+        for (const Reads what : {reads::kAll, reads::kTracks, reads::kVias}) {
+            const auto b = read_board(with_version(p.str(), "20261031"), nullptr, 1, what);
+            const bool tuning = *note == '\0';
+            CHECK(b.items_not_checked == (tuning ? 0 : 1));
+            if (!tuning) CHECK(has_note(b, note));
+            REQUIRE(b.groups.size() == 1);
+            CHECK(b.groups.front().tuning == tuning);
+            if (what & reads::kTracks) {
+                REQUIRE(b.tracks.size() == 1);
+                CHECK(b.tracks.front().group == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("KiCad 11 footprint text boxes use absolute board angles for rules", "[board][kicad11]") {
+    const auto text = Pcb(false).raw(R"(
+        (footprint F (layer F.Cu) (transform (translate 1 2) (rotate 30) (translate 10 20) (rotate -90))
+            (fp_text_box "a" (start 0 0) (end 2 1) (layer F.SilkS))
+            (fp_text_box "b" (start 0 2) (end 2 3) (angle 120) (layer F.SilkS))
+            (fp_text user "c" (at 0 4 120) (layer F.SilkS)))
+        (gr_text_box "d" (start 0 6) (end 2 7) (angle 120) (layer F.SilkS)))").str();
+    const auto b = read_board(with_version(text, "20261031"));
+    REQUIRE(b.texts.size() == 4);
+    CHECK(b.texts[0].angle == 270);
+    CHECK(b.texts[0].box_angle == 270);
+    CHECK(b.texts[0].box_start.x == 10e6);
+    CHECK(b.texts[0].box_start.y == 20e6);
+    CHECK(b.texts[0].box_end.x == 9e6);
+    CHECK(b.texts[0].box_end.y == 22e6);
+    CHECK(b.texts[1].angle == 30);
+    CHECK(b.texts[1].box_angle == 30);
+    CHECK(b.texts[2].angle == 120);
+    CHECK(b.texts[3].angle == 120);
+}
+
+TEST_CASE("KiCad 11 unchecked features fail closed with notes", "[board][kicad11]") {
+    auto k11 = [](const std::string& body) {
+        Pcb p(false, 2);
+        p.raw(body);
+        return read_board(with_version(p.str(), "20261031"));
+    };
+
+    SECTION("via stitching, guard zones, microvia stacks and unknown generators") {
+        const Board b = k11(R"X(
+            (via (at 1 1) (size 0.5) (drill 0.25) (layers "F.Cu" "B.Cu") (net "GND") (uuid "1"))
+            (via micro (at 2 2) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu") (net "SIG") (uuid "2"))
+            (via (at 3 3) (size 0.5) (drill 0.25) (layers "F.Cu" "B.Cu") (net "GND") (uuid "3"))
+            (generated (uuid "a1") (type via_stitch) (name "STITCH_1") (layer "F.Cu")
+                (pitch 2) (layout 0) (mode 0) (net_name "GND")
+                (excluded_grid_cells (cells (ij 0 1) (ij 2 3)))
+                (outline (pts (xy 0 0) (xy 5 0) (xy 5 5)))
+                (templates (template (name "via") (via (at 0 0) (size 0.5) (drill 0.25) (layers "F.Cu" "B.Cu") (net "GND"))))
+                (members "1"))
+            (generated (uuid "a2") (type via_stitch) (name "") (layer "F.Cu")
+                (mode 1) (net_name "GND") (guarded_net_name "CLK") (members "3"))
+            (generated (uuid "a3") (type via_stack) (name "STACK_1") (layer "F.Cu")
+                (start_layer "F.Cu") (end_layer "In2.Cu") (style "stacked") (filled yes) (capped yes)
+                (templates (template (name "hop0") (via micro (at 0 0) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu"))))
+                (members "2"))
+            (generated (uuid "a4") (type via_stack) (name "") (layer "F.Cu") (members))
+            (generated (uuid "a5") (type future_gen) (name "") (layer "F.Cu") (members))
+        )X");
+        // Template vias inside (templates ...) must not become board vias.
+        CHECK(b.vias.size() == 3);
+        CHECK(b.items_not_checked == 5);
+        CHECK(b.unread_copper == 0);
+        CHECK(has_note(b, "via stitching not checked yet"));
+        CHECK(has_note(b, "guard zones not checked yet"));
+        CHECK(has_note(b, "microvia stacks not checked yet (2 times"));
+        CHECK(has_note(b, "generated item type 'future_gen' not checked yet"));
+        CHECK(groups_of(b, b.vias[0].group) == "STITCH_1");
+        CHECK(groups_of(b, b.vias[1].group) == "STACK_1");
+        CHECK(groups_of(b, b.vias[2].group) == "Via Stitch");
+        REQUIRE(b.groups.size() == 5);
+        CHECK(b.groups[3].name == "Via Stack");
+        CHECK(b.groups[4].name == "future_gen");
+    }
+
+    SECTION("copper thieving zones") {
+        const Board b = k11(R"X(
+            (zone (net "") (layer "F.Cu") (uuid "tz1")
+                (fill yes (mode thieving) (thieving (type dots) (size 0.5) (gap 0.5) (width 0.1) (stagger yes) (orientation 45)))
+                (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10)))
+                (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 2 1) (xy 2 2))))
+            (zone (net "") (layer "B.Cu") (uuid "tz2")
+                (fill yes (thieving (type squares) (size 0.5) (gap 0.5)))
+                (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10))))
+        )X");
+        REQUIRE(b.zones.size() == 2);
+        CHECK(b.zones[0].fills.size() == 1);
+        CHECK(b.items_not_checked == 2);
+        CHECK(has_note(b, "copper thieving zones not checked yet (2 times"));
+    }
+
+    SECTION("net chains") {
+        const Board b = k11(R"X(
+            (net_chains
+                (net_chain (name "SPI_CLK") (members (net "A") (net "B")) (terminal_pad "p1") (terminal_pad "p2"))
+                (net_chain (name "SPI_MOSI") (members (member (net 1)) (member (net 2)))))
+        )X");
+        CHECK(b.items_not_checked == 2);
+        CHECK(b.unread_copper == 0);
+        CHECK(has_note(b, "net chains not checked yet (2 times"));
+    }
+
+    SECTION("ellipses, elliptical arcs and line endings on copper, outline and courtyard") {
+        const Board b = k11(R"X(
+            (gr_ellipse (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (layer "F.Cu"))
+            (gr_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 0) (end_angle 90) (layer "Edge.Cuts"))
+            (gr_line (start 0 0) (end 5 0) (stroke (width 0.2)) (start_shape arrow (length 1) (width 0.5)) (layer "F.Cu"))
+            (gr_line (start 0 0) (end 5 0) (stroke (width 0.2)) (end_shape circle (length 1) (width 0.5)) (layer "Edge.Cuts"))
+            (footprint "L:E" (layer "F.Cu") (transform (translate 10 10) (rotate 0) (scale 1 1))
+                (fp_ellipse (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (layer "B.Cu"))
+                (fp_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 0) (end_angle 90) (layer "Edge.Cuts"))
+                (fp_ellipse (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (layer "F.CrtYd"))
+                (fp_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 0) (end_angle 90) (layer "B.CrtYd"))
+                (fp_line (start 0 0) (end 2 0) (stroke (width 0.2)) (end_shape square (length 0.5) (width 0.5)) (layer "F.Cu")))
+        )X");
+        CHECK(b.incomplete_geometry);
+        CHECK(b.unread_copper == 4);
+        CHECK(b.items_not_checked == 9);
+        CHECK(has_note(b, "ellipses on copper layers not checked yet"));
+        CHECK(has_note(b, "footprint ellipses on copper layers not checked yet"));
+        CHECK(has_note(b, "graphic line endings on copper layers not checked yet (2 times"));
+        CHECK(has_note(b, "outline graphic 'gr_ellipse_arc' skipped"));
+        CHECK(has_note(b, "outline graphic 'fp_ellipse_arc' skipped"));
+        CHECK(has_note(b, "outline graphic line endings not checked yet"));
+        CHECK(has_note(b, "footprint graphic 'fp_ellipse' skipped"));
+        CHECK(has_note(b, "footprint graphic 'fp_ellipse_arc' skipped"));
+    }
+
+    SECTION("unsupported shapes cannot clear a sliver, margin or drawing check") {
+        const auto copper = k11("(gr_ellipse (layer B.Cu)) (drill_chart (layer F.Cu))");
+        // The two inner layers stay readable. F.Cu and B.Cu are bits 0 and 3.
+        CHECK(copper.sliver_unread == 0b1001);
+        const auto margin = k11("(footprint R (layer F.Cu) (fp_ellipse (layer Margin)))");
+        CHECK(margin.incomplete_geometry);
+        CHECK(margin.items_not_checked == 1);
+        const auto text = Pcb(false).raw("(gr_ellipse (layer F.Fab)) (stackup_table (layer B.Fab))").str();
+        const auto drawings = read_board(text, nullptr, 1, reads::kAll | reads::kDrawings | reads::kPhysical);
+        CHECK(drawings.items_not_checked == 1);
+        CHECK(has_note(drawings, "drawing 'gr_ellipse' skipped"));
+        CHECK(drawings.unread_technical != 0);
+    }
+
+    SECTION("generated tables default to F.Cu when no layer is given") {
+        const Board b = k11("(drill_chart (uuid \"dc\")) (stackup_table (uuid \"st\"))");
+        CHECK(b.unread_copper == 2);
+        CHECK(b.items_not_checked == 2);
+        CHECK(has_note(b, "drill charts on copper layers not checked yet"));
+        CHECK(has_note(b, "stackup tables on copper layers not checked yet"));
+    }
+
+    SECTION("custom properties across board and footprint items") {
+        const Board b = k11(R"X(
+            (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net "A") (custom_property "k" "v"))
+            (arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer "F.Cu") (net "A") (custom_property "k" "v"))
+            (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A") (custom_property "k" "v"))
+            (gr_line (start 0 0) (end 1 0) (layer "F.SilkS") (custom_property "k" "v"))
+            (gr_ellipse (center 0 0) (major_radius 1) (minor_radius 0.5) (layer "F.SilkS") (custom_property "k" "v"))
+            (gr_text "hi" (at 0 0) (layer "F.SilkS") (custom_property "k" "v"))
+            (table (layer "F.Fab") (custom_property "k" "v"))
+            (zone (net "A") (layer "F.Cu") (fill yes) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))) (custom_property "k" "v"))
+            (group "g" (uuid "g1") (custom_property "k" "v"))
+            (generated (uuid "g2") (type tuning_pattern) (custom_property "k" "v"))
+            (footprint "L:C" (layer "F.Cu") (at 0 0) (custom_property "k" "v")
+                (property "Value" "10k" (at 0 0) (layer "F.Fab") (custom_property "k" "v"))
+                (fp_line (start 0 0) (end 1 0) (layer "F.SilkS") (custom_property "k" "v"))
+                (fp_text_box "tb" (start 0 0) (end 1 1) (layer "F.SilkS") (custom_property "k" "v"))
+                (fp_ellipse (center 0 0) (major_radius 1) (minor_radius 0.5) (layer "F.SilkS") (custom_property "k" "v"))
+                (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (custom_property "k" "v")))
+        )X");
+        CHECK(b.items_not_checked == 16);
+        CHECK(b.unread_copper == 0);
+        CHECK(has_note(b, "custom properties not checked yet (16 times"));
+    }
+
+    SECTION("non_component pads fail closed") {
+        const Board b = k11("(footprint \"L:NC\" (layer \"F.Cu\") (at 0 0) (pad \"1\" non_component rect (at 0 0) (size 1 1) (drill 0.5) (layers \"F.Cu\")))");
+        REQUIRE(b.pads.size() == 1);
+        CHECK(b.pads[0].attr == PadAttr::SMD);
+        CHECK_FALSE(b.pads[0].has_hole());
+        CHECK(b.items_not_checked == 1);
+        CHECK(has_note(b, "non-component pad read as an SMD pad"));
+    }
+
+    SECTION("custom pad unsupported primitives and courtyard/primitive line endings fail closed") {
+        const Board b = k11(R"X(
+            (footprint "L:K11P" (layer "F.Cu") (at 10 10)
+                (fp_line (start -1 -1) (end 1 -1) (stroke (width 0.05)) (start_shape arrow (length 0.5) (width 0.5)) (layer "F.CrtYd"))
+                (fp_arc (start 1 -1) (mid 2 0) (end 1 1) (stroke (width 0.05)) (end_shape circle (length 0.5) (width 0.5)) (layer "B.CrtYd"))
+                (pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu")
+                    (options (clearance outline) (anchor rect))
+                    (primitives
+                        (gr_line (start 0 0) (end 2 0) (stroke (width 0.2)) (start_shape arrow (length 0.5) (width 0.5)))
+                        (gr_arc (start 0 0) (mid 1 1) (end 2 0) (stroke (width 0.2)) (end_shape square (length 0.5) (width 0.5)))
+                        (gr_ellipse (center 0 0) (major_radius 1) (minor_radius 0.5) (rotation_angle 0))
+                        (gr_ellipse_arc (center 0 0) (major_radius 1) (minor_radius 0.5) (rotation_angle 0) (start_angle 0) (end_angle 90)))))
+        )X");
+        CHECK(b.incomplete_geometry);
+        CHECK(b.items_not_checked == 6);
+        CHECK(has_note(b, "courtyard graphic line endings not checked yet (2 times"));
+        CHECK(has_note(b, "custom pad primitive line endings not checked yet (2 times"));
+        CHECK(has_note(b, "custom pad primitive 'gr_ellipse' skipped"));
+        CHECK(has_note(b, "custom pad primitive 'gr_ellipse_arc' skipped"));
+
+        // (start_shape none) / (end_shape none) do not mark the board incomplete.
+        const Board clean = k11(R"X(
+            (footprint "L:K11N" (layer "F.Cu") (at 10 10)
+                (fp_line (start -1 -1) (end 1 -1) (stroke (width 0.05)) (start_shape none) (end_shape none) (layer "F.CrtYd"))
+                (pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu")
+                    (options (clearance outline) (anchor rect))
+                    (primitives (gr_line (start 0 0) (end 2 0) (stroke (width 0.2)) (start_shape none) (end_shape none)))))
+        )X");
+        CHECK_FALSE(clean.incomplete_geometry);
+        CHECK(clean.items_not_checked == 0);
+    }
+
+    SECTION("parallel reader (> 4 MB) matches small reader on KiCad 11 tokens") {
+        const std::string pad_bulk = "(image (at 0 0) (layer \"F.SilkS\") (data \"" + std::string(std::size_t{5} << 20, 'A') + "\"))";
+        const std::string k11_tail = "(net_chains (net_chain (name \"C1\") (members (net \"A\"))))"
+                                     "(generated (uuid \"a1\") (type via_stack) (members))";
+        const Board small = k11("(image (at 0 0))" + k11_tail);
+        const Board large = k11(pad_bulk + k11_tail);
+        CHECK(small.notes == large.notes);
+        CHECK(large.items_not_checked == 2);
+    }
+}
+
+TEST_CASE("KiCad 11 upgrade inventory preserves the saved copper and text", "[board][kicad11]") {
+    const auto file = std::filesystem::path(HD_SOURCE_DIR) / "fuzz/corpus/kicad11_inventory.kicad_pcb";
+    const auto text = hd::test::read_file(file);
+    // Exercise the 43 lists from the RC1 upgrade together, then omit each
+    // metadata field in turn. None may replace the saved tracks or fills.
+    auto check = [](const std::string& pcb) {
+        const auto b = read_board(pcb);
+        CHECK(b.notes.empty());
+        CHECK(b.items_not_checked == 0);
+        REQUIRE(b.pads.size() == 1);
+        CHECK(b.pads.front().at.x == 5e6);
+        CHECK(b.pads.front().at.y == 5e6);
+        REQUIRE(b.tracks.size() == 1);
+        CHECK(groups_of(b, b.tracks.front().group) == "Tuning Pattern");
+        REQUIRE(b.zones.size() == 1);
+        CHECK(b.zones.front().hatch);
+        CHECK(b.zones.front().fills.size() == 1);
+        REQUIRE(b.texts.size() == 2);
+        CHECK(b.texts.front().keep_upright == (pcb.find("(unlocked yes)") == std::string::npos));
+        CHECK(b.texts.back().kind == Text::Dimension);
+    };
+    REQUIRE_THAT(text, ContainsSubstring("(transform (translate 5 6) (rotate 90) (scale 1 1))"));
+    check(text);
+    for (const std::string field : {
+             "(copper_finish \"ENIG\")", "(dielectric_constraints no)", "(dielectric_model djordjevic_sarkar)",
+             "(epsilon_r 4.5)", "(loss_tangent 0.02)", "(material \"FR4\")", "(spec_frequency 1)",
+             "(pngantialias yes)", "(pngdpi 600)", "(hatch_border_algorithm min_thickness)", "(hatch_orientation 45)",
+             "(arrow_direction outward)", "(keep_text_aligned yes)", "(unlocked yes)",
+             "(corner_radius_percent 80)", "(initial_side \"right\")", "(is_time_domain no)", "(last_diff_pair_gap 0.18)",
+             "(last_netname \"SIG\")", "(last_status \"tuned\")", "(last_track_width 0.2)", "(last_tuning_length 5)",
+             "(max_amplitude 1)", "(min_amplitude 0.2)", "(min_spacing 0.6)", "(origin (xy 5 5))",
+             "(override_custom_rules no)", "(rounded yes)", "(single_sided no)",
+             "(target_delay 30)", "(target_delay_max 31)", "(target_delay_min 29)",
+             "(target_length 5)", "(target_length_max 5.1)", "(target_length_min 4.9)",
+             "(target_skew 0)", "(target_skew_max 0.1)", "(target_skew_min -0.1)", "(tuning_mode \"single\")"}) {
+        CAPTURE(field);
+        auto without = text;
+        const auto pos = without.find(field);
+        REQUIRE(pos != std::string::npos);
+        check(without.erase(pos, field.size()));
+    }
+}
+
+TEST_CASE("KiCad 11 corpus keeps each unchecked item when checks are selected", "[board][kicad11]") {
+    const auto board = std::filesystem::path(HD_SOURCE_DIR) / "fuzz/corpus/kicad11.kicad_pcb";
+    for (const Reads what : {reads::kAll, reads::kTracks, reads::kVias, reads::kPads, reads::kText, reads::kZones}) {
+        CAPTURE(what);
+        const auto b = load_board(board, nullptr, 8, what);
+        CHECK(b.version == "20261031");
+        CHECK(b.items_not_checked == 9);
+        CHECK(b.unread_copper == 2);
+        CHECK_FALSE(has_note(b, "unknown item kind"));
+        for (const char* note : {"custom properties not checked yet (2 times", "ellipses on copper", "graphic line endings",
+                                 "copper thieving zones", "non-component pad", "guard zones", "microvia stacks", "net chains"})
+            CHECK(has_note(b, note));
+        CHECK(b.tracks.size() == ((what & reads::kTracks) ? 2 : 0));
+        CHECK(b.vias.size() == ((what & reads::kVias) ? 1 : 0));
+        CHECK(b.pads.size() == ((what & reads::kPads) ? 2 : 0));
+    }
+}
+
+TEST_CASE("KiCad 11 fields on otherwise skipped items are not hidden by fast paths", "[board][kicad11]") {
+    const auto text = Pcb(false).raw(R"PCB(
+        (image (data "custom_property") (custom_property "a" "1"))
+        (point (custom_property "b" "2"))
+        (constraint (type horizontal) (custom_property "c" "3"))
+        (grid_item xy (custom_property "d" "4"))
+        (drill_map (layer "F.Fab") (custom_property "e" "5"))
+        (stackup_table (layer "F.Fab") (cells (table_cell "x" (custom_property "f" "6"))))
+        (footprint "L:F" (layer F.Cu) (at 0 0)
+            (property "Value" "R" (layer "F.Fab") (hide yes) (custom_property "g" "7"))
+            (fp_line (start 0 0) (end 1 0) (layer "F.SilkS") (custom_property "h" "8"))
+            (constraint (custom_property "i" "9"))
+            (zone (layer F.Cu) (fill yes (mode thieving)))
+            (pad "1" smd custom (at 0 0) (size 1 1) (layers F.Cu)
+                (padstack (mode custom) (layer F.Cu (primitives (gr_ellipse (center 1 1)))))))
+        (footprint "L:scaled" (layer F.Cu) (transform (scale 1 0.5))))PCB").str();
+    for (const Reads what : {reads::kAll, reads::kVias, reads::kText}) {
+        CAPTURE(what);
+        const auto b = read_board(text, nullptr, 1, what);
+        CHECK(b.items_not_checked == 12);
+        CHECK(has_note(b, "custom properties not checked yet (9 times"));
+        CHECK(has_note(b, "copper thieving zones"));
+        CHECK(has_note(b, "custom pad primitive 'gr_ellipse' skipped"));
+        CHECK(b.scaled_footprints == 1);
+        CHECK(b.incomplete_geometry);
+    }
+}
+
+TEST_CASE("KiCad 11 custom properties inside pad primitives and via templates are counted", "[board][kicad11]") {
+    const auto pcb = Pcb(false).raw(R"PCB(
+        (footprint F (layer F.Cu) (at 0 0)
+            (pad "1" smd custom (at 0 0) (size 1 1) (layers F.Cu)
+                (primitives (gr_line (start 0 0) (end 1 1) (width 0.1) (custom_property k v)))))
+        (generated (uuid "a") (type via_stack)
+            (templates (template (name "v") (via micro (at 0 0) (size 0.3) (drill 0.1)
+                (layers F.Cu In1.Cu) (custom_property key value)))) (members "b")))PCB").str();
+    for (const Reads what : {reads::kAll, reads::kVias, reads::kText}) {
+        const auto b = read_board(with_version(pcb, "20261031"), nullptr, 1, what);
+        CHECK(b.vias.empty());
+        CHECK(b.items_not_checked == 3);
+        CHECK(has_note(b, "microvia stacks"));
+        CHECK(has_note(b, "custom properties not checked yet (2 times"));
+    }
+}
+
+TEST_CASE("KiCad 11 simulation, image, setup and placement metadata add no unchecked items", "[board][kicad11]") {
+    const auto text = Pcb(false).raw(R"PCB(
+        (setup (stackup (layer "dielectric 1" (type "core") (thickness 1.5)
+                (dielectric_model djordjevic_sarkar) (spec_frequency 1)))
+            (drill_symbol_profile (name "A") (default_marks (mark circle)) (freeze_assignments yes)))
+        (image (layer F.Cu) (rotate 45) (opacity 0.5) (data "custom_property"))
+        (grid_item polar (affects (placement yes) (routing no) (cursor yes)))
+        (footprint "L:F" (layer F.Cu) (transform (translate 1 2) (rotate 90) (scale 1 1))
+            (property "Value" "(custom_property a b)" (layer F.Fab) (hide yes))
+            (model "m.step" (scale (xyz 3 4 5)))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers F.Cu) (sim_electrical_type source))
+            (pad "2" smd rect (at 0 2) (size 1 1) (layers F.Cu) (sim_electrical_type sink))))PCB").str();
+    for (const Reads what : {reads::kAll, reads::kVias, reads::kText}) {
+        const auto b = read_board(with_version(text, "20261031"), nullptr, 1, what);
+        CHECK(b.items_not_checked == 0);
+        CHECK(b.notes.empty());
+    }
+}
+
+TEST_CASE("KiCad 11 bold stroke thickness uses the base width from 20260826", "[board][kicad11]") {
+    const auto pcb = Pcb(false).raw(R"(
+        (gr_text "a" (at 1 1) (layer F.SilkS) (effects (font (size 1 1) (bold yes) (thickness 0.1))))
+        (gr_text "b" (at 2 1) (layer F.SilkS) (effects (font (size 1 1) (bold yes) (thickness 0.2))))
+        (gr_text "c" (at 3 1) (layer F.SilkS) (effects (font (size 1 1) (bold yes))))
+        (gr_text "d" (at 4 1) (layer F.SilkS) (effects (font (face "Arial") (size 1 1) (bold yes) (thickness 0.1)))))").str();
+    for (const auto version : {"20260825", "20260826", "20261031"}) {
+        const auto b = read_board(with_version(pcb, version));
+        REQUIRE(b.texts.size() == 4);
+        const bool base_width = b.version >= "20260826";
+        CHECK(b.texts[0].thickness == (base_width ? 160000 : 100000));
+        CHECK(b.texts[1].thickness == (base_width ? 250000 : 200000));
+        CHECK(b.texts[2].thickness == 200000);
+        CHECK(b.texts[3].thickness == 100000);
+    }
+}
+
+TEST_CASE("KiCad 11 disabled copper graphics are counted even when filtered", "[board][kicad11]") {
+    const auto pcb = Pcb(false).raw("(gr_ellipse (layer In7.Cu)) (footprint F (layer F.Cu) (fp_ellipse_arc (layer In7.Cu)))").str();
+    for (const Reads what : {reads::kAll, reads::kText, reads::kVias}) {
+        const auto b = read_board(pcb, nullptr, 1, what);
+        CHECK(b.items_not_checked == 2);
+        CHECK(has_note(b, "gr_ellipse on a disabled copper layer"));
+        CHECK(has_note(b, "fp_ellipse_arc on a disabled copper layer"));
+    }
+}
+
+TEST_CASE("KiCad 11 generated tables check the layers of the table and its cells", "[board][kicad11]") {
+    for (const std::string kind : {"drill_chart", "stackup_table"}) {
+        for (const Reads what : {reads::kAll, reads::kVias}) {
+            const auto table = [&](const std::string& layer, const std::string& cell) {
+                const auto text = Pcb(false).raw("(" + kind + " (layer " + layer + ") (cells "
+                    "(table_cell first (layer F.SilkS)) (table_cell second (layer " + cell + "))))").str();
+                return read_board(text, nullptr, 1, what);
+            };
+            CAPTURE(kind, what);
+            const Board clean = table("F.SilkS", "F.SilkS");
+            CHECK(clean.items_not_checked == 0);
+            CHECK(clean.notes.empty());
+            for (const std::string layer : {"In1.Cu", "Edge.Cuts", "F.Cu"}) {
+                for (bool cell : {false, true}) {
+                    CAPTURE(layer, cell);
+                    const Board b = cell ? table("F.SilkS", layer) : table(layer, "F.SilkS");
+                    CHECK(b.items_not_checked == 1);
+                    CHECK(b.unread_copper == (layer == "F.Cu" ? 1 : 0));
+                    CHECK(has_note(b, layer == "F.Cu" ? "on copper layers" : "on " + layer));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("KiCad 11 custom properties need no version header or minimum file size", "[board][kicad11]") {
+    const std::string tail = R"PCB(
+        (segment (start 0 0) (end 1 0) (width 0.2) (layer F.Cu) (custom_property a b))
+        (footprint F (layer F.Cu) (at 0 0)
+            (fp_line (start 0 0) (end 1 0) (layer F.SilkS) (custom_property c d)))))PCB";
+    for (const Reads what : {reads::kAll, reads::kText, reads::kVias}) {
+        CAPTURE(what);
+        const auto small = read_board("(kicad_pcb " + tail, nullptr, 1, what);
+        const auto large = read_board("(kicad_pcb " + std::string(std::size_t{4} << 20, ' ') + tail, nullptr, 4, what);
+        CHECK(small.items_not_checked == 2);
+        CHECK(has_note(small, "custom properties not checked yet (2 times"));
+        CHECK(large.items_not_checked == 2);
+        CHECK(large.notes == small.notes);
+    }
 }

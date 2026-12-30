@@ -137,9 +137,9 @@ See [the plan](PLAN.md) for the status of items 21 to 160.
 - **P. Item kinds of KiCad 9 and 10** (84 to 86, done). HyperDRC checks backdrills
   and post-machined layers, reports track ends off a via centre when enabled
   and notes item kinds the reader skips. See the [comparison and bore limits](BENCHMARKS.md#public-board-comparison-on-2026-12-28).
-- **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
-  11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
-  without the SWIG module.
+- **Q. KiCad 11** (87 to 97). The reader accepts RC1 boards and reports unsupported
+  fields (87, done). The next items cover a second CI baseline when 11.0.0 is released,
+  13 new finding types, 6 new rule functions and tools that work without the SWIG module.
 - **R. Creepage, second round** (98 to 103, 121, 122, 126 and 127): KiCad's minimum groove width (item 98, done),
   the width in the physical model (item 99, done), the known limit at
   walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper

@@ -2107,3 +2107,187 @@ TEST_CASE("cli fails closed on five-track and nine-track fromTo forks", "[cli]")
         CHECK_THAT(r.out, ContainsSubstring("fromTo() selected different items"));
     }
 }
+
+TEST_CASE("cli: KiCad 11 placement changes expose shorts and rotated text", "[cli][kicad11]") {
+    const auto rules = hd::test::write_tmp("k11_angle.kicad_dru", R"(
+        (version 1)
+        (rule "rotated" (condition "A.Orientation == 90deg") (constraint text_height (min 2mm)))
+        (rule "barred" (condition "A.Orientation == 90deg") (constraint disallow text)))");
+    const auto board = R"((kicad_pcb (version 20261031)
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (25 "Edge.Cuts" user))
+        (gr_rect (start 0 0) (end 30 30) (layer "Edge.Cuts"))
+        (footprint "A" (layer "F.Cu") (transform (translate 10 10) (rotate 90)) (at 5 5)
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A"))
+            (fp_text_box "tx" (start -1 -1) (end 1 1) (angle 0) (layer "F.SilkS")
+                (effects (font (size 1 1) (thickness 0.1)))))
+        (footprint "B" (layer "F.Cu") (transform (translate 5 5))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "B")))))";
+    for (const std::string type : {"shorting_items", "text_height", "items_not_allowed"}) {
+        CAPTURE(type);
+        const Run r = run_stdin({"--input", "-", "--no-project", "--rules", rules.string(),
+                                 "--only", type, "--report", "-"}, board);
+        REQUIRE(r.rc == kExitViolations);
+        CHECK_THAT(r.out, ContainsSubstring("\"type\": \"" + type + "\""));
+        if (type == "text_height") CHECK_THAT(r.out, ContainsSubstring("\"rule\": \"rotated\""));
+    }
+}
+
+TEST_CASE("cli: physical clearance on a transformed text box needs glyph geometry", "[cli][kicad11][physical]") {
+    const auto board = R"((kicad_pcb (version 20261031)
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (35 "F.Fab" user) (33 "B.Fab" user) (25 "Edge.Cuts" user))
+        (gr_rect (start 0 0) (end 30 30) (layer Edge.Cuts))
+        (footprint F (layer F.Cu) (transform (translate 10 20) (rotate 90))
+            (fp_text_box "Box" (start 0 0) (end 6 4) (layer F.Fab) (effects (font (size 1 1)))))))";
+    for (const std::string layer : {"F.Fab", "B.Fab"}) {
+        CAPTURE(layer);
+        const auto rules = hd::test::write_tmp("k11_gap.kicad_dru", "(version 1) (rule gap (layer " + layer +
+                                                ") (constraint physical_clearance (min 0.2mm)))");
+        const auto r = run_stdin({"--input", "-", "--no-project", "--rules", rules.string(), "--report", "-"}, board);
+        CHECK(r.rc == (layer == "F.Fab" ? kExitIncomplete : kExitClean));
+        CHECK((r.out.find("physical clearance not fully checked") != std::string::npos) == (layer == "F.Fab"));
+    }
+}
+
+TEST_CASE("cli: KiCad 11 boards, projects and custom rules fail closed on unchecked features", "[cli][kicad11]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 20, 20);
+    p.segment(5, 5, 10, 5, 0.25, "F.Cu", "A", "t1")
+        .segment(10, 5, 5, 10, 0.25, "F.Cu", "A")
+        .segment(5, 10, 5, 5, 0.25, "F.Cu", "A");
+    p.raw("(grid_item xy (at 0 0) (spacing 1 1) (extent 10 10) (uuid \"gi\"))");
+    p.raw("(drill_map (uuid \"dm\") (layer \"User.Drawings\") (offset 0 0) (size 2) (span all))");
+    std::string text = p.str();
+    text.replace(text.find("20241229"), 8, "20261031");
+
+    auto clean_pcb = hd::test::write_tmp("k11_clean.kicad_pcb", text);
+    hd::test::write_tmp("k11_clean.kicad_pro", R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_classes": {}, "net_chain_netclasses": {}}})");
+    const Run ok = run({"--input", clean_pcb.string(), "--report", "-"});
+    CHECK(ok.rc == kExitClean);
+    CHECK_THAT(ok.out, ContainsSubstring("\"complete\": true"));
+
+    // KiCad 11 project with net_chain_netclasses (string, array, or object) fails closed (exit 3),
+    // while empty arrays and empty objects stay complete (exit 0).
+    auto chain_pro = hd::test::write_tmp("k11_chain.kicad_pro",
+                                         R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}, {"name": "HV", "clearance": 1.0}], "net_chain_netclasses": {"CH1": "HV"}}})");
+    const Run proj_inc = run({"--input", clean_pcb.string(), "--project", chain_pro.string(), "--report", "-", "-v"});
+    CHECK(proj_inc.rc == kExitIncomplete);
+    CHECK_THAT(proj_inc.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(proj_inc.err, ContainsSubstring("net chain netclass assignments are not applied yet"));
+
+    auto chain_arr_pro = hd::test::write_tmp("k11_chain_arr.kicad_pro",
+                                             R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_netclasses": {"CH1": ["HV"]}}})");
+    const Run proj_arr = run({"--input", clean_pcb.string(), "--project", chain_arr_pro.string(), "--report", "-"});
+    CHECK(proj_arr.rc == kExitIncomplete);
+    CHECK_THAT(proj_arr.out, ContainsSubstring("\"complete\": false"));
+
+    auto chain_obj_pro = hd::test::write_tmp("k11_chain_obj.kicad_pro",
+                                             R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_classes": {"CH1": {"class": "HS"}}}})");
+    const Run proj_obj = run({"--input", clean_pcb.string(), "--project", chain_obj_pro.string(), "--report", "-"});
+    CHECK(proj_obj.rc == kExitIncomplete);
+    CHECK_THAT(proj_obj.out, ContainsSubstring("\"complete\": false"));
+
+    auto chain_empty_pro = hd::test::write_tmp("k11_chain_empty.kicad_pro",
+                                               R"({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}], "net_chain_classes": [], "net_chain_netclasses": {"CH1": []}}})");
+    const Run proj_empty = run({"--input", clean_pcb.string(), "--project", chain_empty_pro.string(), "--report", "-"});
+    CHECK(proj_empty.rc == kExitClean);
+    CHECK_THAT(proj_empty.out, ContainsSubstring("\"complete\": true"));
+
+    // KiCad 11 board whose only unchecked feature is a courtyard ellipse or elliptical arc fails closed (exit 3).
+    for (const char* crtyd_item : {
+             "(fp_ellipse (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (layer \"F.CrtYd\"))",
+             "(fp_ellipse_arc (center 0 0) (major_radius 2) (minor_radius 1) (rotation_angle 0) (start_angle 0) (end_angle 90) (layer \"B.CrtYd\"))"}) {
+        Pcb ce(false);
+        ce.edge_rect(0, 0, 20, 20);
+        ce.raw(std::string("(footprint \"L:CE\" (layer \"F.Cu\") (at 10 10) ") + crtyd_item + ")");
+        std::string ce_text = ce.str();
+        ce_text.replace(ce_text.find("20241229"), 8, "20261031");
+        auto ce_pcb = hd::test::write_tmp("k11_crtyd_ellipse.kicad_pcb", ce_text);
+        const Run cr = run({"--input", ce_pcb.string(), "--no-project", "--report", "-", "-v"});
+        CHECK(cr.rc == kExitIncomplete);
+        CHECK_THAT(cr.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(cr.out, ContainsSubstring("\"items_not_checked\": 1"));
+    }
+
+    // KiCad 11 board with unchecked feature (thieving zone + net_chains) fails closed, and is deterministic across thread counts.
+    Pcb inc(false);
+    inc.edge_rect(0, 0, 20, 20);
+    inc.segment(5, 5, 10, 5, 0.25, "F.Cu", "A", "t1")
+        .segment(10, 5, 5, 10, 0.25, "F.Cu", "A")
+        .segment(5, 10, 5, 5, 0.25, "F.Cu", "A");
+    inc.raw("(zone (net \"\") (layer \"F.Cu\") (uuid \"tz\") (fill yes (mode thieving) (thieving (type dots) (size 0.5) (gap 0.5))) (polygon (pts (xy 12 12) (xy 15 12) (xy 15 15))))");
+    inc.raw("(net_chains (net_chain (name \"CH1\") (members (net \"A\"))))");
+    std::string inc_text = inc.str();
+    inc_text.replace(inc_text.find("20241229"), 8, "20261031");
+    auto inc_pcb = hd::test::write_tmp("k11_inc.kicad_pcb", inc_text);
+    const Run r1 = run({"--input", inc_pcb.string(), "--no-project", "--report", "-", "--threads", "1"});
+    const Run r8 = run({"--input", inc_pcb.string(), "--no-project", "--report", "-", "--threads", "8"});
+    CHECK(r1.rc == kExitIncomplete);
+    CHECK(r8.rc == kExitIncomplete);
+    CHECK_THAT(r1.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r1.out, ContainsSubstring("\"items_not_checked\": 2"));
+
+    // KiCad 11 custom rule using customProperty() fails closed (not applied -> exit 3).
+    auto dru_pcb = hd::test::write_tmp("k11_dru.kicad_pcb", text);
+    hd::test::write_tmp("k11_dru.kicad_dru",
+                        "(version 1)\n(rule cp (condition \"A.hasCustomProperty('hv')\") (constraint clearance (min 1mm)))\n");
+    const Run dru_r = run({"--input", dru_pcb.string(), "--no-project", "--report", "-", "-v"});
+    CHECK(dru_r.rc == kExitIncomplete);
+    CHECK_THAT(dru_r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(dru_r.err, ContainsSubstring("hasCustomProperty"));
+
+    // KiCad 11 custom pad unsupported primitive, courtyard line endings, and custom pad line endings fail closed (exit 3).
+    for (const char* fp_body : {
+             "(pad \"1\" smd custom (at 0 0) (size 1 1) (layers \"F.Cu\") (options (clearance outline) (anchor rect)) "
+             "(primitives (gr_ellipse (center 0 0) (major_radius 1) (minor_radius 0.5) (rotation_angle 0))))",
+             "(fp_line (start -1 -1) (end 1 -1) (stroke (width 0.05)) (start_shape arrow (length 0.5) (width 0.5)) (layer \"F.CrtYd\"))"
+             "(fp_line (start 1 -1) (end 0 1) (stroke (width 0.05)) (layer \"F.CrtYd\"))"
+             "(fp_line (start 0 1) (end -1 -1) (stroke (width 0.05)) (layer \"F.CrtYd\"))",
+             "(pad \"1\" smd custom (at 0 0) (size 1 1) (layers \"F.Cu\") (options (clearance outline) (anchor rect)) "
+             "(primitives (gr_line (start 0 0) (end 2 0) (stroke (width 0.2)) (start_shape arrow (length 0.5) (width 0.5)))))"}) {
+        Pcb k11_fp(false);
+        k11_fp.edge_rect(0, 0, 20, 20);
+        k11_fp.raw(std::string("(footprint \"L:K11FC\" (layer \"F.Cu\") (at 10 10) ") + fp_body + ")");
+        std::string fc_text = k11_fp.str();
+        fc_text.replace(fc_text.find("20241229"), 8, "20261031");
+        auto fc_pcb = hd::test::write_tmp("k11_fail_closed.kicad_pcb", fc_text);
+        CAPTURE(fp_body);
+        const Run fc = run({"--input", fc_pcb.string(), "--no-project", "--report", "-", "-v"});
+        CHECK(fc.rc == kExitIncomplete);
+        CHECK_THAT(fc.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(fc.out, ContainsSubstring("\"items_not_checked\": 1"));
+    }
+}
+
+TEST_CASE("cli: KiCad 11 notes survive --only", "[cli][kicad11]") {
+    const auto file = (fs::path(HD_SOURCE_DIR) / "fuzz/corpus/kicad11.kicad_pcb").string();
+    for (const bool selected : {false, true}) {
+        CAPTURE(selected);
+        std::vector<std::string> args{"--threads", "8", "--no-project"};
+        if (selected) args.insert(args.end(), {"--only", "track_width"});
+        auto once = args;
+        once.insert(once.end(), {"--input", file, "--report", "-"});
+        const Run checked = run(once);
+        REQUIRE(checked.rc == kExitIncomplete);
+        CHECK_THAT(checked.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(checked.out, ContainsSubstring("\"items_not_checked\": 9"));
+    }
+}
+
+TEST_CASE("cli: KiCad 11 generated tables on disabled copper or Edge.Cuts make the check incomplete", "[cli][kicad11]") {
+    for (const std::string layer : {"In1.Cu", "Edge.Cuts", "F.SilkS"}) {
+        CAPTURE(layer);
+        Pcb p(false);
+        p.edge_rect(0, 0, 20, 20);
+        p.raw("(drill_chart (layer " + layer + "))"
+              "(stackup_table (layer F.SilkS) (cells (table_cell x (layer " + layer + "))))");
+        const auto r = run_stdin({"--input", "-", "--no-project", "--report", "-"}, p.str());
+        if (layer == "F.SilkS") {
+            CHECK(r.rc == kExitClean);
+            CHECK_THAT(r.out, ContainsSubstring("\"complete\": true"));
+        } else {
+            CHECK(r.rc == kExitIncomplete);
+            CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+            CHECK_THAT(r.out, ContainsSubstring("\"items_not_checked\": 2"));
+        }
+    }
+}
