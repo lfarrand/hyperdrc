@@ -352,6 +352,14 @@ class HostBinaryLookupTests(unittest.TestCase):
         for label, image in invalid_images():
             self.assertFalse(f.binary_matches_host(self._write("bad", image), "darwin", "arm64"), label)
 
+    def test_universal_binary_rejects_duplicate_cpus(self):
+        for cpus in ((ARM, ARM), (X64, ARM, X64), (0x01000012, ARM, 0x01000012)):
+            with self.subTest(cpus=cpus):
+                image = universal(cpus)
+                self.assertEqual(self.findings.macho_platforms(image), set())
+                self.assertFalse(self.findings.binary_matches_host(self._write("duplicate", image),
+                                                                  "darwin", "arm64"))
+
     def test_macho_stream_short_reads(self):
         platforms = self.findings.macho_platforms
         image = universal()
@@ -382,6 +390,11 @@ class HostBinaryLookupTests(unittest.TestCase):
         struct.pack_into("<H", pe, pe_off + 4, 0x8664)
         struct.pack_into("<H", pe, pe_off + 22, 0x0022)
         struct.pack_into("<H", pe, pe_off + 24, 0x020B)
+        # A DOS stub can put the PE header beyond the first 4 KiB.
+        late = pe[:pe_off] + bytes(8192 - pe_off) + pe[pe_off:pe_off + 26]
+        struct.pack_into("<I", late, 0x3C, 8192)
+        self.assertTrue(f.binary_matches_host(self._write("late.exe", late), "win32", "AMD64"))
+        self.assertFalse(f.binary_matches_host(self._write("short.exe", late[:-1]), "win32", "AMD64"))
         # Invalid native headers must not fall through as wrappers on other hosts.
         for invalid in (pe[:pe_off], pe[:pe_off + 4] + bytes(32)):
             path = self._write("invalid.exe", invalid)

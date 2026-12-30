@@ -252,11 +252,15 @@ def macho_platforms(head, reader=None, file_size=None):
     if not count or table_end > size:
         return set()
     slices = []
+    seen_cpus = set()
     for i in range(count):
         record = read(8 + i * arch.size, arch.size)
         if len(record) != arch.size:
             return set()
         cpu, _, offset, length, align, *reserved = arch.unpack(record)
+        if cpu in seen_cpus:
+            return set()
+        seen_cpus.add(cpu)
         if any(reserved) or offset + length > size or align > 63 or offset % (1 << align):
             return set()
         slices.append((offset, length, cpu))
@@ -278,10 +282,11 @@ def binary_header_platforms(head, reader=None, file_size=None):
     if len(head) >= 2 and head[:2] == b"MZ":
         if len(head) >= 64:
             pe_off = struct.unpack_from("<I", head, 0x3C)[0]
-            if pe_off + 26 <= len(head) and head[pe_off:pe_off + 4] == b"PE\0\0":
-                mach = struct.unpack_from("<H", head, pe_off + 4)[0]
-                chars = struct.unpack_from("<H", head, pe_off + 22)[0]
-                opt_magic = struct.unpack_from("<H", head, pe_off + 24)[0]
+            pe = _read_slice(head, pe_off, 26, reader)
+            if len(pe) == 26 and pe[:4] == b"PE\0\0":
+                mach = struct.unpack_from("<H", pe, 4)[0]
+                chars = struct.unpack_from("<H", pe, 22)[0]
+                opt_magic = struct.unpack_from("<H", pe, 24)[0]
                 if mach == 0x8664 and (chars & 0x0002) and not (chars & 0x2000) and opt_magic == 0x020B:
                     return {"windows-x86_64"}
         return set()
