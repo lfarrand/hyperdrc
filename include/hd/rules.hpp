@@ -115,6 +115,7 @@ struct Rules {
 
     std::size_t expanded_patterns = 0;
     bool bus_patterns_unchecked = false;
+    bool incomplete = false;  // The project assigns net chains that the checker cannot apply.
     bool has_long_regex = false;
     bool has_unsupported_regex = false;
     bool regex_unchecked(const std::string& net) const;

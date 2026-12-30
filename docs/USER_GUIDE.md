@@ -549,7 +549,7 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   An outline arc in the format before KiCad 6 makes the check incomplete.
   A rounded rectangle on Edge.Cuts also makes the check incomplete if it has a fill
   or if its footprint angle is not a multiple of 90 degrees.
-- Boards in the formats of KiCad 6 to 10 are read. In a file older than KiCad 6, HyperDRC does not
+- The reader accepts KiCad 6 to 10 and KiCad 11.0.0-rc1 files. In a file older than KiCad 6, HyperDRC does not
   read some arcs, zone fills, layer names and the rules in the board file. The notes give each, and
   `complete` is false. Make a copy, upgrade it with `kicad-cli pcb upgrade` and check the copy.
 - Copper keeps its edge clearance from the lines of a graphic on `Edge.Cuts`, and from the
@@ -954,6 +954,13 @@ Read these limits before you use one of these reports as a sign-off:
 - **A track near a ring** (the stroke of a circle on a copper layer): HyperDRC gives KiCad's
   answer, and KiCad does not subtract half of the ring's line width from the distance. Make the
   ring from two arcs if you must have the exact clearance.
+- **KiCad 11 fields.** The reader reports net chains, custom properties, microvia stacks,
+  via stitching, guard zones, copper thieving and non-component pads. It also reports
+  missing geometry such as an ellipse on copper or a line ending in a courtyard.
+  A drill chart or stackup table makes the check incomplete if the table or a cell
+  names a copper layer (even a disabled one) or `Edge.Cuts`.
+  These notes also apply with `--only`. See the
+  [field list](ARCHITECTURE.md#kicad-11-board-fields).
 - **Scaled footprints.** A note says so, and the exit code is 3 when there is no violation.
 - **Items of an unknown kind.** A newer KiCad can write item kinds that HyperDRC does not
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
@@ -961,7 +968,7 @@ Read these limits before you use one of these reports as a sign-off:
 - Silkscreen overlap and clearance and solder mask bridges.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
-footprints and the items of an unknown kind. Of these, `copper_graphics_not_checked`
+footprints, items of an unknown kind and unchecked KiCad 11 board fields. Of these, `copper_graphics_not_checked`
 counts individual board and footprint graphics the reader skipped on copper layers.
 It excludes copper text and graphics read for other checks but omitted from creepage.
 Use a run with all checks selected, since a filtered run may skip reading graphics.

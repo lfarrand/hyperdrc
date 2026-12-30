@@ -1,5 +1,51 @@
 # Benchmarks
 
+## KiCad 11 reader on Ubuntu (item 87), 2026-12-30
+
+After the review fixes, we measured Release builds of `5f07aab` and the
+Item 87 reader on the same Ubuntu 26.04 x86-64 host. We used GCC 13.4.0,
+glibc 2.43 and Callgrind 3.26.0. The checker used one thread. The reader
+could use all four processors. The input hashes matched the budget.
+The budget uses GCC 13.3.0, glibc 2.39 and Callgrind 3.22.0.
+
+| Demo | Base instructions | Item 87 instructions | Change from base | Budget | Change from budget |
+|---|---:|---:|---:|---:|---:|
+| `video` | 681,975,859 | 683,692,093 | +0.25% | 729,641,082 | -6.30% |
+| `vme-wren` | 6,471,174,947 | 6,474,750,677 | +0.06% | 6,566,395,545 | -1.40% |
+| `jetson-agx-thor-baseboard` | 5,426,967,951 | 5,339,861,037 | -1.61% | 6,083,579,883 | -12.23% |
+
+The reader now checks the board text once before it searches individual
+items for custom properties. It also reuses the keyword of each item
+when it checks the item type and the KiCad 11 fields.
+
+Before these fixes, we compared Release builds of `5f07aab` and the Item 87 reader on Ubuntu
+26.04 x86-64 with GCC 15.2.0. We used the KiCad 10.0.9 `video` demo, its
+project settings, one thread, `--all-track-errors --creepage-kicad --timing`
+and a JSON report. After one warm-up per build, we ran 31 pairs. We changed
+the order of the two builds for each pair. Median process CPU time (user
+plus system) increased from 146.327 to 148.884 ms (+1.75%). Other tests
+ran at the same time. We did not compare elapsed times.
+
+After the fixes, KiCad 10.0.9 and HyperDRC matched 7,596 findings on 13 demos
+and 258 fixtures, including 15 schematic comparisons. There were no missed or
+extra findings and no severity differences. KiCad's limits left 233 more
+findings outside the comparison. We checked 1,490 copper clusters on split
+nets and 6,267 report findings with no differences. The
+[reader coverage](ARCHITECTURE.md#reader-coverage-with-kicad-1009) gives
+the limits of this comparison for KiCad 11 fields.
+
+## KiCad 11 reader on macOS (item 87), 2026-12-27
+
+On macOS, we compared Release builds of `8cc2bb4b` and the item 87 changes
+on KiCad 10.0.9's `video` demo. We used one thread, the project settings,
+`--all-track-errors --creepage-kicad --timing` and a JSON report. We ran one
+warm-up per build, then 31 pairs. We alternated which build ran first.
+
+Median process CPU time (user plus system) rose from 50.961 to 51.555 ms
+(+1.17%). Median elapsed time in the report rose from 218.554 to 230.659 ms
+(+5.54%). Other builds and tests shared the machine. These measurements
+include scheduling and load effects.
+
 ## Batch 4 review fixes, 2026-12-29
 
 The Release build with the review fixes on `c352493` matched 7,511 findings

@@ -152,30 +152,30 @@ the plain one.
 
 ## Item kinds
 
-`src/item_kinds.cpp` has a list of each keyword that KiCad 10.0.9 accepts directly in
+`src/item_kinds.cpp` has a list of the keywords that KiCad 10.0.9 and 11.0.0-rc1 accept directly in
 `(kicad_pcb ...)` and directly in `(footprint ...)`. The source is `parseBOARD_unchecked`,
-`parseHeader` and `parseFOOTPRINT_unchecked` in `pcb_io_kicad_sexpr_parser.cpp` at the tag.
+`parseHeader` and `parseFOOTPRINT_unchecked` in `pcb_io_kicad_sexpr_parser.cpp` at those tags.
 Each kind has one status:
 
 - **Read:** HyperDRC reads what the checks need.
 - **Not copper:** the item never has copper of its own. The reader skips it.
 - **Noted:** HyperDRC reports missing copper geometry for these items on copper layers.
-  It still checks text size and mirroring.
+  It still checks text size and mirroring. A net chain or custom property gives a note on any layer.
 
 <!-- item-kinds:begin (tests/python/test_docs.py compares this table with src/item_kinds.cpp) -->
 
 | Status | On the board | In a footprint |
 |---|---|---|
 | Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `component_classes`, `stackup`, `tstamp`, `transform` |
-| Noted | `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
+| Noted | `gr_ellipse`, `gr_ellipse_arc`, `net_chains`, `drill_chart`, `stackup_table`, `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `fp_ellipse`, `fp_ellipse_arc`, `custom_property`, `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
+| Not copper | `constraint`, `grid_item`, `drill_map`, `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `height`, `constraint`, `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
 
 <!-- item-kinds:end -->
 
 - `module`, `net_class`, `page`, `host`, `tstamp`, `tedit`, the two `autoplace_cost` kinds,
   `solder_paste_ratio`, `thermal_width` and `thermal_gap` are only in older files. KiCad 10
   reads them and does not write them. `transform` is only in files newer than KiCad 10.
-- The outline graphics (`gr_*` and `fp_*` on `Edge.Cuts`) and the courtyard graphics are read.
+- The reader checks outline and courtyard graphics. It reports unsupported KiCad 11 geometry.
 - `group` and `generated` have no copper of their own: their members are items of their own in
   the file. HyperDRC reads them, and `sheetname`, for the membership functions of custom rules.
 - The `stackup` of a footprint stays in the tree for the pad checks (item 58). No check uses it yet.
@@ -199,7 +199,7 @@ for an item in a finding.
 
 A kind that is not in the list gives the note "unknown item kind" with its name, on each
 layer, because its meaning is not known. `Board::items_not_checked` counts the unknown items,
-each noted item on a copper layer, and the scaled footprints. When it is not 0, a run without a
+each noted item on copper, scaled footprints and unchecked KiCad 11 fields. When it is not 0, a run without a
 finding ends with exit code 3. Item 12 of [PLAN.md](PLAN.md) covers copper text geometry.
 The list has only the direct children of
 the board and of a footprint. It does not have the fields in a pad, a via or a zone.
@@ -261,30 +261,30 @@ specify these results. HyperDRC does not load system fonts or substitute faces.
 
 ## Item kinds
 
-`src/item_kinds.cpp` has a list of each keyword that KiCad 10.0.9 accepts directly in
+`src/item_kinds.cpp` has a list of the keywords that KiCad 10.0.9 and 11.0.0-rc1 accept directly in
 `(kicad_pcb ...)` and directly in `(footprint ...)`. The source is `parseBOARD_unchecked`,
-`parseHeader` and `parseFOOTPRINT_unchecked` in `pcb_io_kicad_sexpr_parser.cpp` at the tag.
+`parseHeader` and `parseFOOTPRINT_unchecked` in `pcb_io_kicad_sexpr_parser.cpp` at those tags.
 Each kind has one status:
 
 - **Read:** HyperDRC reads what the checks need.
 - **Not copper:** the item never has copper of its own. The reader skips it.
 - **Noted:** HyperDRC reports missing copper geometry for these items on copper layers.
-  It still checks text size and mirroring.
+  It still checks text size and mirroring. A net chain or custom property gives a note on any layer.
 
 <!-- item-kinds:begin (tests/python/test_docs.py compares this table with src/item_kinds.cpp) -->
 
 | Status | On the board | In a footprint |
 |---|---|---|
-| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `stackup`, `tstamp`, `transform` |
-| Noted | `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `component_classes`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
+| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `component_classes`, `stackup`, `tstamp`, `transform` |
+| Noted | `gr_ellipse`, `gr_ellipse_arc`, `net_chains`, `drill_chart`, `stackup_table`, `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `fp_ellipse`, `fp_ellipse_arc`, `custom_property`, `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
+| Not copper | `constraint`, `grid_item`, `drill_map`, `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `height`, `constraint`, `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
 
 <!-- item-kinds:end -->
 
 - `module`, `net_class`, `page`, `host`, `tstamp`, `tedit`, the two `autoplace_cost` kinds,
   `solder_paste_ratio`, `thermal_width` and `thermal_gap` are only in older files. KiCad 10
   reads them and does not write them. `transform` is only in files newer than KiCad 10.
-- The outline graphics (`gr_*` and `fp_*` on `Edge.Cuts`) and the courtyard graphics are read.
+- The reader checks outline and courtyard graphics. It reports unsupported KiCad 11 geometry.
 - `group` and `generated` have no copper of their own: their members are items of their own in
   the file. HyperDRC reads them, and `sheetname`, for the membership functions of custom rules.
 - The `stackup` of a footprint stays in the tree for the pad checks (item 58). No check uses it yet.
@@ -308,7 +308,7 @@ for an item in a finding.
 
 A kind that is not in the list gives the note "unknown item kind" with its name, on each
 layer, because its meaning is not known. `Board::items_not_checked` counts the unknown items,
-each noted item on a copper layer, and the scaled footprints. When it is not 0, a run without a
+each noted item on copper, scaled footprints and unchecked KiCad 11 fields. When it is not 0, a run without a
 finding ends with exit code 3. Item 12 of [PLAN.md](PLAN.md) covers copper text geometry.
 The list has only the direct children of
 the board and of a footprint. It does not have the fields in a pad, a via or a zone.
@@ -363,6 +363,76 @@ at 1152 dpi. KiCad applies synthetic styles when necessary, converts the curves
 to contours, places and rotates the points, and assigns holes by containment.
 A missing character can produce a replacement outline. The file alone does not
 specify these results. HyperDRC does not load system fonts or substitute faces.
+
+## KiCad 11 board fields
+
+The reader uses the parser and writer at tag `11.0.0-rc1` (format `20261031`).
+KiCad 10.0.9 is still the reference for the checks. The item table lists the
+board and footprint keywords. This table gives the fields inside those items.
+
+| Item or field | Reader action |
+|---|---|
+| Footprint placement | Apply `at` and `transform` in file order. An `at` without an angle keeps the current rotation. A `transform` starts at zero and takes the last `translate` and `rotate`. A missing scale or `(scale 1 1)` keeps the size. Report any other scale, repeated scale or repeated transform and skip that footprint's geometry. From `20260616`, place footprint zones in the footprint frame. |
+| Footprint `fp_text_box` | Add the footprint rotation to the local angle and normalize the result to [0, 360) degrees for custom rules. The angle of `fp_text` is already in board coordinates. |
+| `net_chains` | Count each `net_chain` once, including its `members` and `terminal_pad` fields. An empty list has no effect. |
+| `generated` | Read membership and use the last `type`. Report `via_stack`, `via_stitch` (a guard zone with a nonempty `guarded_net_name`) and unknown types. The generator owns its settings, `templates` and `excluded_grid_cells`. Template vias do not enter the board's via list. |
+| Zone `fill` | Report `(mode thieving)` or the `thieving` settings once per zone. Read its saved polygons. |
+| Ellipses, elliptical arcs and `start_shape` or `end_shape` other than `none` | Report missing geometry on copper, Edge.Cuts, footprint courtyards and custom pads. The report includes unsupported primitives inside a padstack. |
+| `drill_chart` and `stackup_table` | RC1 requires a documentation layer. Report a table once if it or a cell names copper (enabled or disabled) or `Edge.Cuts`. A missing table layer defaults to `F.Cu`. |
+| Bold stroke text | From `20260826`, multiply an explicit base thickness by 1.6 before applying the size limit. |
+| `non_component` pad | Read the pad as SMD and report the unsupported type. |
+| `custom_property` | Report each property, including properties on documentation items. |
+| Project `net_settings` | Report assignments in `net_chain_netclasses` and `net_chain_classes`. Set `Rules::incomplete` when reading the project. The CLI uses this flag to mark the report incomplete. |
+| Editor and simulation settings | Skip sketch constraints, snapping grids, drill maps, `drill_symbol_profile`, stackup `dielectric_model` and `spec_frequency`, image opacity and rotation, plot `pngantialias` and `pngdpi`, the generator history `last_tuning_length`, the zone placement `link`, `sim_electrical_type`, `exclude_from_sim`, footprint height and extruded models. These fields add no copper to the saved board. |
+
+A selected check still reports these unsupported fields. The reader uses raw
+text to select skipped lists for inspection. It counts parsed fields only.
+Before parsing, it looks for the suffix `m_property` once in the board text.
+If that suffix is absent, no item can contain a `custom_property` keyword.
+This test also works on input without a version header.
+
+### Reader coverage with KiCad 10.0.9
+
+The `text_box_rotation` fixture checks the board angle of four footprint
+text boxes. It also puts `(custom_property X Y)` in a quoted caption.
+The reader must inspect that list without counting the text as a field.
+
+On 2026-12-30, GCC 13.4.0 counted 2,829 lines in `src` that the 271
+compared boards did not run. The previous baseline was 2,742. The count
+increased by 74 in `board.cpp` and 14 in `project.cpp`. It fell by one
+in `dru.cpp`. The change in the total includes the removal of old code.
+
+The comparison did not run 90 changed lines in `board.cpp` and 14 in
+`project.cpp`. KiCad 10.0.9 rejected test inputs with `transform`, net
+chains, via stacks, via stitching, thieving fills, non-component pads,
+custom properties, ellipses, elliptical arcs, line endings and generated
+tables. It accepted the tuning pattern control. It cannot check KiCad 11
+net chain assignments in a project. Unknown items and generators also
+prevent a comparison. The comparison uses full boards, so it cannot test
+the code that inspects skipped footprints with `--only`. The reader,
+project and CLI tests cover these paths.
+
+### List names added by the RC1 upgrade
+
+The [local inventory](PLAN.md#87-read-the-boards-that-kicad-11-writes-done-2026-12-30)
+compares the list names in each input set with those in its saved copies.
+The 253 fixtures gained 43 names. Both demo sets gained the same seven names,
+all in the fixture list. A new name in this comparison can also be a KiCad 10
+default that a short fixture omitted.
+
+| Context | Names added in the fixtures |
+|---|---|
+| Placement | `transform`, `translate`, `rotate`, `scale` |
+| Stackup | `copper_finish`, `dielectric_constraints`, `dielectric_model`, `epsilon_r`, `loss_tangent`, `material`, `spec_frequency` |
+| Plot | `pngantialias`, `pngdpi` |
+| Zone fill | `hatch_border_algorithm`, `hatch_orientation` |
+| Dimension and property | `arrow_direction`, `keep_text_aligned`, `unlocked` |
+| Tuning pattern settings and history | `corner_radius_percent`, `initial_side`, `is_time_domain`, `last_diff_pair_gap`, `last_netname`, `last_status`, `last_track_width`, `last_tuning_length`, `max_amplitude`, `min_amplitude`, `min_spacing`, `origin`, `override_custom_rules`, `rounded`, `single_sided`, `target_delay`, `target_delay_max`, `target_delay_min`, `target_length`, `target_length_max`, `target_length_min`, `target_skew`, `target_skew_max`, `target_skew_min`, `tuning_mode` |
+
+The reader applies placement as shown above. The other names add no separate
+copper item. The checks use the saved tracks and zone fills. The reader test
+loads all 43 names from [the inventory board](../fuzz/corpus/kicad11_inventory.kicad_pcb)
+and checks the board again with each metadata field removed in turn.
 
 ## Connectivity
 

@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "lines_not_run": 2742,
-  "gcc": "13.3.0",
+  "lines_not_run": 2829,
+  "gcc": "13.4.0",
   "files": {
     "areas.cpp": 13,
     "assertions.cpp": 6,
-    "board.cpp": 189,
+    "board.cpp": 263,
     "checks.cpp": 7,
     "cli.cpp": 280,
     "connectivity.cpp": 29,
@@ -18,7 +18,7 @@
     "dangling.cpp": 1,
     "diffpair.cpp": 4,
     "drc.cpp": 524,
-    "dru.cpp": 328,
+    "dru.cpp": 327,
     "exclusions.cpp": 17,
     "file_text.cpp": 3,
     "graphic.cpp": 127,
@@ -45,7 +45,7 @@
     "parallel.hpp": 2,
     "polygon.cpp": 34,
     "polyset.cpp": 112,
-    "project.cpp": 15,
+    "project.cpp": 29,
     "report.cpp": 225,
     "rules.cpp": 42,
     "scan.cpp": 8,
@@ -56,5 +56,5 @@
     "track_checks.cpp": 23,
     "utf8.hpp": 1
   },
-  "cause": "Batch 4 on GCC 13.3.0 measured 3,290 unrun lines before adding netlist exports and drawn_net_ties. With all 15 schematics exported, 392 unrun lines in drc.cpp and graphic.cpp handle net-tie groups added through the C++ API after loading. Parsed ties use the original strokes instead. Another 93 lines in dru.cpp are the unit-test reference evaluator. KiCad expands stacked pins on export, so its netlists cannot exercise the compact range parser. The baseline records the measured total on 251 boards, including parser error paths and geometry cases that remain uncovered."
+  "cause": "Item 87 adds the KiCad 11 RC1 reader to the 2,742-line baseline. KiCad 10.0.9 rejects footprint transforms, net chains, via stacks, via stitching, thieving fills, custom properties, non-component pads, generated tables (including disabled copper and Edge.Cuts layers on a table or cell), ellipses and line endings. It cannot validate the net chain project settings. The full-board comparison also cannot select the filtered reader or supply unknown items. The KiCad 11 tests cover these paths. The text_box_rotation fixture checks the board angle and a quoted custom_property with KiCad 10.0.9. See docs/ARCHITECTURE.md under KiCad 11 board fields."
 }

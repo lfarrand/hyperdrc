@@ -493,3 +493,76 @@ TEST_CASE("component class assignments HyperDRC can't settle", "[project]") {
     CHECK_THAT(assignments("{\"assignments\": [" + unnamed + ", 5]}", &notes)->unknown, ContainsSubstring("is malformed"));
     CHECK(notes.empty());
 }
+
+TEST_CASE("KiCad 11 project settings: net chain maps fail closed, empty maps stay clean", "[project][kicad11]") {
+    const char* clean_k11 = R"({
+      "board": {"design_settings": {
+        "rules": {"min_clearance": 0.15, "min_silk_line_width": 0.12},
+        "rule_severities": {"line_width": "warning", "copper_outside_board": "error", "via_stitch_overlap": "warning"},
+        "via_stack_presets": [{"name": "1-3"}]
+      }},
+      "net_settings": {
+        "classes": [{"name": "Default", "clearance": 0.2}],
+        "net_chain_classes": {},
+        "net_chain_netclasses": {"": "", "C1": "", "C2": 5}
+      }
+    })";
+    Rules clean;
+    std::vector<std::string> clean_notes;
+    apply_project(parse_json(clean_k11), clean, clean_notes);
+    CHECK_FALSE(clean.incomplete);
+    CHECK(clean_notes.empty());
+    CHECK(clean.min_clearance == 150000);
+    CHECK(clean.severity("copper_outside_board") == "error");
+
+    const char* chains_k11 = R"({
+      "net_settings": {
+        "classes": [{"name": "Default", "clearance": 0.2}, {"name": "HV", "clearance": 1.0}],
+        "net_chain_classes": {"CH1": "HIGH_SPEED"},
+        "net_chain_netclasses": {"CH1": "HV"}
+      }
+    })";
+    Rules ch;
+    std::vector<std::string> ch_notes;
+    apply_project(parse_json(chains_k11), ch, ch_notes);
+    CHECK(ch.incomplete);
+    CHECK(has(ch_notes, "net chain netclass assignments are not applied yet"));
+    CHECK(has(ch_notes, "net chain classes are not applied yet"));
+
+    // Empty top-level arrays and empty array/object values stay complete.
+    const char* empty_containers = R"({
+      "net_settings": {
+        "net_chain_classes": [],
+        "net_chain_netclasses": {"C1": [], "C2": {}, "": []}
+      }
+    })";
+    Rules ec;
+    std::vector<std::string> ec_notes;
+    apply_project(parse_json(empty_containers), ec, ec_notes);
+    CHECK_FALSE(ec.incomplete);
+    CHECK(ec_notes.empty());
+
+    // Non-empty array value (like KiCad 9/10/11 netclass_assignments), non-empty object value,
+    // and non-empty top-level array all fail closed.
+    for (const char* json_str : {
+             R"({"net_settings": {"net_chain_netclasses": {"": "HV"}}})",
+             R"({"net_settings": {"net_chain_netclasses": {"CH1": ["HV"]}}})",
+             R"({"net_settings": {"net_chain_netclasses": {"CH1": {"netclass": "HV"}}}})",
+             R"({"net_settings": {"net_chain_netclasses": [{"chain": "CH1", "netclass": "HV"}]}})"}) {
+        Rules r;
+        std::vector<std::string> n;
+        apply_project(parse_json(json_str), r, n);
+        CHECK(r.incomplete);
+        CHECK(has(n, "net chain netclass assignments are not applied yet"));
+    }
+    for (const char* json_str : {
+             R"({"net_settings": {"net_chain_classes": {"CH1": ["HIGH_SPEED"]}}})",
+             R"({"net_settings": {"net_chain_classes": {"CH1": {"name": "HIGH_SPEED"}}}})",
+             R"({"net_settings": {"net_chain_classes": [{"name": "CH1"}]}})"}) {
+        Rules r;
+        std::vector<std::string> n;
+        apply_project(parse_json(json_str), r, n);
+        CHECK(r.incomplete);
+        CHECK(has(n, "net chain classes are not applied yet"));
+    }
+}

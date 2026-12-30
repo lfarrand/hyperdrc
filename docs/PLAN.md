@@ -455,7 +455,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | done 2026-12-28 |
 | 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | done 2026-12-28 |
 | 86 | Item kinds that are not read give a note | agent, CI | `src/item_kinds.cpp` (new), `src/board.cpp`, `src/cli.cpp`, `tests/test_item_kinds.cpp` (new) | none | done 2026-12-25 |
-| 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | not started |
+| 87 | Read the boards that KiCad 11 writes | agent, CI | `src/board.cpp`, `tests/kicad` | 86 | done 2026-12-30 |
 | 88 | A second baseline in CI: KiCad 11 | CI, needs Lee | `.github/workflows/ci.yml`, `tests/kicad`, `tools/bench.py` | 87, 25 | not started |
 | 89 | The finding type names of KiCad 11 | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tools/kicad_types.json` | 88, 52 | not started |
 | 90 | `copper_outside_board` and `hole_aspect_ratio` | agent, CI | `src/drc.cpp`, `src/dru.cpp` | 88 | not started |
@@ -624,7 +624,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 54 done, 25 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98.
+123 items: 55 done, 25 in progress, 4 ready, 39 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 88, 98.
 
 ```mermaid
 flowchart LR
@@ -752,8 +752,8 @@ flowchart LR
     i86["86 Item kinds that are not read give a note"]:::done
   end
   subgraph gQ ["Q: KiCad 11"]
-    i87["87 Read the boards that KiCad 11 writes"]:::ready
-    i88["88 A second baseline in CI: KiCad 11"]:::waiting
+    i87["87 Read the boards that KiCad 11 writes"]:::done
+    i88["88 A second baseline in CI: KiCad 11"]:::ready
     i89["89 The finding type names of KiCad 11"]:::waiting
     i90["90 copper_outside_board and hole_aspect_ratio"]:::waiting
     i91["91 Microvia stacks"]:::waiting
@@ -3660,7 +3660,7 @@ first months of 2027 (not a commitment). KiCad 11 removes the SWIG `pcbnew` modu
 name `line_width`, and `zones_intersect` is not there. This group is dated. Do item 87 early,
 because it is cheap.
 
-#### 87. Read the boards that KiCad 11 writes
+#### 87. Read the boards that KiCad 11 writes (done 2026-12-30)
 
 **Why:** KiCad 11 has net chains, microvia stacks, copper thieving zones, guard zones and via
 stitching. A board that KiCad 11 saves has tokens that HyperDRC does not know.
@@ -3675,6 +3675,30 @@ stitching. A board that KiCad 11 saves has tokens that HyperDRC does not know.
 
 **Done when:** Each board that KiCad 11 saved is read with no error, and each token that is not
 read gives a note.
+
+**Local inventory, 2026-12-27.** The macOS RC1 `kicad-cli pcb upgrade --force` saved
+copies of the 253 boards in `tests/kicad`, the 19 demo boards at tag `10.0.9` and
+the 19 demos in the RC1 disk image. The reader loaded all 291 copies in format
+`20261031` with no parse error or unknown item kind. The two demo sets overlap.
+
+| Source | Boards | Footprint transforms | Stackup layers with `dielectric_model` and `spec_frequency` |
+|---|---:|---:|---:|
+| Test boards | 253 | 1,364 | 3 |
+| 10.0.9 demos | 19 | 4,223 | 56 |
+| RC1 demos | 19 | 4,223 | 56 |
+
+Each demo set gained the same seven list names compared with its input files.
+These are `transform`, `translate`, `dielectric_model`, `spec_frequency`,
+`last_tuning_length`, `pngantialias` and `pngdpi`. The test boards also gained
+many KiCad 10 defaults. See [the field inventory](ARCHITECTURE.md#kicad-11-board-fields)
+for the RC1 parser changes. The reader tests and `fuzz/corpus/kicad11.kicad_pcb`
+cover features that a file upgrade does not add, such as net chains and via stacks.
+RC1 accepted and saved a copy of that board too.
+
+**Reader complete, 2026-12-30.** The reader tests and the two KiCad 11 fuzz
+boards cover all 43 list names from the upgrade and the unsupported features.
+The checks still use KiCad 10.0.9. The local inventory does not verify the
+external RC1 package archive. Item 88 covers the second CI baseline.
 
 #### 88. A second baseline in CI: KiCad 11
 

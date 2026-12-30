@@ -327,7 +327,7 @@ bool is_unsigned_int(const std::string& s) {
 struct SimpleFields {
     std::string_view text;
     std::string_view value, number, shape, layer, net, pin;
-    bool quoted_net = false;
+    bool quoted_net = false, has_angle = false;
     unsigned layer_flags = 0;
     Vec at{}, size{};
     double angle = 0, ratio = 0;
@@ -375,7 +375,9 @@ struct SimpleFields {
     }
 
     bool placement() {
-        return take("(at ") && position(at) && (take(")") || (numeric(angle) && take(")")));
+        if (!take("(at ") || !position(at)) return false;
+        has_angle = !take(")");
+        return !has_angle || (numeric(angle) && take(")"));
     }
 
     bool pad() {
@@ -435,9 +437,30 @@ void for_fills(std::size_t count, unsigned threads, const Work& work) {
     });
 }
 
+// These tests only select lists to parse. A quoted keyword never gives a note.
+bool may_have_kicad11_fields(std::string_view raw) {
+    for (const auto key : {"custom_property", "thieving", "non_component", "ellipse", "start_shape",
+                           "end_shape", "scale", "transform", "primitives"})
+        if (raw.find(key) != raw.npos) return true;
+    return false;
+}
+
+bool thieving_zone(const SNode& n) {
+    for (const auto& fill : n.items) {
+        if (!fill.is_list || fill.head() != "fill") continue;
+        for (const auto& f : fill.items) {
+            if (!f.is_list) continue;
+            if (f.head() == "thieving" || (f.head() == "mode" && f.size() > 1 && f.items[1].atom == "thieving"))
+                return true;
+        }
+    }
+    return false;
+}
+
 class Loader {
 public:
-    Loader(Board& b, std::string_view text, StageTimes* times) : b_(b), text_(text), times_(times) {}
+    Loader(Board& b, std::string_view text, StageTimes* times, bool may_have_properties)
+        : b_(b), text_(text), times_(times), may_have_properties_(may_have_properties) {}
 
     std::vector<PolygonJob> load(const SNode& root, unsigned threads) {
         if (root.head() != "kicad_pcb") throw ParseError("not a KiCad board (expected 'kicad_pcb')", root.line);
@@ -473,14 +496,30 @@ public:
         if (threads > 1) prepare_fills(root, threads);
         for (const auto& c : root.items) {
             if (!c.is_list) continue;
-            const std::string& h = c.head();
-            if (!board_item_kind(h)) unknown_kind(c, "");
-            else if (c.skipped) continue;  // skipped: a kind that was not asked for
-            else if (h == "segment") read_segment(c);
+            const std::string_view h = c.head();
+            if (!board_item_kind(h)) {
+                unknown_kind(c, "");
+                continue;
+            }
+            if (c.skipped) {
+                inspect_skipped(c);
+                continue;
+            }
+            inspect_item(c, h, false);
+            if (h == "segment") read_segment(c);
             else if (h == "arc") read_arc(c);
             else if (h == "via") read_via(c);
             else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly" || h == "gr_curve") read_graphic(c);
-            else if (h == "gr_text" || h == "gr_text_box") {
+            else if (h == "net_chains") {
+                for (const auto& chain : c.items)
+                    if (chain.is_list) unchecked("net chains not checked yet", chain.line);
+            } else if (h == "drill_chart" || h == "stackup_table") {
+                if (on_copper(c) || !c.find("layer")) {
+                    unread(h == "drill_chart" ? "drill charts" : "stackup tables", c.line, reads::kText);
+                } else if (const auto layer = unsupported_table_layer(c); !layer.empty()) {
+                    unchecked(c.head() + " on " + layer + " not checked yet", c.line);
+                }
+            } else if (h == "gr_text" || h == "gr_text_box") {
                 read_text_layer(c);
                 if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) unread("text", c.line, reads::kText);
                 if (b_.read & reads::kText) read_text(c, -1, Placement{});
@@ -516,6 +555,7 @@ private:
     Board& b_;
     std::string_view text_;
     StageTimes* times_ = nullptr;  // fills are timed on their own
+    const bool may_have_properties_;
     Notes notes_;
     std::map<std::string, std::size_t> net_table_;
     std::set<std::string> layer_names_;  // every layer the board has, copper or not
@@ -535,17 +575,40 @@ private:
     };
     std::vector<GroupInfo> group_infos_;
 
-    // (group "name" (uuid ...) (members ...)), or a (generated ...) item: KiCad makes a group of
-    // that too, a tuning pattern, and gives it that name whatever its (name ...) is.
+    // The generator's templates are not board items. Its members are stored separately.
     void read_group(const SNode& n, int footprint) {
         GroupInfo g;
         g.group.footprint = footprint;
         g.group.locked = locked(n);
         g.generated = n.head() == "generated";
         if (g.generated) {
-            g.group.name = "Tuning Pattern";
-            const auto* type = n.find("type");
-            g.group.tuning = type && type->size() > 1 && type->atom_at(1) == "tuning_pattern";
+            auto value = [&](const char* key) -> std::string {
+                const auto* f = n.find(key);
+                return f && f->size() > 1 ? f->items[1].atom : "";
+            };
+            // parseGENERATOR replaces genType on each type field, but inserts
+            // guarded_net_name into a map that keeps its first value.
+            std::string type;
+            for (const auto& field : n.items)
+                if (field.head() == "type") type = field.atom_at(1);
+            g.group.tuning = type == "tuning_pattern";
+            if (g.group.tuning) {
+                g.group.name = "Tuning Pattern";
+            } else if (type.empty()) {
+                unchecked("generated item without a type not checked yet", n.line);
+            } else {
+                g.group.name = value("name");
+                if (type == "via_stitch") {
+                    if (g.group.name.empty()) g.group.name = "Via Stitch";
+                    unchecked(value("guarded_net_name").empty() ? "via stitching not checked yet" : "guard zones not checked yet", n.line);
+                } else if (type == "via_stack") {
+                    if (g.group.name.empty()) g.group.name = "Via Stack";
+                    unchecked("microvia stacks not checked yet", n.line);
+                } else {
+                    if (g.group.name.empty()) g.group.name = type;
+                    unchecked("generated item type '" + type + "' not checked yet", n.line);
+                }
+            }
         }
         // parseGROUP uses the last id or uuid. parseGENERATOR takes
         // the first field as its id. Both append every members list.
@@ -1714,6 +1777,122 @@ private:
         b_.graphics.push_back(std::move(g));
     }
 
+    static void shift_lines(SNode& node, int delta) {
+        if (delta == 0) return;
+        node.line += delta;
+        for (auto& c : node.items) shift_lines(c, delta);
+    }
+
+    void unchecked(const std::string& message, int line) {
+        ++b_.items_not_checked;
+        notes_.add(message, line);
+    }
+
+    static bool line_ending(const SNode& n) {
+        for (const auto& field : n.items) {
+            const std::string_view key = field.head();
+            if ((key == "start_shape" || key == "end_shape") && (field.size() < 2 || field.items[1].atom != "none"))
+                return true;
+        }
+        return false;
+    }
+
+    void inspect_properties(const SNode& n) {
+        for (const auto& field : n.items) {
+            if (!field.is_list) continue;
+            const std::string_view key = field.head();
+            if (key == "custom_property") unchecked("custom properties not checked yet", field.line);
+            // Nested objects with their own properties. A template via is not a board via.
+            if (key == "cells" || key == "table_cell" || key == "gr_text" ||
+                key == "templates" || key == "template" || key == "via")
+                inspect_properties(field);
+        }
+    }
+
+    void inspect_primitives(const SNode& n) {
+        for (const auto& field : n.items) {
+            if (!field.is_list) continue;
+            const std::string_view key = field.head();
+            if (key == "padstack" || key == "layer") {
+                inspect_primitives(field);
+            } else if (key == "primitives") {
+                for (const auto& shape : field.items) {
+                    if (!shape.is_list) continue;
+                    if (may_have_properties_) inspect_properties(shape);
+                    const auto& h = shape.head();
+                    if (h != "gr_line" && h != "gr_arc" && h != "gr_circle" && h != "gr_rect" &&
+                        h != "gr_poly" && h != "gr_curve" && h != "gr_bbox" && h != "gr_vector") {
+                        unchecked("custom pad primitive '" + h + "' skipped", shape.line);
+                    } else if (line_ending(shape)) {
+                        unchecked("custom pad primitive line endings not checked yet", shape.line);
+                    } else continue;
+                    b_.incomplete_geometry = true;
+                }
+            }
+        }
+    }
+
+    // A filtered read must give the same warnings even when the selected checks
+    // do not need this item's geometry. Parse only candidates from skipped lists.
+    void inspect_skipped(const SNode& c) {
+        const auto raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
+        if (b_.read == reads::kAll) {
+            if (!may_have_properties_ || raw.find("custom_property") == raw.npos) return;
+        } else if (!may_have_kicad11_fields(raw)) {
+            return;
+        }
+        SNode parsed = parse_sexpr(raw);
+        shift_lines(parsed, c.line - 1);
+        if (parsed.head() == "footprint" || parsed.head() == "module") {
+            Footprint fp;
+            if (!read_transform(parsed, fp)) {
+                ++b_.scaled_footprints;
+                b_.incomplete_geometry = true;
+                unchecked("scaled footprint not read (its pads and graphics are not checked)", parsed.line);
+            }
+            for (const auto& child : parsed.items) {
+                if (!child.is_list || child.head() == "scale") continue;
+                if (footprint_item_kind(child.head())) inspect_item(child, child.head(), true);
+                else unknown_kind(child, " in a footprint");
+            }
+        } else {
+            inspect_item(parsed, parsed.head(), false);
+        }
+    }
+
+    // KiCad 11 fields of existing kinds. Do not count an ellipse as a
+    // supported graphic or put its missing outline into the geometry.
+    void inspect_item(const SNode& n, std::string_view h, bool footprint) {
+        if (h == "footprint" || h == "module") return;  // inspected one child at a time
+        if (h == "custom_property") unchecked("custom properties not checked yet", n.line);
+        if (may_have_properties_) inspect_properties(n);
+        if (h == "zone" && thieving_zone(n)) unchecked("copper thieving zones not checked yet", n.line);
+        if (h == "pad") {
+            if (n.size() > 2 && n.items[2].atom == "non_component")
+                unchecked("non-component pad read as an SMD pad", n.line);
+            inspect_primitives(n);
+        }
+        if (!h.starts_with("gr_") && !h.starts_with("fp_")) return;
+        const bool ellipse = h == "gr_ellipse" || h == "fp_ellipse" || h == "gr_ellipse_arc" || h == "fp_ellipse_arc";
+        if (!ellipse && !line_ending(n)) return;
+        const auto layer = graphic_layer(n);
+        if (b_.disabled(b_.layer_index(layer))) {
+            unchecked(n.head() + " on a disabled copper layer not checked yet", n.line);
+        } else if (b_.copper_index(layer) >= 0) {
+            if (ellipse)
+                unread(std::string(footprint ? "footprint " : "") + (h.ends_with("_arc") ? "elliptical arcs" : "ellipses"), n.line, reads::kCopperGraphics);
+            else
+                unread("graphic line endings", n.line, reads::kCopperGraphics);
+            if (!footprint) b_.unread_connections = true;
+        } else if (layer == "Edge.Cuts") {
+            b_.incomplete_geometry = true;
+            unchecked(ellipse ? "outline graphic '" + n.head() + "' skipped" : "outline graphic line endings not checked yet", n.line);
+        } else if (footprint && (layer == "F.CrtYd" || layer == "B.CrtYd")) {
+            b_.incomplete_geometry = true;
+            unchecked(ellipse ? "footprint graphic '" + n.head() + "' skipped" : "courtyard graphic line endings not checked yet", n.line);
+        }
+    }
+
     // Copper that no check reads: it is counted and noted, and the board is not proven clean.
     void unread(std::string_view what, int line, Reads kind) {
         b_.copper_graphics_not_checked += kind == reads::kCopperGraphics;
@@ -1783,6 +1962,21 @@ private:
             if (c.is_list && (names_copper(c) || on_copper(c))) return true;
         }
         return false;
+    }
+
+    // Generated tables are not read as text. Check the cells too, even if the
+    // table itself names a documentation layer. Count the table only once.
+    std::string unsupported_table_layer(const SNode& n) const {
+        for (const auto& field : n.items) {
+            if (!field.is_list) continue;
+            if (field.head() == "layer" || field.head() == "layers") {
+                for (std::size_t i = 1; i < field.size(); ++i) {
+                    const auto& name = field.items[i].atom;
+                    if (name == "Edge.Cuts" || b_.disabled(b_.layer_index(name))) return name;
+                }
+            } else if (auto layer = unsupported_table_layer(field); !layer.empty()) return layer;
+        }
+        return {};
     }
 
     // An item of an unchecked_kind. `hide` does not matter: in a barcode it hides only the text
@@ -1905,6 +2099,8 @@ private:
             t.angle = at->number_at(3);
         if (at && !at->items.empty() && at->items.back().atom == "unlocked") t.keep_upright = false;
         if (const auto* angle = n.find("angle")) t.angle = angle->number_at(1);
+        // PCB_TEXTBOX stores the box angle in the footprint frame, unlike fp_text.
+        if (n.head() == "fp_text_box") t.angle = kicad_shapes::normalized(t.angle + place.angle);
         if (!at) at = n.find("start");
         if (!at)
             if (const auto* pts = n.find("pts")) at = pts->find("xy");
@@ -1954,6 +2150,9 @@ private:
         t.width = width;
         t.pen = t.thickness;
         if (t.thickness <= 1) t.thickness = std::round(width / (t.bold ? 5 : 8));
+        // RC1 EDA_TEXT::GetEffectiveTextPenWidth applies bold to the stored
+        // base width of a stroke font before the usual size limit.
+        else if (version_ >= 20260826 && t.bold && !t.outline) t.thickness = std::round(t.thickness * 1.6);
         t.thickness = std::min(t.thickness, std::round(std::min(t.height, width) / 4));
         if (t.outline && fp < 0 && n.head() == "gr_text_box") t.glyphs = box_glyphs(n, t);
         if (t.kind == Text::Box || t.kind == Text::Cell) {
@@ -2412,7 +2611,7 @@ private:
                 return false;
             }
         } else {
-            notes_.add(where + (where == "custom pad" ? " primitive '" : " graphic '") + h + "' skipped", c.line);
+            if (where != "custom pad") notes_.add(where + " graphic '" + h + "' skipped", c.line);
             return false;
         }
         // KiCad: only filled shapes may have no width.
@@ -2545,13 +2744,10 @@ private:
         if (n.size() > 1 && !n.items[1].is_list) pad.number = n.items[1].atom;
         const std::string& attr = n.atom_at(2);
         if (attr == "thru_hole") pad.attr = PadAttr::PTH;
-        else if (attr == "smd") pad.attr = PadAttr::SMD;
+        else if (attr == "smd" || attr == "non_component") pad.attr = PadAttr::SMD;
         else if (attr == "connect") pad.attr = PadAttr::Connector;
         else if (attr == "np_thru_hole") pad.attr = PadAttr::NPTH;
-        else if (attr == "non_component") {
-            pad.attr = PadAttr::SMD;
-            notes_.add("non-component pad read as an SMD pad", n.line);
-        } else {
+        else {
             throw ParseError("unknown pad type '" + attr + "'", n.line);
         }
         PadGeom g;
@@ -3204,6 +3400,43 @@ private:
         return true;
     }
 
+    bool read_transform(const SNode& n, Footprint& fp) const {
+        // parseFOOTPRINT applies placements in file order. An at without an
+        // angle keeps the current rotation. A transform starts from zero.
+        bool has_transform = false;
+        for (const auto& field : n.items) {
+            if (!field.is_list) continue;
+            const std::string_view key = field.head();
+            if (key == "at") {
+                if (field.skipped) {
+                    const auto fields = direct(field);
+                    fp.at = fields.at;
+                    if (fields.has_angle) fp.angle = fields.angle;
+                } else {
+                    fp.at = point(field);
+                    if (field.size() > 3 && !field.items[3].is_list) fp.angle = field.number_at(3);
+                }
+                continue;
+            }
+            if (key == "scale") return false;
+            if (key != "transform") continue;
+            if (has_transform) return false;
+            has_transform = true;
+            fp.at = {};
+            fp.angle = 0;
+            bool has_scale = false;
+            for (const auto& part : field.items) {
+                if (part.head() == "translate") fp.at = point(part);
+                else if (part.head() == "rotate") fp.angle = part.number_at(1);
+                else if (part.head() == "scale") {
+                    if (has_scale || part.size() != 3 || part.number_at(1) != 1 || part.number_at(2) != 1) return false;
+                    has_scale = true;
+                }
+            }
+        }
+        return true;
+    }
+
     void read_footprint(const SNode& n) {
         Footprint fp;
         fp.fields.reserve(16);
@@ -3218,40 +3451,7 @@ private:
         if (n.size() > 1 && !n.items[1].is_list) fp.lib_id = n.items[1].atom;
         if (const auto* id = n.find("uuid"); id && id->skipped) fp.uuid = direct(*id).value;
         else fp.uuid = uuid_of(n);
-        bool usable = true;
-        if (const SNode* at = n.find("at")) {
-            if (at->skipped) {
-                const auto fields = direct(*at);
-                fp.at = fields.at;
-                fp.angle = fields.angle;
-            } else {
-                fp.at = point(*at);
-                if (at->size() > 3 && !at->items[3].is_list) fp.angle = at->number_at(3);
-            }
-        }
-        // A model's scale is independent of the copper. Inspect only direct
-        // footprint children and the scale inside a single placement transform.
-        const SNode* transform = nullptr;
-        for (const auto& field : n.items) {
-            if (!field.is_list) continue;
-            if (field.head() == "scale") usable = false;
-            if (field.head() != "transform") continue;
-            if (transform) usable = false;
-            transform = &field;
-        }
-        if (usable && transform) {
-            if (const SNode* t = transform->find("translate")) fp.at = point(*t);
-            if (const SNode* r = transform->find("rotate")) fp.angle = r->number_at(1);
-            bool has_scale = false;
-            for (const auto& sc : transform->items) {
-                if (!sc.is_list || sc.head() != "scale") continue;
-                if (has_scale || sc.size() != 3 || sc.number_at(1) != 1 || sc.number_at(2) != 1) {
-                    usable = false;
-                    break;
-                }
-                has_scale = true;
-            }
-        }
+        const bool usable = read_transform(n, fp);
         if (!usable) {
             fp.courtyard_unread[0] = fp.courtyard_unread[1] = true;
             ++b_.scaled_footprints;
@@ -3261,7 +3461,7 @@ private:
             b_.incomplete_geometry = true;
             notes_.add("scaled footprint not read (its pads and graphics are not checked)", n.line);
         }
-        if (version_ >= 20260616) notes_.add("footprints in a board file newer than KiCad 10 read as KiCad 10 writes them", n.line);
+        if (version_ > 20261031) notes_.add("footprints in a board file newer than KiCad 11 read as KiCad 11 writes them", n.line);
         if (const SNode* l = n.find("layer")) {
             if (l->skipped) fp.back = direct(*l).value == "B.Cu";
             else if (l->size() > 1) fp.back = l->atom_at(1) == "B.Cu";
@@ -3305,12 +3505,13 @@ private:
         };
         bool legacy_tie = false;
         for (const auto& c : n.items) {
-            if (c.head() == "attr")
+            const std::string_view key = c.head();
+            if (key == "attr")
                 for (std::size_t i = 1; i < c.size(); ++i)
                     if (!c.items[i].is_list) fp.attributes.push_back(c.items[i].atom);
-            if (c.head() == "tags")
+            if (key == "tags")
                 legacy_tie = c.size() > 1 && !c.items[1].is_list && c.items[1].atom.starts_with("net tie");
-            if (c.head() != "net_tie_pad_groups") continue;
+            if (key != "net_tie_pad_groups") continue;
             for (std::size_t i = 1; i < c.size(); ++i)
                 if (!c.items[i].is_list) add_group(c.items[i].atom);
         }
@@ -3342,11 +3543,12 @@ private:
         };
         for (const auto& c : n.items) {
             if (!c.is_list) continue;
-            const std::string& h = c.head();
+            const std::string_view h = c.head();
             if (h != "scale" && !footprint_item_kind(h)) {
                 unknown_kind(c, " in a footprint");
                 continue;
             }
+            if (!c.skipped) inspect_item(c, h, true);
             if (c.skipped && (h != "pad" || !(b_.read & reads::kPads))) continue;
             if (h == "property" || h == "fp_text") {
                 read_field(c, fp, own_fields);
@@ -3367,7 +3569,7 @@ private:
                 if (l && l->size() > 1 && l->atom_at(1) == "Edge.Cuts" && usable &&
                     !(h == "property" && (c.atom_at(1) == "ki_fp_filters" || c.atom_at(1) == "Footprint"))) {
                     auto [text, fld] = item_text_and_field(c);
-                    b_.edge_texts.push_back({h, text_position(c, &place), uuid_of(c), index, c.line, std::move(text), std::move(fld)});
+                    b_.edge_texts.push_back({c.head(), text_position(c, &place), uuid_of(c), index, c.line, std::move(text), std::move(fld)});
                 }
             } else if (h == "sheetname") {
                 if (c.size() > 1 && !c.items[1].is_list) fp.sheet = c.items[1].atom;
@@ -3383,7 +3585,7 @@ private:
                 if (usable && (b_.read & reads::kText)) read_dimension(c, index, place);
                 if (const auto [layer_name, edge_uuid] = layer_and_uuid(c); layer_name == "Edge.Cuts" && usable) {
                     auto [text, fld] = item_text_and_field(c);
-                    b_.edge_texts.push_back({h, text_position(c, &place), edge_uuid, index, c.line, std::move(text), std::move(fld)});
+                    b_.edge_texts.push_back({c.head(), text_position(c, &place), edge_uuid, index, c.line, std::move(text), std::move(fld)});
                 } else {
                     std::string uuid;
                     const int copper = dimension_layer(c, uuid);
@@ -3400,9 +3602,13 @@ private:
                 else if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) ++copper_text;
                 else if (usable && graphic_layer(c) == "Edge.Cuts") {
                     auto [text, fld] = item_text_and_field(c);
-                    b_.edge_texts.push_back({h, text_position(c, &place), uuid_of(c), index, c.line, std::move(text), std::move(fld)});
+                    b_.edge_texts.push_back({c.head(), text_position(c, &place), uuid_of(c), index, c.line, std::move(text), std::move(fld)});
                 }
-            } else if (h.rfind("fp_", 0) == 0) {
+            } else if (h == "fp_ellipse" || h == "fp_ellipse_arc") {
+                const auto layer = graphic_layer(c);
+                if (layer == "F.CrtYd" || layer == "B.CrtYd") fp.courtyard_unread[layer == "B.CrtYd"] = true;
+                if (b_.copper_index(layer) >= 0) fp.tie_unread = true;
+            } else if (h.starts_with("fp_")) {
                 const auto layer = graphic_layer(c);
                 const int copper = b_.layer_index(layer);
                 if (b_.disabled(copper)) disabled_here(c, copper);
@@ -3434,7 +3640,7 @@ private:
                         const int side = layer == "B.CrtYd" ? 1 : 0;
                         FpGraphic g = fp_graphic(c, place);
                         // Text on the layer is no part of the courtyard; what else is skipped is.
-                        if (g.kind.empty()) fp.courtyard_unread[side] |= h.rfind("fp_text", 0) != 0;
+                        if (g.kind.empty()) fp.courtyard_unread[side] |= !h.starts_with("fp_text");
                         else fp.courtyard[side].push_back(std::move(g));
                         if (const SNode* r = c.find("radius"); h == "fp_rect" && r && r->number_at(1) > 0) {
                             fp.courtyard_unread[side] = true;
@@ -3512,7 +3718,6 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
     // can contain a literal layer expression. Tables can omit the layer.
     if (kw.substr(0, 3) == "fp_" && kw != "fp_text" && kw != "fp_text_box") {
         if (!(what & (reads::kCourtyards | reads::kOutline | reads::kCopperGraphics))) return false;
-        if (raw.find("layer") == std::string_view::npos) return true;
         // Find direct-child (depth 2) (layer ...) inside `raw`, ignoring nested lists such as
         // (stroke (layer "Edge.Cuts")) and quoted strings. A direct (layers ...) or escaped
         // layer name keeps the item for the full loader.
@@ -3592,10 +3797,12 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
     return true;
 }
 
-bool keep_nested(std::string_view parent, std::string_view kw, std::string_view raw, Reads what) {
+bool keep_nested(std::string_view parent, std::string_view kw, std::string_view raw, Reads what, bool may_have_properties) {
     if (parent == "zone") return kw != "filled_polygon" && kw != "fill_segments";  // fills: read from the text
-    if (kw == "pad") return (what & reads::kPads) != 0 && !SimpleFields(raw).pad();
     if (kw == "at" || kw == "layer" || kw == "uuid") return !SimpleFields(raw).header(kw);
+    if (kw == "pad" && (what & reads::kPads)) return !SimpleFields(raw).pad();
+    if (what != reads::kAll && may_have_kicad11_fields(raw)) return true;
+    if (may_have_properties && raw.find("custom_property") != raw.npos) return true;
     return keep_in_footprint(kw, raw, what);
 }
 // As keep_nested, with the footprints' fields.
@@ -3657,12 +3864,18 @@ Board read_impl(std::string_view text, StageTimes* times, unsigned threads, Read
     StageTimer comments(times, Stage::Parse);
     const std::string uncommented = remove_board_comments(text);
     if (!uncommented.empty()) text = uncommented;
+    // Search for a suffix of custom_property once, regardless of file version.
+    // The m is rare in UUIDs and coordinates. Include it to skip fp_property_popups.
+    // Quoted text can only enable inspection. The parser decides what counts.
+    const bool may_have_properties = text.find("m_property") != text.npos;
     comments.stop();
     ParseFilter filter;
     filter.top = [what](std::string_view kw) { return keep_item(kw, what); };
     filter.parents[0] = "footprint";
     filter.parents[1] = "zone";
-    filter.nested = [what](std::string_view parent, std::string_view kw, std::string_view raw) { return keep_nested(parent, kw, raw, what); };
+    filter.nested = [what, may_have_properties](std::string_view parent, std::string_view kw, std::string_view raw) {
+        return keep_nested(parent, kw, raw, what, may_have_properties);
+    };
     NodeArenas arenas;
     std::optional<SNode> root;
     std::string repaired;  // must outlive the loader, which reads the fills from the text
@@ -3681,7 +3894,7 @@ Board read_impl(std::string_view text, StageTimes* times, unsigned threads, Read
     // Building the board: its whole time, less the fills timed inside it.
     const double fills_before = times ? (*times)[Stage::ReadFills] : 0;
     StageTimer build(times, Stage::BuildBoard);
-    auto polygons = Loader(b, text, times).load(*root, workers);
+    auto polygons = Loader(b, text, times, may_have_properties).load(*root, workers);
     build.stop();
     if (times) (*times)[Stage::BuildBoard] -= (*times)[Stage::ReadFills] - fills_before;
     {

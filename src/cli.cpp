@@ -66,8 +66,8 @@ and mirroring. Outline font thickness needs verified saved glyphs in a board tex
 Checks the board outline for gaps, crossings and text, and checks footprint types and net-tie
 pad groups (enable footprint_type_mismatch in the project to check footprint types).
 The report marks the check incomplete for unread copper, missing glyphs when a positive
-minimum applies, unfilled zones, unknown items and scaled footprints. Creepage omits
-graphics and text on copper layers and marks the check incomplete. Length and skew rules
+minimum applies, unfilled zones, unknown items, scaled footprints and unchecked KiCad 11
+features. Creepage omits graphics and text on copper layers and marks the check incomplete. Length and skew rules
 check each selected net or path in distance units. HyperDRC lists time limits as rules
 it cannot apply. The report also marks a check incomplete
 when changing the search order changes the answer to a fromTo() call that a rule evaluates,
@@ -693,7 +693,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             rules.custom_source = dru.filename().string();
         }
         read_rules.stop();
-        if (b.incomplete_geometry || b.unread_rules) incomplete = true;
+        if (b.incomplete_geometry || b.unread_rules || rules.incomplete) incomplete = true;
         bool regex_limit = false;
         bool regex_syntax = false;
         bool unsupported_bus = rules.bus_patterns_unchecked;

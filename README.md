@@ -44,6 +44,11 @@ For each stored zone fill, HyperDRC looks for a path to
 a pad and counts thermal spokes. It marks the check incomplete if a custom pad
 needs a polygon union that it cannot calculate.
 
+The reader accepts KiCad 11.0.0-rc1 boards. It reports unsupported features such
+as net chains, stacked microvias, via stitching, guard zones, copper thieving
+and custom properties. Such a check is incomplete. KiCad 10.0.9 remains the
+reference for DRC results. See [the field list](docs/ARCHITECTURE.md#kicad-11-board-fields).
+
 HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
 silkscreen text. Custom rules can specify limits on other layers. For outline fonts,
 HyperDRC checks the saved glyphs of board text boxes when it can verify the text

@@ -4808,6 +4808,22 @@ def glyph_stroke():
               '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
               f'(render_cache "H" 0 (polygon (pts {pts}))))')
     return b
+
+
+def text_box_rotation():
+    """The board angle of a footprint text box includes the footprint rotation."""
+    b = Board("text_box_rotation", dru="""(version 1)
+(rule "turned" (condition "A.Type == 'Text Box' && A.Orientation == 90deg") (constraint text_height (min 2mm)))
+""").outline(0, 0, 60, 40)
+    # The reader must not count a quoted example as an unsupported field.
+    b.raw('\t(property "caption" "(custom_property X Y)")')
+    for i, (rotation, angle) in enumerate([(90, 0), (0, 90), (90, 270), (0, 0)]):
+        b.footprint("T%d" % (i + 1), 10 + 12 * i, 20, rotation, [], extra=(
+            f'(fp_text_box "Box" (start 0 0) (end 6 4) (angle {angle}) (layer "F.SilkS") (uuid "{b.uuid()}") '
+            '(effects (font (size 1 1) (thickness 0.1))))'))
+    return b
+
+
 def text_dims():
     """The first size is the height. Check visible text even when its string is empty."""
     b = Board("text_dims", rules={"min_text_height": 0.75, "min_text_thickness": 0.09},
@@ -8194,7 +8210,7 @@ def netclass_braces():
     return b
 
 
-BOARDS += [arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces]
+BOARDS += [arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces, text_box_rotation]
 
 
 def main():
