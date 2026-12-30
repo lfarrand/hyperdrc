@@ -610,6 +610,11 @@
     "cause": "KiCad measures the annular ring of a turned trapezoid in board coordinates. The width is 249,999 nm."
   },
   {
+    "seed": 104075323,
+    "date": "2026-12-28",
+    "cause": "The stroke of a filled circle touches the board edge. KiCad skips the circle because its disc is 0.075 mm from the edge and the search limit is 0.05 mm. See graphic_chain_limits."
+  },
+  {
     "seed": 104075687,
     "date": "2026-12-28",
     "cause": "KiCad keeps the arcs of a turned filled polygon for segment clearance. See graphic_chain_limits."
@@ -623,6 +628,11 @@
     "seed": 104076777,
     "date": "2026-12-28",
     "cause": "Connectivity accepts a tangent arc of a filled rounded rectangle without comparing the distance again. See graphic_chain_limits."
+  },
+  {
+    "seed": 104078339,
+    "date": "2026-12-28",
+    "cause": "KiCad checks the unflashed NPTH pad against the blind via drill. The gap is 0.100001 mm and the minimum is 0.2 mm. See npth_via_clearance."
   },
   {
     "seed": 104078831,
@@ -675,6 +685,11 @@
     "cause": "Custom pad arc primitive bbox excludes the unset origin midpoint for negative solder mask margin. See padstacks."
   },
   {
+    "seed": 104082728,
+    "date": "2026-12-29",
+    "cause": "A partial arc is near a round cutout. KiCad finds no creepage path from the outer circle or either end cap. The old checker marked the check incomplete. See creep_kicad_arcs."
+  },
+  {
     "seed": 104084135,
     "date": "2026-12-29",
     "cause": "Rotated zero-height stroked fp_rect still emits its stroke segments as copper geometry. See graphic_tie_positions."
@@ -688,5 +703,10 @@
     "seed": 104083274,
     "date": "2026-12-29",
     "cause": "SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins, shifting the net-tie test point outside the pad. See graphic_tie_positions."
+  },
+  {
+    "seed": 104084936,
+    "date": "2026-12-29",
+    "cause": "Two concentric arcs collide in only one order. KiCad 10.0.9 sometimes reports a missing connection on the same saved board. HyperDRC tests both orders and connects the arcs."
   }
 ]

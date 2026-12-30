@@ -2364,7 +2364,10 @@ class MainTests(Tmp):
         }
         # The scheduled runs on 24 and 25 December added six cases to issue 22.
         later = {104056793, 104056804, 104058521, 104058549, 104061373, 104064934}
-        self.assertEqual((original | later).difference(seeds), set())
+        # The scheduled runs on 28 and 29 December added nine cases.
+        december_28 = {104075323, 104075687, 104076049, 104076777, 104078339, 104078831}
+        december_29 = {104082728, 104084320, 104084936}
+        self.assertEqual((original | later | december_28 | december_29).difference(seeds), set())
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             job = f.read().split("  kicad-compare:", 1)[1].split("  mps-token:", 1)[0]
         self.assertLess(job.index("--seeds 0:200"), job.index("--seed-file tools/parity_seeds.json"))

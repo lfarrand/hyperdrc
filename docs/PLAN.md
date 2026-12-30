@@ -348,8 +348,8 @@ On 2026-12-30, an audit checked all 52 pull requests (#1 to #61) and all 3 issue
 - **Pull request #42 is superseded.** All 128 files, 125 C++ tests, 35 Python tests,
   13 fixtures and 16 finding types from pull request #42 landed in pull request #60
   (`5f07aab`).
-- **Issue #22 has four uncatalogued seeds.** Seeds `104075323`, `104078339`,
-  `104082728` and `104084936` stay tracked under item 24.
+- **Issue #22.** The audit found four seeds missing from the list. Item 24 now
+  includes all four. Three consecutive scheduled runs must still pass.
 
 ## 2. Rules for the implementer
 
@@ -2318,7 +2318,7 @@ nightly run. Run 52239740761 added four cases covered by
 `graphic_chain_limits` and `npth_via_clearance`.
 The first 53 came from issue #22.
 The edit history has seed 103893554. The comments have the other 52.
-The six later cases from that issue are in the groups below.
+The groups below include later cases from that issue.
 
 The nightly runs of pull requests #25 and #26 on 2026-12-24 gave 14 more.
 In 12 of them, KiCad reported one pair as an error on one layer and as a warning
@@ -2377,10 +2377,27 @@ check the creepage witness and the parent bounding box. Seeds 104072257 and
 The scheduled run on 2026-12-25 failed (51762982426). The runs on 2026-12-26
 and 2026-12-27 passed (51925173787 and 52087655532). That gives two consecutive
 passes. The scheduled runs on 2026-12-28 (52274466377, six seeds) and 2026-12-29
-(52496140878, three seeds) then reported new failures in issue #22. Five of those
-nine seeds are already in `tools/parity_seeds.json`. Confirm and add the remaining
-four (`104075323`, `104078339`, `104082728` and `104084936`), then require three
-consecutive scheduled passes before closure.
+(52496140878, three seeds) then reported new failures in issue #22.
+
+On 2026-12-30 we added the last four of those nine seeds to
+`tools/parity_seeds.json`. The list now has 142 seeds. All four passed with
+the current generator and KiCad 10.0.9 on Linux x86-64. We also tested the
+reduced boards from both runs with the original revisions and `7e03f3a`.
+
+- On `12908cd`, seed 104075323 gave an extra edge clearance finding.
+  The stroke touches the edge, but the disc is 0.075 mm from it. KiCad
+  stops at the 0.05 mm search limit. See `graphic_chain_limits`.
+- On `12908cd`, seed 104078339 missed a hole clearance finding. KiCad
+  checks the unflashed NPTH pad against the blind via drill. See
+  `npth_via_clearance`.
+- On `e53e08c`, seed 104082728 gave an incomplete creepage check near a
+  round cutout. KiCad found no path from the outer circle of the arc or
+  either end cap. See `creep_kicad_arcs`.
+- For seed 104084936, two concentric arcs collide in only one order.
+  KiCad can skip that order when it compares item addresses. On the same
+  saved two-arc board, four of 12 KiCad runs reported a missing connection.
+  The other eight agreed with the single HyperDRC report. HyperDRC checks
+  both orders.
 
 The nightly workflow now has one concurrency group for each pull request, because a
 push to one pull request cancelled the run of a different one. The pull request job checks the list
