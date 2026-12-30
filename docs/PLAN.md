@@ -2249,7 +2249,7 @@ band, if that was the cause.
   the item with the lowest address (`CN_CONNECTIVITY_ALGO::SearchClusters`), and the net selects
   the rule. KiCad gave the two answers for one unchanged file for seeds 103941488 and 103946669,
   and for seed 125, one of the 200 fixed seeds. The three folder names that the harness tried were
-  not sufficient. It now tries 12 lengths of the folder name, with four settings of the allocator.
+  not sufficient. It now tries up to 18 folder lengths and varies five glibc allocator settings.
   A seed is set aside only when a full report from KiCad is equal to HyperDRC's report on the
   original file. HyperDRC does not run again: a change in its own answer must stay a mismatch.
   No ignore entry was added. A board without a pad in the group cannot hold a constant answer,
@@ -2425,6 +2425,11 @@ as HyperDRC when the harness repeated the KiCad check on the same file.
 The next 12 entries cover seed 5319 and the 11 failures of the 30 December
 nightly run. The list now has 157 seeds. For seed 104085100, a repeat in a
 folder with a two-character name gave the same connectivity report as HyperDRC.
+The choice of net for two touching tracks without a pad depends on heap
+order. On Ubuntu 24.04 with glibc 2.39, KiCad gave both answers on copies
+of this board. The harness now also varies the thresholds for mapping
+allocations and releasing heap space. It accepts a repeat only if the
+full KiCad result matches the original HyperDRC report.
 Item 24 still requires three consecutive successful scheduled runs.
 
 #### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)
