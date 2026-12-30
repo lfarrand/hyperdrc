@@ -4,6 +4,7 @@
 """Unit and end-to-end tests for tools/edit_bench.py."""
 import io
 import json
+import ntpath
 import os
 from pathlib import Path
 import platform
@@ -322,6 +323,70 @@ def _v1_handler(check_reply):
             return json.dumps({"ok": True, "op": "quit"}) + "\n"
         return check_reply(idx, line, content)
     return handler
+
+
+class SamePathTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.link = self.root / "output"
+        self.missing = self.root / "board.kicad_dru"
+
+    def symlink(self, target, directory=False):
+        try:
+            self.link.symlink_to(target, target_is_directory=directory)
+        except OSError:
+            if os.name != "nt":
+                raise
+            self.skipTest("symbolic links unavailable")
+
+    def test_dangling_link_and_relative_chain(self):
+        self.symlink(self.missing)
+        self.assertTrue(edit_bench.same_path(self.link, self.missing))
+        alias = self.root / "alias"
+        alias.symlink_to(self.link.name)
+        # Windows realpath can leave a dangling link unresolved.
+        with mock.patch.object(os.path, "realpath", side_effect=os.fspath):
+            self.assertTrue(edit_bench.same_path(self.missing, alias))
+            self.assertFalse(edit_bench.same_path(alias, self.root / "other"))
+        self.assertFalse(self.missing.exists())
+
+    def test_missing_directory_target(self):
+        directory = self.root / "absent"
+        self.symlink(directory.name, directory=True)
+        with mock.patch.object(os.path, "realpath", side_effect=os.fspath):
+            self.assertTrue(edit_bench.same_path(self.link / "sub" / "file", directory / "sub" / "file"))
+            self.assertFalse(edit_bench.same_path(self.link / "file", directory / "sub" / "file"))
+
+    def test_self_link(self):
+        self.symlink(self.link.name)
+        self.assertFalse(edit_bench.same_path(self.link, self.missing))
+        self.assertTrue(edit_bench.same_path(self.link, self.link))
+
+    def test_growing_cycle_stops_at_link_limit(self):
+        error = OSError("cannot resolve filename")
+        error.winerror = 1921
+        with mock.patch.object(os.path, "samefile", side_effect=error), \
+                mock.patch.object(os.path, "realpath", side_effect=os.fspath), \
+                mock.patch.object(os.path, "islink", side_effect=lambda p: p.endswith("output")), \
+                mock.patch.object(os, "readlink", return_value=os.path.join(".", "output")) as read:
+            self.assertFalse(edit_bench.same_path(self.link, self.missing))
+            self.assertEqual(read.call_count, 40)
+
+    @mock.patch.object(sys, "platform", "win32")
+    def test_windows_substitute_names(self):
+        for substitute, target in ((r"\\?\C:\board.dru", r"C:\board.dru"),
+                                   (r"\\?\UNC\server\share\board.dru", r"\\server\share\board.dru")):
+            with self.subTest(substitute=substitute), mock.patch.object(edit_bench, "os", wraps=os) as win:
+                win.name = "nt"
+                win.path = mock.Mock(wraps=ntpath)
+                win.path.exists.return_value = True
+                win.path.samefile.side_effect = FileNotFoundError
+                win.path.realpath.side_effect = os.fspath
+                win.path.islink.side_effect = lambda path: path == "output"
+                win.readlink.return_value = substitute
+                self.assertTrue(edit_bench.same_path("output", target))
 
 
 class FakeServeTests(unittest.TestCase):

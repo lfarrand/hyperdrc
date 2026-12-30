@@ -31,6 +31,7 @@ The JSON output includes a `bench_record` mapping and the module exposes `to_ben
 `merge_into_record` for integration with item 29's commit benchmark record.
 """
 import argparse
+import errno
 import json
 import os
 import platform
@@ -678,10 +679,36 @@ def demo_boards(roots=None):
     return []
 
 
+def _resolved_path(path):
+    """Windows realpath can leave a link unresolved if its target is missing."""
+    current = os.fsdecode(path)
+    tail = []
+    seen = set()
+    while current:
+        if os.path.islink(current):
+            # A cycle can grow the path on every step (e.g. link -> ./link).
+            if current in seen or len(seen) == 40:
+                return os.path.abspath(path)
+            seen.add(current)
+            link = os.readlink(current)
+            # Windows readlink returns the substitute name for an absolute target.
+            if os.name == "nt" and link.startswith("\\\\?\\"):
+                link = "\\\\" + link[8:] if link.startswith("\\\\?\\UNC\\") else link[4:]
+            current = os.path.join(os.path.dirname(current), link)
+        else:
+            # A missing directory in the path can itself be a dangling link.
+            parent, part = os.path.split(current)
+            if parent == current or os.path.exists(current):
+                break
+            tail.append(part)
+            current = parent
+    return os.path.realpath(os.path.join(current, *reversed(tail)))
+
+
 def same_path(a, b):
     """Compare existing files by identity and new files by their resolved names."""
     def target(path):
-        name = os.path.normcase(os.path.realpath(path))
+        name = os.path.normcase(_resolved_path(path))
         # New paths on a default Mac volume can differ only in spelling.
         if sys.platform == "darwin":
             return unicodedata.normalize("NFD", name).casefold()
@@ -689,7 +716,11 @@ def same_path(a, b):
 
     try:
         return os.path.samefile(a, b)
-    except FileNotFoundError:
+    except OSError as exc:
+        # Windows can report ERROR_TOO_MANY_LINKS or ERROR_CANT_RESOLVE_FILENAME.
+        cycle = exc.errno == errno.ELOOP or getattr(exc, "winerror", None) in (1142, 1921)
+        if not isinstance(exc, FileNotFoundError) and not cycle:
+            raise
         return target(a) == target(b)
 
 
