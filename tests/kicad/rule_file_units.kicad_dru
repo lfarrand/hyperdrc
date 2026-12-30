@@ -1,0 +1,8 @@
+(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule angle (constraint track_angle (min 30mm)))
+(rule count (constraint via_count (max 2mm)))
+(rule time (constraint track_width (min 1fs)))
+(rule large (constraint diff_pair_uncoupled (max 3000mm)))
+(rule missing (constraint track_width (min ${UNKNOWN})))
+(rule duplicate (constraint hole_size (min 0.5mm)) (constraint hole (min 0.6mm)))

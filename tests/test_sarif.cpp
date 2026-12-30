@@ -124,7 +124,8 @@ TEST_CASE("each finding type is one SARIF rule", "[sarif]") {
                                             vt::kHolesColocated, vt::kEdgeClearance, vt::kTrackWidth, vt::kNotAllowed,  vt::kViaDiameter,
                                             vt::kDrill,        vt::kMicroviaDrill, vt::kAnnular,    vt::kCreepage,       vt::kTrackAngle,
                                             vt::kTrackSegmentLength, vt::kCourtyardsOverlap, vt::kPthInCourtyard, vt::kNpthInCourtyard,
-                                            vt::kMalformedCourtyard, vt::kMissingCourtyard, vt::kPostMachined, vt::kViaCentre};
+                                            vt::kMalformedCourtyard, vt::kMissingCourtyard, vt::kPostMachined, vt::kViaCentre,
+                                            vt::kGenericError, vt::kGenericWarning, vt::kUnresolved};
     for (const char* t : types) r.violations.push_back(finding(t, {track(0)}));
     r.violations.push_back(finding("some_new_type", {track(0)}));  // no text for it: still a rule
     const Json j = sarif(b, r, "x", true, rules);
@@ -143,7 +144,7 @@ TEST_CASE("each finding type is one SARIF rule", "[sarif]") {
             CHECK_FALSE(config->get("enabled")->boolean);
             CHECK(config->get("level") == nullptr);
         } else {
-            const bool warning = id == "clearance" || id == "hole_to_hole" || id == "holes_co_located";
+            const bool warning = id == "clearance" || id == "hole_to_hole" || id == "holes_co_located" || id == "generic_warning";
             CHECK(str(config->get("level")) == (warning ? "warning" : "error"));
         }
     }

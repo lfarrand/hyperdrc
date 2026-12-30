@@ -1,0 +1,2 @@
+(version 1)
+(rule "${f6a21d12-3a1f-5588-a02e-76164a447e6e:VALUE}" (constraint track_width (min 0.5mm)))

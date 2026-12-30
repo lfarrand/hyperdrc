@@ -17,6 +17,7 @@
 #include "hd/checks.hpp"
 #include "hd/geometry.hpp"
 #include "hd/netlist.hpp"
+#include "hd/outline_font.hpp"
 #include "hd/rules.hpp"
 
 namespace hd {
@@ -71,6 +72,9 @@ inline constexpr const char* kStarved = "starved_thermal";
 inline constexpr const char* kUnconnected = "unconnected_items";
 inline constexpr const char* kViaCount = "too_many_vias";
 inline constexpr const char* kViaDangling = "via_dangling";
+inline constexpr const char* kUnresolved = "unresolved_variable";
+inline constexpr const char* kGenericWarning = "generic_warning";
+inline constexpr const char* kGenericError = "generic_error";
 inline constexpr const char* kTextHeight = "text_height";
 inline constexpr const char* kTextThickness = "text_thickness";
 inline constexpr const char* kMirroredFront = "mirrored_text_on_front_layer";
@@ -158,6 +162,8 @@ struct Violation {
     // Only while checking: near a bore, where KiCad doesn't look (see DrcResult), and the copper
     // layers it is on (bit i is Board::copper_layers[i]).
     bool unreported = false;
+    bool physical = false;  // physical rules use separate search and marker order
+    bool internal_clearance = false;  // within a single outline, not between zone islands
     int tie_ord2 = 0;
     std::uint64_t layers = 0;
     // Excluded in the project file, or by a custom rule with (severity exclusion). Such a finding
@@ -202,6 +208,10 @@ struct DrcOptions {
     std::optional<unsigned> severities;
     // The schematic's netlist, for the schematic parity checks (null: they are not run).
     const Netlist* netlist = nullptr;
+    // Optional outline font files, directories and Fontconfig resolution
+    // (requires -DHD_OUTLINE_FONTS=ON). Empty by default: unresolved outline
+    // glyphs stay fail-closed.
+    FontOptions fonts;
 };
 
 // Items in one cluster in a split net. KiCad can display a zone that
@@ -271,7 +281,10 @@ struct DrcResult {
     std::size_t pads_unchecked = 0;      // pads whose shape is too large or too complex for the padstack check
     // Net-tie footprints whose combined copper outlines or zone fills need further checks.
     std::size_t net_ties_unchecked = 0;
+    std::size_t text_variables_unchecked = 0;
     std::size_t text_thickness_unchecked = 0;
+    // With font options, identify incomplete items even when other fonts resolved.
+    std::vector<std::string> text_thickness_unchecked_uuids;
     // Footprints with a courtyard that HyperDRC can't make as KiCad does: their courtyard
     // checks are not complete.
     std::size_t courtyards_unchecked = 0;
@@ -295,6 +308,8 @@ struct DrcResult {
     // KiCad can drop, or crosses itself within 1 nm of the other (same_in_kicad, zone_outline.hpp).
     std::size_t zone_pairs_unchecked = 0;
     std::optional<std::string> baseline;  // the report that mark_known compared the findings with
+    bool physical_unchecked = false;  // a physical rule can select geometry outside the reader's scope
+    std::size_t disallow_unchecked = 0;  // a condition needs geometry we cannot build
 };
 
 // Throws std::logic_error when `board` was read without an item kind that a selected check or a

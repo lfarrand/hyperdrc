@@ -13,7 +13,7 @@ CI also fails on any extra finding.
 - [x] `.kicad_pro` rules: constraints, net classes with assignments, wildcard and regex
       patterns, KiCad 9 priorities, diff pair gaps, microvia diameters, severities.
 - [x] Tracks, exact arcs, vias and the board outline: clearance, shorts, crossings, hole
-      clearance, hole to hole, co-located holes, copper to edge, track width, via diameter,
+      clearance, hole to hole, co-located holes, copper to `Edge.Cuts` and `Margin`, track width, via diameter,
       via drill, annular ring. KiCad's epsilon and same-net rules. Item 26 adds integer tests for arc
       tracks and curved edges. It includes polygon chords, Bezier curves and full circles.
       Item 27 adds integer tests for turned pads and zone fills.
@@ -75,9 +75,9 @@ Items 1 to 20 (planned 2026-11-18):
 - **D. Copper graphics and text** (10 to 12). Item 10 needs a complete comparison
   of the private board (`complete: true`) or a verified total of 0 unchecked copper
   graphics in the `mps-board` comparison summary.
-  HyperDRC checks text height, mirroring and stroke thickness. Item 11 remains
-  open for outline fonts when KiCad regenerates the glyphs. Copper text
-  geometry awaits item 11.
+  Item 11 is done. HyperDRC checks text height, mirroring and stroke thickness.
+  The optional font build can generate glyphs from font files.
+  Item 12 covers copper text geometry.
 - **E. Courtyards** (13, done). All five courtyard types and the
   `courtyard_clearance` custom rule matched KiCad 10.0.9 on the public boards,
   and `fuzz_courtyard` passed in CI on pull requests #60 and #61.
@@ -116,13 +116,15 @@ See [the plan](PLAN.md) for the status of items 21 to 160.
   padstacks and net-tie copper (`padstack`, `padstack_invalid`, `through_hole_pad_without_hole`, done),
   footprint definitions (`footprint`, `footprint_type_mismatch`, done), schematic parity from a netlist
   (all seven types, done), net-class microvia sizes (done), and a unit scale check (63 in progress).
-  Full scaled geometry waits for KiCad 11 in items 87 and 88. Unresolved variables (56) and physical
-  clearance (61) wait for Group D.
+  Full scaled geometry waits for KiCad 11 in items 87 and 88. HyperDRC checks text
+  variables (56, done) and physical clearance (61, done).
 - **M. The rule language** (64 to 71): `fromTo()` (in progress; the report is incomplete if
   changing the neighbour order changes the answer to a `fromTo()` call that a rule evaluates),
   groups and sheets (done), `getField()` (done), component classes (done), the `'A'` and `'B'`
-  forms and old names (done), [rule properties](../tools/kicad_properties.json) (in progress).
-  Item 69 depends on items 10 and 11.
+  forms and old names (done), [rule properties](../tools/kicad_properties.json) (69, done).
+  The [rule file comparison](../tools/rule_parity.py) checks acceptance and
+  rule selection (70, done). All 5,000 seeds matched KiCad 10.0.9.
+  The `disallow` check includes text and graphics (71, done).
 - **N. Length and differential pairs** (72 to 78, in progress): net length as KiCad measures it,
   `length_out_of_range`, `skew_out_of_range`, `too_many_vias`, `diff_pair_gap_out_of_range`,
   `diff_pair_uncoupled_length_too_long`, and tuning profiles.
@@ -201,7 +203,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
+KiCad 10.0.9 has 67 finding types: 60 checked, 4 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -209,7 +211,7 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `shorting_items` | checked |
 | `items_not_allowed` | checked |
 | `text_on_edge_cuts` | checked |
-| `clearance` | checked |
+| `clearance` | checked (includes `physical_clearance`) |
 | `creepage` | checked |
 | `tracks_crossing` | checked |
 | `copper_edge_clearance` | checked |
@@ -218,7 +220,7 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `starved_thermal` | checked |
 | `via_dangling` | checked |
 | `track_dangling` | checked |
-| `hole_clearance` | checked |
+| `hole_clearance` | checked (includes `physical_hole_clearance`) |
 | `hole_to_hole` | checked |
 | `holes_co_located` | checked |
 | `connection_width` | checked |
@@ -247,17 +249,17 @@ KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 | `footprint_symbol_field_mismatch` | checked |
 | `lib_footprint_issues` | out of scope: the check needs the footprint libraries |
 | `lib_footprint_mismatch` | out of scope: the check needs the footprint libraries |
-| `unresolved_variable` | item 56 |
+| `unresolved_variable` | checked |
 | `assertion_failure` | checked |
-| `generic_warning` | item 56 |
-| `generic_error` | item 56 |
+| `generic_warning` | checked |
+| `generic_error` | checked |
 | `copper_sliver` | checked |
 | `solder_mask_bridge` | item 20 |
 | `silk_over_copper` | item 19 |
 | `silk_edge_clearance` | item 19 |
 | `silk_overlap` | item 19 |
 | `text_height` | checked |
-| `text_thickness` | checked (Stroke fonts and verified saved glyphs in board text boxes. A positive minimum with unresolved glyphs makes the check incomplete.) |
+| `text_thickness` | checked (Stroke fonts, verified saved glyphs in board text boxes, and optional outline font files (-DHD_OUTLINE_FONTS=ON). A positive minimum with unresolved glyphs makes the check incomplete.) |
 | `length_out_of_range` | checked |
 | `skew_out_of_range` | checked |
 | `too_many_vias` | checked |

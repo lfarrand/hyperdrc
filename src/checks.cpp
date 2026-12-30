@@ -33,6 +33,8 @@ const std::vector<Check>& all_checks() {
         {vt::kFieldMismatch, kNetItems},
         {vt::kSymbolMismatch, kNetItems},
         {vt::kFootprintTypeMismatch, kNetItems},
+        {vt::kGenericError, kNetItems | kText},
+        {vt::kGenericWarning, kNetItems | kText},
         // Not reported for a pair that has a copper finding: it needs what clearance needs.
         {vt::kHoleClearance, kNetItems | kZoneFills},
         {vt::kHoleToHole, kNetItems},
@@ -73,6 +75,7 @@ const std::vector<Check>& all_checks() {
         {vt::kTrackWidth, kNetItems},
         {vt::kTracksCrossing, kNetItems},
         {vt::kUnconnected, kNetItems | kZoneFills | kText},
+        {vt::kUnresolved, kNetItems | kText},
         {vt::kViaDangling, kNetItems | kZoneFills | kText},
         {vt::kViaDiameter, kNetItems},
         {vt::kZonesIntersect, kNetItems},
@@ -132,6 +135,9 @@ std::vector<const char*> CheckSet::types(bool selected) const {
 Reads rule_reads(const RuleFile& f) {
     Reads r = 0;
     for (const auto& rule : f.rules) {
+        for (const auto& c : rule.constraints)
+            if (c.disallow & (disallow::kTexts | disallow::kGraphics))
+                r |= reads::kDrawings | reads::kText | reads::kCopperGraphics | reads::kOutline;
         if (!rule.condition) continue;
         if (!rule.condition->path_calls.empty()) r |= reads::kNetItems | reads::kText;
         for (const auto& call : rule.condition->area_calls) {

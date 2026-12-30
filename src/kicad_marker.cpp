@@ -51,8 +51,8 @@ std::string item_uuid(const Board& b, ItemRef r) {
         case ItemKind::Edge: return canonical_uuid(b.edges[at(r.index)].uuid);
         case ItemKind::Pad: return canonical_uuid(b.pads[at(r.index)].uuid);
         case ItemKind::Zone: return canonical_uuid(b.zones[at(r.index)].uuid);
-        case ItemKind::Graphic: return canonical_uuid(b.graphics[at(r.index)].uuid);
-        case ItemKind::Text: return canonical_uuid(b.texts[at(r.index)].uuid);
+        case ItemKind::Graphic: return canonical_uuid(b.graphic_item(at(r.index)).uuid);
+        case ItemKind::Text: return canonical_uuid(b.text_item(at(r.index)).uuid);
         case ItemKind::Disabled: return canonical_uuid(b.disabled_items[at(r.index)].uuid);
         case ItemKind::Outline: return canonical_uuid(b.outline[at(r.index)].uuid);
         case ItemKind::EdgeText: return canonical_uuid(b.edge_texts[at(r.index)].uuid);
@@ -147,8 +147,11 @@ Markers MarkerFinder::creepage(const Violation& v) const {
 
     // A rectangular outline outside the reach of either pad leaves no competing
     // path by way of a corner.
-    if (b_.edges.size() != 4 || b_.edges.front().kind != "gr_rect") return unknown;
-    const BBox rect = segment_box(b_.edges[0].a, b_.edges[2].a, 0);
+    const auto real_edge = [](const EdgeSeg& e) { return e.margin_layer < 0; };
+    if (std::count_if(b_.edges.begin(), b_.edges.end(), real_edge) != 4) return unknown;
+    const auto first = std::find_if(b_.edges.begin(), b_.edges.end(), real_edge);
+    if (first->kind != "gr_rect" || b_.edges.end() - first < 4 || first[3].item != first->item) return unknown;
+    const BBox rect = segment_box(first->a, first[2].a, 0);
     const double rx = x.copper.front().size.x / 2, ry = y.copper.front().size.x / 2;
     const BBox reach = segment_box(x.at, y.at, v.actual + std::max(rx, ry) + 1);
     if (reach.minx <= rect.minx || reach.miny <= rect.miny || reach.maxx >= rect.maxx || reach.maxy >= rect.maxy) return unknown;
@@ -427,6 +430,7 @@ std::optional<Marker> MarkerFinder::arc_clearance(const Violation& v) const {
     if (curve.kind == ItemKind::Track && b_.tracks[at(curve.index)].arc) {
         arc = track_shape(b_.tracks[at(curve.index)]);
     } else if (curve.kind == ItemKind::Graphic) {
+        if (at(curve.index) >= b_.graphics.size()) return std::nullopt;
         const auto& g = b_.graphics[at(curve.index)];
         if (g.geom.shape != GraphicShape::Arc || g.geom.legacy_arc || g.copper.parts.size() != 1) return std::nullopt;
         if (g.geom.position_uncertain || g.geom.arc_end_uncertain) return std::nullopt;
@@ -544,15 +548,16 @@ Markers MarkerFinder::edge(ItemRef item, ItemRef edge) const {
         if (part.kind != Solid::Kind::Simple) grow(part.a, part.size), grow(part.b, part.size);
     }
     auto near = [&](const EdgeSeg* e) {
-        if (e->curved) return reach.overlaps(arc_box(e->geom, 0));
-        BBox box = segment_box(e->a, e->b, 0);
+        const double radius = e->margin_layer >= 0 ? e->width / 2 : 0;
+        if (e->curved) return reach.overlaps(arc_box(e->geom, radius));
+        BBox box = segment_box(e->a, e->b, radius);
         // The Bezier curve can come closer than the segment between its ends.
         if (e->controls) {
             for (Vec p : {e->controls->first, e->controls->second}) {
-                box.minx = std::min(box.minx, p.x);
-                box.maxx = std::max(box.maxx, p.x);
-                box.miny = std::min(box.miny, p.y);
-                box.maxy = std::max(box.maxy, p.y);
+                box.minx = std::min(box.minx, p.x - radius);
+                box.maxx = std::max(box.maxx, p.x + radius);
+                box.miny = std::min(box.miny, p.y - radius);
+                box.maxy = std::max(box.maxy, p.y + radius);
             }
         }
         return reach.overlaps(box);
@@ -581,6 +586,14 @@ Markers MarkerFinder::edge(ItemRef item, ItemRef edge) const {
     const int graphic = b_.edges[at(edge.index)].item;
     std::vector<const EdgeSeg*> pieces;
     for (std::size_t i = at(edge.index); i < b_.edges.size() && b_.edges[i].item == graphic; ++i) pieces.push_back(&b_.edges[i]);
+    const auto width = pieces.front()->margin_layer >= 0 ? whole(pieces.front()->width) : 0;
+    if (pieces.front()->margin_layer >= 0 && pieces.front()->filled) {
+        // A solid interior can collide even when none of the sides is close.
+        const auto& e = *pieces.front();
+        const auto box = e.fill_poly >= 0 ? b_.edge_polys.at(at(e.fill_poly)).box() : arc_box(e.geom, 0);
+        if (reach.overlaps(box) || std::any_of(pieces.begin(), pieces.end(), near)) out.complete = false;
+        return out;
+    }
     if (std::none_of(pieces.begin(), pieces.end(), near)) return out;
     if (pieces[0]->kind.ends_with("rect")) {
         // KiCad's four sides of a rectangle, from its low corner to its high corner. It does not
@@ -598,13 +611,13 @@ Markers MarkerFinder::edge(ItemRef item, ItemRef edge) const {
         const P u = to_p(pieces[0]->a), v = to_p(pieces[2]->a);
         const P lo{std::min(u.x, v.x), std::min(u.y, v.y)}, hi{std::max(u.x, v.x), std::max(u.y, v.y)};
         const std::pair<P, P> sides[] = {{lo, {lo.x, hi.y}}, {lo, {hi.x, lo.y}}, {{hi.x, lo.y}, hi}, {{lo.x, hi.y}, hi}};
-        for (const auto& [from, to] : sides) test(Solid::segment(from, to, 0));
+        for (const auto& [from, to] : sides) test(Solid::segment(from, to, width));
         return out;
     }
     for (const EdgeSeg* e : pieces) {
         if (!near(e)) continue;
         if (e->curved || e->controls || e->kind.ends_with("arc") || !near_origin(e->a) || !near_origin(e->b)) out.complete = false;
-        else test(Solid::segment(to_p(e->a), to_p(e->b), 0));
+        else test(Solid::segment(to_p(e->a), to_p(e->b), width));
     }
     return out;
 }
@@ -685,8 +698,8 @@ P MarkerFinder::position(ItemRef r) const {
         }
         case ItemKind::Via: return to_p(b_.vias[at(r.index)].at);
         case ItemKind::Pad: return to_p(b_.pads[at(r.index)].at);
-        case ItemKind::Graphic: return to_p(graphic_position(b_.graphics[at(r.index)].geom));
-        case ItemKind::Text: return to_p(b_.texts[at(r.index)].at);
+        case ItemKind::Graphic: return to_p(graphic_position(b_.graphic_item(at(r.index)).geom));
+        case ItemKind::Text: return to_p(b_.text_item(at(r.index)).at);
         case ItemKind::Disabled: return to_p(b_.disabled_items[at(r.index)].at);
         case ItemKind::Outline: return to_p(b_.outline[at(r.index)].a);
         case ItemKind::EdgeText: return to_p(b_.edge_texts[at(r.index)].at);

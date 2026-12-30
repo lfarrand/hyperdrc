@@ -25,12 +25,9 @@ def incomplete(report, code):
     if (type(code) is not int or code not in (2, 3) or not isinstance(report, dict)
             or report.get("complete") is not False or not creepage_summary.unfiltered(report)):
         return False, failure + status
-    stats = report.get("stats")
-    if (not isinstance(stats, dict) or any(type(stats.get(key)) is not int or not 0 <= stats[key] < 2**64
-                                          for key in creepage_summary.UNCHECKED)
-            or stats["copper_graphics_not_checked"] > stats["items_not_checked"]):
+    detail = creepage_summary.unchecked_detail(report.get("stats"))
+    if detail is None:
         return False, failure + status
-    detail = "".join(" %s %d." % (label, stats[key]) for key, label in creepage_summary.UNCHECKED.items() if stats[key])
     return False, "Comparison incomplete." + status + detail
 
 

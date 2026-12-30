@@ -1,0 +1,4 @@
+(version 1)
+(rule "a
+b" (constraint track_width (min 0.5mm)))
+(rule good (constraint track_width (min 0.4mm)))

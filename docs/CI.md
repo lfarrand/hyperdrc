@@ -168,7 +168,9 @@ The `mps-board` job uses `tools/private_summary.py compare` for the pinned
 and live boards. It checks each board without creepage. Both comparisons
 must finish with complete reports for the command to return 0.
 If a report is incomplete, the summary gives the exit code and the nonzero
-counts of unchecked work. A comparison error or an invalid report gives a
+counts of unchecked work, including text variables, text thickness, disallow
+conditions, physical clearance and the outline. Both private summaries use
+the same fixed labels. A comparison error or an invalid report gives a
 fixed message. Do not copy board data or exception text into the summary.
 
 ## Private defect table

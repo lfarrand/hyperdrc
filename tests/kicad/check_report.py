@@ -50,6 +50,10 @@ UNORDERED_SUBSET = {"connection_width"}
 
 def key(finding):
     """What identifies a finding in both reports."""
+    # Compare the full list in said(). A sheet, a table cell or a field can
+    # have no UUID. A missing item must still differ from a named one.
+    if finding["type"] in bench.VARIABLE_TYPES:
+        return (finding["type"], ())
     if finding["type"] == "creepage":
         return ("creepage", ACTUAL.sub("", finding["description"]),
                 tuple(sorted(bench.creepage_net(i["description"]) for i in finding["items"])))

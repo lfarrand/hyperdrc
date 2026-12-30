@@ -1,0 +1,7 @@
+(version 1)
+(rule good (constraint track_width (min 0.4mm)))
+(rule wrong_layer (condition "L.Type == 'Track'") (constraint track_width (min 1mm)))
+(rule missing_target (condition "A.intersectsArea()") (constraint disallow track))
+(rule unknown_item (condition "C.NetName == 'N1'") (constraint disallow track))
+(rule unqualified (condition "hasNetclass('Default')") (constraint disallow track))
+(rule invalid (condition "A.Type == 'Track'") (select F.Cu) (constraint disallow track))

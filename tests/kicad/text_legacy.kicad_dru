@@ -1,0 +1,4 @@
+(version 1)
+(rule value (layer F.Fab) (condition "A.Text == '*VALUE*'") (constraint disallow text))
+(rule reference (layer F.Fab) (condition "A.Text == '*REFERENCE*'") (constraint disallow text))
+(rule file (layer F.Fab) (condition "A.Text == '*FILENAME*'") (constraint disallow text))

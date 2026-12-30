@@ -28,6 +28,8 @@ inline constexpr Reads kOutline = 1u << 5;         // Edge.Cuts graphics
 inline constexpr Reads kCourtyards = 1u << 6;      // F.CrtYd and B.CrtYd graphics
 inline constexpr Reads kCopperGraphics = 1u << 7;  // graphics on copper layers
 inline constexpr Reads kText = 1u << 8;            // board and footprint text items
+inline constexpr Reads kPhysical = 1u << 9;  // extra shapes for physical clearance rules
+inline constexpr Reads kDrawings = 1u << 10;  // extra items for drawing rules
 inline constexpr Reads kAll = (1u << 9) - 1;
 // What decides the net of an item, and what a rule condition can see. A check that names a net
 // or evaluates a custom rule needs all of it: pads and zone fills give their net to copper that

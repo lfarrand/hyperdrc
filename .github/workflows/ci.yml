@@ -131,6 +131,47 @@ jobs:
         with:
           name: compared-coverage
           path: compared-coverage.json
+  outline-fonts:
+    # Optional FreeType, HarfBuzz and Fontconfig build (-DHD_OUTLINE_FONTS=ON).
+    # Keeps all default CI jobs independent of font libraries while compiling,
+    # testing, sanitizing, fuzzing and checking line coverage of the optional
+    # outline-font pipeline.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install outline font libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libfreetype-dev libharfbuzz-dev libfontconfig1-dev pkg-config fonts-dejavu-core clang
+      # Ubuntu 24.04 packages gcovr 7.0, which cannot read gcovr.cfg.
+      - run: pip install gcovr
+      - name: Configure and build (Release, warnings as errors)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_WERROR=ON -DHD_OUTLINE_FONTS=ON
+          cmake --build build --parallel 4
+      - name: Test
+        run: ctest --test-dir build --parallel 4 --output-on-failure
+      - name: ASan and UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake -S . -B build-san -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHD_OUTLINE_FONTS=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          cmake --build build-san --parallel 4 --target hd_tests
+          build-san/tests/hd_tests "[outline_font],[text]"
+      - name: Fuzz outline fonts
+        run: |
+          cmake -S . -B build-fuzz -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DHD_OUTLINE_FONTS=ON \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-fuzz --parallel 4 --target fuzz_outline_font
+          build-fuzz/fuzz/fuzz_outline_font -max_total_time=15 -max_len=512 -rss_limit_mb=2048
+      - name: Outline font line coverage (>= 90%)
+        run: |
+          cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug -DHD_COVERAGE=ON -DHD_OUTLINE_FONTS=ON
+          cmake --build build-cov --parallel 4
+          ctest --test-dir build-cov --parallel 4 --output-on-failure -E python
+          gcovr -r . --filter src/outline_font.cpp build-cov --fail-under-line 90
   sanitizers:
     # Address + undefined-behaviour sanitizers over the whole suite (including the fuzz tests),
     # and the thread sanitizer over the same tests (the checker runs on several threads).
@@ -171,7 +212,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -DHD_FUZZ=ON -DHD_BUILD_TESTS=OFF -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_netlist fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_groove fuzz_kicad_int fuzz_track_checks fuzz_outline fuzz_kicad_poly fuzz_scan fuzz_polyset fuzz_courtyard
+      - run: cmake --build build --parallel 4 --target fuzz_board fuzz_rules fuzz_netlist fuzz_geometry fuzz_creepage fuzz_kicad_creep fuzz_kicad_groove fuzz_kicad_int fuzz_track_checks fuzz_outline fuzz_kicad_poly fuzz_scan fuzz_polyset fuzz_courtyard fuzz_outline_font
       - name: Get the reader corpus of an earlier run
         # Each run starts from what the runs before it found: on its branch, else on main. A cache
         # does not change once it is saved, so each run saves its own and takes the newest.
@@ -209,6 +250,7 @@ jobs:
           build/fuzz/fuzz_geometry -max_total_time=90 -max_len=2048 -rss_limit_mb=2048 corpus_geometry
       - run: build/fuzz/fuzz_polyset -max_total_time=60 -len_control=0 -max_len=256 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_courtyard -max_total_time=60 -len_control=0 -max_len=1024 -rss_limit_mb=2048
+      - run: build/fuzz/fuzz_outline_font -max_total_time=30 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_creepage -max_total_time=90 -max_len=512 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_creep -max_total_time=60 -max_len=96 -rss_limit_mb=2048
       - run: build/fuzz/fuzz_kicad_groove -max_total_time=60 -max_len=256 -rss_limit_mb=2048
@@ -345,6 +387,10 @@ jobs:
           python3 tools/old_formats.py --hyperdrc build/hyperdrc --fetch demos-old --jobs 4 \
             --json old-formats.json --markdown old-formats.md
           HD_BIN=build/hyperdrc python3 tests/python/test_old_formats.py FormatTests
+      - name: Rule-file parity (200 fixed seeds)
+        run: |
+          python3 tools/rule_parity.py run --hyperdrc build/hyperdrc --seeds 0:200 --jobs 4 --time-limit 600 \
+            --out rule-parity-out --json rule-parity.json --markdown rule-parity.md
       - name: Pads as KiCad reads them
         # Every pad of the demo boards and of tests/kicad/pad_shapes against KiCad's own (its
         # Python module): position, layers, hole, and copper shape at sample points.
@@ -405,6 +451,7 @@ jobs:
           if [ -f fuzz.md ]; then { echo; cat fuzz.md; } >> "$GITHUB_STEP_SUMMARY"; fi
           if [ -f regressions.md ]; then { echo; cat regressions.md; } >> "$GITHUB_STEP_SUMMARY"; fi
           if [ -f old-formats.md ]; then { echo; cat old-formats.md; } >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f rule-parity.md ]; then { echo; cat rule-parity.md; } >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@v4
@@ -426,6 +473,9 @@ jobs:
             regressions-out/
             old-formats.json
             old-formats.md
+            rule-parity.json
+            rule-parity.md
+            rule-parity-out/
   mps-token:
     # Whether MPS_REPO_TOKEN is set. A job's own `if:` can't read secrets, so mps-board asks this
     # job: without the secret (a fork, or the secret removed) mps-board shows as skipped rather

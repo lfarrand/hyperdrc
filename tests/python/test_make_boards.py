@@ -50,7 +50,10 @@ def parse(text):
     """The s-expression as nested lists. A string keeps its quotes. Raises ValueError if the
     parentheses do not agree."""
     stack = [[]]
-    for token in re.findall(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+', text):
+    # A rule file can have a full-line comment. Leave '#' in a string intact.
+    for token in re.findall(r'^[ \t]*#.*|"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+', text, re.MULTILINE):
+        if token.lstrip().startswith("#"):
+            continue
         if token == "(":
             stack.append([])
         elif token == ")":
@@ -386,7 +389,13 @@ class CommittedBoardTests(Folder):
                                 else:
                                     self.assertLessEqual(set(part[1:]), layers)
                 if b.dru:
-                    self.assertEqual(parse(b.dru)[0], ["version", "1"])
+                    version = "1.5" if b.name == "rule_file_accept" else "1"
+                    rules = parse(b.dru)
+                    if b.name == "rule_file_incomplete":
+                        self.assertEqual(rules[0][:2], ["rule", "width"])
+                        self.assertEqual(rules[1], ["version", version])
+                    else:
+                        self.assertEqual(rules[0], ["version", version])
 
 
 class OtherBoardTests(unittest.TestCase):

@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "hd/dru.hpp"
+#include "text_vars.hpp"
 
 namespace hd {
 
@@ -192,6 +193,12 @@ std::shared_ptr<const ClassAssignments> read_class_assignments(const Json& proje
     return out;
 }
 
+const std::string* drawing_sheet(const Json& project) {
+    const Json* pcb = project.get("pcbnew");
+    const Json* sheet = pcb ? pcb->get("page_layout_descr_file") : nullptr;
+    return sheet && sheet->is_string() ? &sheet->string : nullptr;
+}
+
 // KiCad's DEFAULT_UVIA_DIAMETER (netclass.cpp): the Default class of a project that doesn't
 // define the class itself.
 constexpr double kDefaultMicroviaDiameterNm = 300000;
@@ -199,6 +206,10 @@ constexpr double kDefaultMicroviaDiameterNm = 300000;
 }  // namespace
 
 void apply_project(const Json& project, Rules& rules, std::vector<std::string>& notes) {
+    if (const Json* vars = project.get("text_variables"); vars && vars->is_object())
+        for (const auto& [name, value] : vars->object)
+            if (value.is_string()) rules.text_variables[name] = value.string;
+    if (const auto* sheet = drawing_sheet(project)) rules.custom_drawing_sheet = !sheet->empty();
     const Json* board = project.get("board");
     const Json* ds = board ? board->get("design_settings") : nullptr;
     if (const Json* r = ds ? ds->get("rules") : nullptr) {
@@ -369,7 +380,11 @@ void load_project(const std::filesystem::path& path, Rules& rules, std::vector<s
     std::ostringstream ss;
     ss << f.rdbuf();
     try {
-        apply_project(parse_json(ss.str()), rules, notes);
+        const auto project = parse_json(ss.str());
+        apply_project(project, rules, notes);
+        rules.project_name = path.stem().string();
+        if (const auto* sheet = drawing_sheet(project); sheet && !sheet->empty())
+            rules.custom_drawing_sheet = custom_sheet_available(*sheet, std::filesystem::absolute(path).parent_path(), rules);
     } catch (const JsonError& e) {
         throw JsonError(path.string() + ": " + e.what());
     }

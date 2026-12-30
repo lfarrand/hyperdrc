@@ -1,0 +1,4 @@
+(version 1)
+(rule path (condition "A.NetName == '${FILEPATH}'") (constraint disallow track))
+(rule mark (layer "F.Fab") (condition "A.Type == 'Text' && A.intersectsArea('panel')") (constraint disallow text))
+(rule textgap (layer "B.Fab") (condition "A.Type == 'Text'") (constraint physical_clearance (min 0.25mm)))

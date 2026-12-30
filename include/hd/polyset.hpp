@@ -93,6 +93,7 @@ PolySet offset(const PolySet& input, std::int32_t distance, Join join = Join::Ro
 
 // KiCad's outline-font thickness check, with the minimum in whole nm.
 bool thin_glyph(const Region& glyph, std::int32_t minimum);
+bool thin_glyph(const PolySet& glyph, std::int32_t minimum);
 
 // The signed area of a ring in nm^2, summed in doubles.
 double signed_area(const Ring& r);

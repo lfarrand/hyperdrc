@@ -452,7 +452,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 8 | Unconnected items | agent, CI | `src/connectivity.cpp`, `tools/bench.py`, `tests/kicad` | 7 | in progress |
 | 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | in progress |
 | 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | in progress |
-| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10, 79 | in progress |
+| 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/outline_font.cpp` | 10, 79 | done 2026-12-31 |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
 | 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | done 2026-12-30 |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
@@ -497,12 +497,12 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
 | 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-30 |
 | 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
-| 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
+| 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | done 2026-12-31 |
 | 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 58 | `padstack`, `padstack_invalid` and `through_hole_pad_without_hole` | agent, CI | `src/pad.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-25 |
 | 59 | `footprint` and `footprint_type_mismatch` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 58 | done 2026-12-25 |
 | 60 | Schematic parity from a netlist | agent, CI | `src/netlist.cpp` (new), `src/cli.cpp`, `tools/bench.py` | none | done 2026-12-25 |
-| 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | not started |
+| 61 | `physical_clearance` and `physical_hole_clearance` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10 | done 2026-12-31 |
 | 62 | The microvia sizes of a net class | agent, CI | `src/project.cpp`, `src/constraints.cpp` | none | done 2026-12-25 |
 | 63 | Scaled footprints | agent, CI | `src/board.cpp`, `tests/kicad` | 88 | in progress |
 | 64 | `fromTo()` | agent, CI | `src/dru.cpp`, `src/connectivity.cpp` | 8 | in progress |
@@ -510,9 +510,9 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 66 | `getField()` and footprint fields | agent, CI | `src/board.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
 | 67 | Component classes | agent, CI | `src/board.cpp`, `src/project.cpp`, `src/dru.cpp` | none | done 2026-12-25 |
 | 68 | The `'A'` and `'B'` forms, and the old function names | agent, CI | `src/dru.cpp`, `src/areas.cpp` | none | done 2026-12-25 |
-| 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` | 10, 11 | in progress |
-| 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/parity_fuzz.py`, `src/dru.cpp` | 69 | not started |
-| 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | not started |
+| 69 | Each property of the rule language | agent, CI | `src/dru.cpp`, `tools/kicad_properties.json` | 10, 11 | done 2026-12-31 |
+| 70 | Rule files: compare what KiCad accepts | agent, CI | `tools/rule_parity.py`, `src/dru.cpp` | 69 | done 2026-12-31 |
+| 71 | `disallow` for text and graphics | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 10, 11 | done 2026-12-31 |
 | 72 | The length of a net as KiCad measures it | agent, CI | `src/length.cpp` (new), `src/connectivity.cpp` | 8 | in progress |
 | 73 | `length_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 72 | in progress |
 | 74 | `skew_out_of_range` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 73, 76 | in progress |
@@ -642,8 +642,9 @@ dependency is open. Keep the item open until its dependencies and tests pass.
 **After Batch 2.** Keep the checks from PRs #35, #47, #31 and #37. Check
 the private comparison counts for 7 before closing 8 and 9 in order.
 Item 13 is complete after `fuzz_courtyard` passed in CI on PRs #60 and #61.
-Check the evidence for graphics (10) and routing (64 and 72 to 78). Keep 11
-and 69 open for the text work.
+Check the evidence for graphics (10) and routing (64 and 72 to 78).
+The Car 3 dates cover the public KiCad 10.0.9 tests for 11, 56, 61 and 69 to 71.
+The separate private board comparison for 10 stays open.
 
 **Earlier results.** Items 6, 30 to 33 and 39 used the code from 4 or 5. Their
 results stand while the measurements for 4 and 5 remain open. The results for
@@ -757,7 +758,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-160 items: 65 done, 26 in progress, 3 ready, 66 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 121, 122, 128. Ready now: 87, 133, 155.
+160 items: 71 done, 24 in progress, 4 ready, 61 waiting. In progress: 4, 5, 7, 8, 9, 10, 15, 24, 26, 27, 34, 63, 64, 72, 73, 74, 75, 76, 77, 78, 113, 121, 122, 128. Ready now: 12, 87, 133, 155.
 
 ```mermaid
 flowchart LR
@@ -782,8 +783,8 @@ flowchart LR
   end
   subgraph gD ["D: Copper graphics and text"]
     i10["10 Copper graphics"]:::busy
-    i11["11 Text items: sizes and mirroring"]:::busy
-    i12["12 Copper text geometry"]:::waiting
+    i11["11 Text items: sizes and mirroring"]:::done
+    i12["12 Copper text geometry"]:::ready
   end
   subgraph gE ["E: Courtyards"]
     i13["13 Courtyard checks"]:::done
@@ -844,12 +845,12 @@ flowchart LR
     i53["53 track_angle and track_segment_length"]:::done
     i54["54 invalid_outline and text_on_edge_cuts"]:::done
     i55["55 item_on_disabled_layer"]:::done
-    i56["56 unresolved_variable, generic_warning and..."]:::waiting
+    i56["56 unresolved_variable, generic_warning and..."]:::done
     i57["57 assertion_failure"]:::done
     i58["58 padstack, padstack_invalid and..."]:::done
     i59["59 footprint and footprint_type_mismatch"]:::done
     i60["60 Schematic parity from a netlist"]:::done
-    i61["61 physical_clearance and physical_hole_clearance"]:::waiting
+    i61["61 physical_clearance and physical_hole_clearance"]:::done
     i62["62 The microvia sizes of a net class"]:::done
     i63["63 Scaled footprints"]:::busy
   end
@@ -859,9 +860,9 @@ flowchart LR
     i66["66 getField() and footprint fields"]:::done
     i67["67 Component classes"]:::done
     i68["68 The 'A' and 'B' forms, and the old function..."]:::done
-    i69["69 Each property of the rule language"]:::busy
-    i70["70 Rule files: compare what KiCad accepts"]:::waiting
-    i71["71 disallow for text and graphics"]:::waiting
+    i69["69 Each property of the rule language"]:::done
+    i70["70 Rule files: compare what KiCad accepts"]:::done
+    i71["71 disallow for text and graphics"]:::done
   end
   subgraph gN ["N: Length and differential pairs"]
     i72["72 The length of a net as KiCad measures it"]:::busy
@@ -1821,21 +1822,32 @@ the order of the two uuids, and pads that a net-tie footprint's graphics join mu
 group (`FOOTPRINT::CheckNetTies`). Not part of this item: copper text (items 11 and 12),
 `disallow` on layers that are not copper (item 71), and creepage along graphics (item 102).
 
-#### 11. Text items: sizes and mirroring (in progress)
+#### 11. Text items: sizes and mirroring (done 2026-12-31)
 
 **Why:** The original comparison found 83 text findings on five boards.
 KiCad 10.0.9 also tests the shapes of characters in outline fonts.
 
-**In progress.** HyperDRC checks height, stroke font thickness and both mirror directions.
+HyperDRC checks height, stroke font thickness and both mirror directions.
 It checks visible fields, text boxes, dimensions and board table cells. For an outline
 font, HyperDRC uses the polygon operations of item 79 on verified saved glyphs in board
 text boxes. The fixture `text_dims` checks a lost stroke, a change in area and a lost hole.
-If KiCad regenerates the glyphs, a positive minimum keeps the check incomplete.
-On macOS, KiCad 10.0.9 substituted Andale Mono Regular for FreeMono. The two thickness
-findings on `tinytapeout-demo` stay in the comparison ledger. The remaining work needs
-the same resolved font, shaping and glyph geometry as KiCad (see `ARCHITECTURE.md`).
-Test the default and optional builds from section 3. Verify that the default
-build links no font libraries. Item 12 covers copper text geometry.
+With `-DHD_OUTLINE_FONTS=ON`, HyperDRC also renders outline glyphs with FreeType, HarfBuzz
+and Fontconfig using exact font files (`--font`, `--font-file`, `--font-dir`) or system
+Fontconfig (`--fontconfig`). The default build (`-DHD_OUTLINE_FONTS=OFF`) links
+none of these libraries. Without a resolved font or verified saved glyphs, a positive
+minimum keeps the check incomplete. The `glyph_angles` fixture checks a 37-degree
+rotation and the difference between 0 and 360 degrees in the saved cache.
+On macOS, the local build with exact font files matched all 41 findings in scope
+on `tinytapeout-demo`, including both `FreeMono` silkscreen warnings.
+On Ubuntu x86-64, the optional build with `--fontconfig` matched 61 findings on
+nine fixtures and 40 on the same demo, including one outline font warning.
+The default build left four thickness checks incomplete on the demo.
+See [the local tests](BENCHMARKS.md#text-and-physical-clearances-on-2026-12-31).
+The `outline-fonts` CI job builds and tests the optional configuration.
+It runs CTest with four workers and uses the same pip installation of gcovr
+as the coverage job. It also runs the font fuzzer. Item 12 covers copper text geometry.
+The outline renderer leaves dimensions and leaders unchecked when it needs
+the formatted text.
 
 **Do:**
 - Read `gr_text`, `fp_text`, `gr_text_box`, footprint `property` text and dimension text on
@@ -3524,7 +3536,14 @@ reports it.
 
 **Done when:** 0 missed and 0 extra for the type.
 
-#### 56. `unresolved_variable`, `generic_warning` and `generic_error`
+#### 56. `unresolved_variable`, `generic_warning` and `generic_error` (done 2026-12-31)
+
+The checker expands board, project, sheet and field variables. It reports
+markers and unresolved variables. An existing custom drawing sheet or an
+indeterminate path makes the check incomplete. A file missing after project
+and environment variable expansion leaves the default sheet in use (`text_sheet`).
+The `text_legacy` fixture checks the conversion of `%V` and `%R` before rule
+selection and the board file name in the report.
 
 **Why:** A text item can hold `${DRC_ERROR ...}` or `${DRC_WARNING ...}`. KiCad makes a finding
 from it. Text that holds a variable with no value is also a finding.
@@ -3598,9 +3617,16 @@ from it. A schematic reader is not necessary: `kicad-cli sch export netlist` wri
 **Done when:** 0 missed and 0 extra for the seven types on the demo boards that have a
 schematic.
 
-#### 61. `physical_clearance` and `physical_hole_clearance`
+#### 61. `physical_clearance` and `physical_hole_clearance` (done 2026-12-31)
 
-**Why:** The two constraints are parsed and not checked (`src/dru.cpp`). They apply between
+The physical provider checks a pair on each applicable layer. It reports
+`clearance` and `hole_clearance`. Unsupported selectors and unread shapes keep
+the check incomplete. The fixtures check both orders of saved islands, a
+drill on an explicit fabrication layer and each project severity set to
+ignore separately. On `zone_query_holes`, the named areas are on inner
+copper. The silk references do not make those physical checks incomplete.
+
+**Why:** The two constraints apply between
 items on all layers, and to items that are not copper.
 
 **Do:**
@@ -3815,10 +3841,11 @@ still lists `fromTo()` (item 64).
   the same.
 - *`memberOf`.* Runs the code of `memberOfGroup` (item 65), matching KiCad.
 
-#### 69. Each property of the rule language (in progress)
+#### 69. Each property of the rule language (done 2026-12-31)
 
-**In progress.** The property list, parser tests and fixtures are in place. Item 69
-depends on items 10 and 11. Keep it open until both are complete.
+The KiCad 10.0.9 source check covers all 263 entries.
+The evaluator answers 145 entries with 119 distinct names. Each of the other
+118 entries gives the cause.
 The `rule_arc_properties` fixture checks the endpoint order, centre and radius
 of graphic arcs on the board and in rotated footprints. `rule_arc_legacy`
 checks both signs of the angle in the old file format. The board
@@ -3841,7 +3868,15 @@ the ones that its tests found. A property that it does not know makes the rule n
 
 **Done when:** The fixture matches KiCad, and the file shows no property without a status.
 
-#### 70. Rule files: compare what KiCad accepts
+#### 70. Rule files: compare what KiCad accepts (done 2026-12-31)
+
+`tools/rule_parity.py` checks file acceptance, rule selection, severity,
+exclusions and the board limits after rejection. CI uses 200 fixed seeds.
+On 2026-12-31, the native run on Ubuntu x86-64 covered seeds 0 to 4,999.
+KiCad 10.0.9 and HyperDRC accepted the same 2,500 files and rejected the same
+2,500 files. All rule selections matched.
+The `rule_nested_name` and `rule_nonfootprint` fixtures check rejection of a
+rule name that still contains a variable after one expansion.
 
 **Why:** HyperDRC must refuse a rule file when KiCad refuses it, and only then. The fixtures
 test a few errors.
@@ -3856,10 +3891,13 @@ in on purpose.
 
 **Done when:** 5,000 seeds give no difference in which files and rules are accepted.
 
-#### 71. `disallow` for text and graphics
+#### 71. `disallow` for text and graphics (done 2026-12-31)
 
-**Why:** HyperDRC applies `disallow graphic` to copper graphics. It still reports
-`disallow text` as a rule that it cannot apply.
+The checker applies layer patterns and area conditions to text and graphics.
+If the check needs a shape that it cannot read, it reports the limitation.
+The fixtures check hidden default fields and the stroke of an escaped slash.
+
+**Why:** A rule can prohibit text and graphics on copper and technical layers.
 
 **Do:**
 - Add text and graphics to the `disallow` check, in rule areas and in rules.
@@ -4967,6 +5005,9 @@ line, and `drc.cpp` and `kicad_marker.cpp` each had one fewer.
 The limit from `5f07aab` stays at 2,742. The physical tests use a width
 of 250 µm on `creep_slot` and `creep_notch`. They also use pollution
 degree 2 on `creep_slot`. These tests count only for coverage.
+
+**Car 3 on 2026-12-31.** With GCC 13.4.0, the 369 fixtures and 13 demos left
+2,679 of 33,926 source lines untested. The limit stays at 2,742.
 
 **Remaining work.** Keep the report, severity and schematic comparisons.
 Keep the physical tests in Batch 6. Exclude the counters from unit tests of the APIs.

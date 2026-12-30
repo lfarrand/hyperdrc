@@ -1,0 +1,2 @@
+(version 1)
+(rule "${LABEL}" (constraint track_width (min 0.5mm)))

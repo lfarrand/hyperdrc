@@ -516,6 +516,7 @@ CreepBody creep_body(const Board& b, double max_error, bool kicad_loops, bool ph
     // Join the outline pieces into loops.
     const std::size_t n = b.edges.size();
     std::vector<bool> used(n, false);
+    for (std::size_t i = 0; i < n; ++i) used[i] = b.edges[i].margin_layer >= 0;
     struct Loop {
         std::vector<Run> runs;
         std::vector<bool> beziers;
@@ -949,7 +950,7 @@ creep::kicad::GrooveBoard groove_board(const Board& b, CreepBody& body, double m
         for (std::size_t i = 0, end; i < b.edges.size(); i = end) {
             const EdgeSeg& s = b.edges[i];
             for (end = i + 1; end < b.edges.size() && b.edges[end].item == s.item;) ++end;
-            if ((s.kind.substr(0, 3) == "fp_") != footprints) continue;
+            if (s.margin_layer >= 0 || (s.kind.substr(0, 3) == "fp_") != footprints) continue;
             const std::string shape = s.kind.substr(3);
             EdgeItem e;
             // TransformEdgeToCreepShapes and the crossing test ignore Beziers.

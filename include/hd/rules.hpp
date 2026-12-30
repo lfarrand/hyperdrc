@@ -108,7 +108,13 @@ struct Rules {
     double max_error = 5000;          // chord error of the polygons KiCad makes of round shapes and outline arcs
     std::optional<double> default_microvia_diameter;  // the Default class's; unset: the board minimum
 
-    // Project severities override the defaults in Rules::severity.
+    std::string project_name;
+    std::map<std::string, std::string> text_variables;
+    bool custom_drawing_sheet = false;
+
+    // Violation type -> "error", "warning" or "ignore" (KiCad's rule_severities). A type not
+    // listed gets KiCad's default: a warning for hole_to_hole and holes_co_located, otherwise
+    // an error. Ignored types are not reported.
     std::map<std::string, std::string> severities;
 
     std::map<std::string, NetClass> classes;                      // excluding Default

@@ -24,6 +24,7 @@
 #include "hd/report.hpp"
 #include "hd/sexpr.hpp"
 #include "sexpr_mutator.hpp"
+#include "text_vars.hpp"
 
 extern "C" std::size_t LLVMFuzzerMutate(std::uint8_t* data, std::size_t size, std::size_t max_size);
 
@@ -45,6 +46,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     try {
         hd::Board b = hd::read_board(text);
         good = true;
+        // Use the same input to mutate both saved values and references
+        // to them. Rule expansion still sees the saved board properties.
+        if (!b.cached_properties.empty()) hd::expand_rule_variables(text, b, hd::Rules{});
         hd::DrcOptions o;
         o.threads = 1;
         hd::Rules r;

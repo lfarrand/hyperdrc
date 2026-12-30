@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Lee Farrand
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdlib>
 #include <memory>
 #include <sstream>
 
@@ -10,6 +11,9 @@
 #include "hd/dru.hpp"
 #include "hd/project.hpp"
 #include "hd/report.hpp"
+#include "hd/sexpr.hpp"
+#include "text_strokes.hpp"
+#include "text_vars.hpp"
 
 using namespace hd;
 
@@ -18,12 +22,12 @@ constexpr const char* outline = " (gr_rect (start -20 -20) (end 100 100) (fill n
 Board text_board(const std::string& body) {
     return read_board(R"((kicad_pcb (version 20241229)
         (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user "F.Silkscreen") (7 B.SilkS user)
-                (1 F.Mask user) (3 B.Mask user) (35 F.Fab user) (33 B.Fab user) (9 B.Paste user) (39 User.1 user)))" + body + outline + ")");
+                (1 F.Mask user) (3 B.Mask user) (35 F.Fab user) (33 B.Fab user) (9 B.Paste user) (39 User.1 user)))" + body + outline + ")", nullptr, 0, reads::kAll | reads::kDrawings);
 }
 
 Rules text_rules(const std::string& s) {
     Rules r;
-    r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)" + s, {{"F.Cu"}, {"B.Cu"}}));
+    r.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)" + s, {{"F.Cu"}, {"B.Cu"}}, nullptr, {}, {{"F.SilkS", "F.Silkscreen"}}));
     REQUIRE(r.custom->errors.empty());
     return r;
 }
@@ -301,4 +305,595 @@ TEST_CASE("Rules read the text properties and both bounds can fail", "[text]") {
     CHECK(count_by_type(drc).at(vt::kTextHeight) == 3);
     CHECK(count_by_type(drc).at(vt::kTextThickness) == 1);
     CHECK(custom_rules_complete(text_rules(R"x((rule a (condition "A.Height > 1mm") (constraint clearance (min 1mm))))x")));
+}
+
+TEST_CASE("Text variables use the project and title block before the environment", "[text][variables]") {
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(R"({"text_variables":{"P":"${COMPANY}","KEY":"P","BAD":"${BAD}","EMPTY":"","N":5},
+                                 "text_vars":{"Wrong":"value"}})"), r, notes);
+    CHECK(run_drc(text_board(R"((gr_text "${LAYER}" (layer F.Cu)))"), r).violations.empty());
+    r.text_variables["F.Fab"] = "label";
+    CHECK(run_drc(text_board(R"((gr_text "${${LAYER}}" (layer F.Fab)))"), r).violations.empty());
+    const auto b = text_board(R"(
+        (title_block (title "${P}") (company "Acme") (date "2026") (rev "2") (comment 9 "ok"))
+        (gr_text "${TITLE} ${ISSUE_DATE} ${REVISION} ${COMMENT1} ${COMMENT9} ${${KEY}} ${EMPTY}" (layer F.Fab))
+        (gr_text "${CURRENT_DATE} ${CURRENT_TIME_HH_MM_SS} ${CURRENT_TIME_LOCALE} ${VCSSHORTHASH} ${VCSHASH}" (layer F.Fab))
+        (gr_text "${FILENAME} ${FILEPATH} ${PROJECTNAME} ${LAYER} ${VARIANT} ${VARIANT_DESC}" (layer F.Fab))
+        (gr_text "${KIPRJMOD} ${KICAD10_FOOTPRINT_DIR} ${KICAD_SYMBOL_DIR} ${KISYS3DMOD} ${PATH}" (layer F.Fab))
+        (gr_text "${KICAD10_TEMPLATE_DIR} ${KICAD_USER_TEMPLATE_DIR} ${KICAD10_DESIGN_BLOCK_DIR}" (layer F.Fab))
+        (gr_text "${OLD_KISYS3DMOD_DIR} ${KIPRJMOD.} ${KICAD9_SYMBOL_DIR.}" (layer F.Fab))
+        (gr_text "${KIPRJMOD.} ${HD_UNKNOWN_PATH}" (layer F.Fab))
+        (gr_text "${BAD} ${N}" (layer F.Fab))
+        (gr_text "${Wrong}" (layer F.Fab))
+        (gr_text "${} ${ERC_ERROR skip}" (layer F.Fab))
+        (gr_text "${BAD" (layer F.Fab))
+        (gr_text "${KICAD999_NO_SUCH_DIR}" (layer F.Fab)))");
+    auto result = run_drc(b, r);
+    // The drawing sheet expands its title with the project and sheet resolvers.
+    REQUIRE(result.violations.size() == 6);
+    CHECK(result.violations.back().items.empty());
+    for (const auto& v : result.violations) {
+        CHECK(v.type == vt::kUnresolved);
+        CHECK(v.severity == "error");
+    }
+    CHECK(result.text_variables_unchecked == 0);
+}
+
+TEST_CASE("Saved board properties supply missing variables while KiCad loads rules", "[text][variables]") {
+    const auto b = text_board(R"(
+        (property "SAVED" "Graphic")
+        (property "SAVED" "Track")
+        (property "saved" "lower")
+        (property "EMPTY" "")
+        (property "TITLE" "cached title")
+        (title_block (title "${TITLE}") (company "${SAVED}"))
+        (gr_text "${SAVED} ${saved} ${EMPTY} ${TITLE} ${COMPANY}" (layer F.Fab))
+        (footprint "Lib:R" (layer F.Cu)
+            (property "Reference" "U1" (layer F.Fab))
+            (property "SAVED" "local" (layer F.Fab))))");
+    Rules r;
+    CHECK(b.cached_properties.size() == 4);
+    CHECK(expand_rule_variables("${SAVED}/${saved}/${EMPTY}/${UNKNOWN}/${U1:SAVED}", b, r) ==
+          "Graphic/lower//${UNKNOWN}/local");
+    // The title block first expands with project values alone. A rule
+    // expands once, so the result for COMPANY still contains a variable.
+    CHECK(expand_rule_variables("${TITLE}/${COMPANY}", b, r) == "cached title/${SAVED}");
+    const auto result = run_drc(b, r);
+    // One text item and two drawing sheet fields still lack values.
+    REQUIRE(result.violations.size() == 3);
+    for (const auto& v : result.violations) CHECK(v.type == vt::kUnresolved);
+    CHECK(result.violations[0].items.size() == 1);
+    CHECK(result.violations[1].items.empty());
+    CHECK(result.violations[2].items.empty());
+    r.text_variables = {{"SAVED", ""}, {"saved", "live"}, {"TITLE", "new title"}, {"EMPTY", ""}};
+    CHECK(expand_rule_variables("${SAVED}/${saved}/${TITLE}/${COMPANY}", b, r) == "/live/new title/");
+    CHECK(run_drc(b, r).violations.empty());
+    CHECK_THROWS_AS(text_board("(property key)"), ParseError);
+    CHECK_THROWS_AS(text_board("(property key (value x))"), ParseError);
+    CHECK_THROWS_AS(text_board("(property key x y)"), ParseError);
+}
+
+TEST_CASE("Markers include every occurrence and suppress the variable test on their item", "[text][variables]") {
+    const auto b = text_board(R"(
+        (gr_text "${HD_UNKNOWN} ${DRC_ERROR one }${DRC_ERROR one }${DRC_WARNING} ${DRC_WARNINGnext}"
+            (at 5 6) (layer F.Fab) (uuid a))
+        (gr_text "\\${DRC_WARNING escaped}" (layer F.Fab) (uuid b))
+        (gr_text "{dollar}{HD_UNKNOWN}" (layer F.Fab))
+        (gr_text "${DRC_ERROR unfinished" (layer F.Fab))
+        (gr_text "${DRC_ERROR}" (layer F.Fab)))");
+    Rules r;
+    r.severities = {{"generic_error", "ignore"}, {"generic_warning", "error"}, {"unresolved_variable", "warning"}};
+    const auto result = run_drc(b, r);
+    REQUIRE(result.violations.size() == 7);
+    const auto& v = result.violations.front();
+    CHECK(v.type == vt::kGenericError);
+    CHECK(v.severity == "error");
+    CHECK(v.message == "one ");
+    CHECK(v.items.at(0).index == 0);
+    CHECK(v.pos.x == 5000000);
+    CHECK(v.pos.y == 6000000);
+    CHECK(result.violations[1].message == "one ");
+    CHECK(result.violations[2].message == "Error");
+    CHECK(result.violations[3].message == "Warning");
+    CHECK(result.violations[4].message == "next");
+    CHECK(result.violations[4].severity == "warning");
+    CHECK(result.violations[5].items.at(0).index == 1);
+    CHECK(result.violations[5].severity == "warning");
+    std::ostringstream out;
+    write_json(out, b, r, result, "test");
+    CHECK(out.str().find("\"message\": \"one \"") != std::string::npos);
+    CHECK(out.str().find("unresolved text variable") != std::string::npos);
+    r.severities["unresolved_variable"] = "ignore";
+    CHECK(run_drc(b, r).violations.empty());
+}
+
+TEST_CASE("Hidden footprint fields supply values and get a variable check", "[text][variables]") {
+    const auto b = text_board(R"x(
+        (net 1 "/net")
+        (footprint "lib:part" (layer F.Cu) (uuid 11111111-1111-4111-8111-111111111111) (at 10 10)
+            (fp_text reference "R1" (layer F.Fab) (hide yes))
+            (fp_text value "47R" (layer F.Fab) (hide yes))
+            (property "Part" "${VALUE}" (layer F.Fab) (hide yes))
+            (property "Secret" "${DRC_WARNING test}" (layer B.SilkS) (hide yes) (uuid h))
+            (property "Cycle" "${Cycle}" (layer F.Fab) (hide yes))
+            (fp_text user "${REFERENCE} ${Part} ${Description} ${Datasheet} ${FOOTPRINT_NAME} ${FOOTPRINT_LIBRARY}" (layer F.Fab))
+            (fp_text user "${NET_NAME(1)} ${SHORT_NET_NAME(1)} ${PIN_NAME(1)} ${NET_CLASS(1)}" (layer F.Fab))
+            (fp_text_box "${NET_NAME(2)}" (layer F.Fab))
+            (pad "1" smd rect (at 1 1) (size 1 1) (layers "F.Cu") (net 1 "/net") (pinfunction "in")))
+        (gr_text "${r1:Part} ${R1:Unknown} ${U1:VALUE} ${11111111-1111-4111-8111-111111111111:VALUE}" (layer F.Fab))
+        (gr_text "${11111111-1111-4111-8111-111111111111:Unknown}" (layer F.Fab)))x");
+    const auto result = run_drc(b, Rules{});
+    REQUIRE(result.violations.size() == 4);
+    CHECK(result.violations.front().message == "test");
+    CHECK(count_by_type(result).at(vt::kUnresolved) == 3);
+    CHECK(result.text_variables_unchecked == 0);
+}
+
+TEST_CASE("Dimension formats, table cells and drawing sheet text use distinct sources", "[text][variables]") {
+    const auto b = text_board(R"(
+        (title_block (title "${DRC_ERROR sheet}") (rev "${HD_UNKNOWN}") (comment 5 "${HD_UNKNOWN}")
+            (comment 1 "${PAPER} ${KICAD_VERSION} ${SHEETNAME} ${SHEETPATH} ${#} ${##}"))
+        (dimension (type aligned) (layer F.Fab) (gr_text "${STALE}" (uuid old)))
+        (dimension (type leader) (layer F.Fab) (format (prefix "${LAYER}") (override_value "${DRC_WARNING note}") (suffix " mm")))
+        (table (layer F.Fab) (cells (table_cell "${ROW} ${COL} ${ADDR}") (table_cell "${Missing}"))))");
+    const auto result = run_drc(b, Rules{});
+    REQUIRE(result.violations.size() == 4);
+    CHECK(result.violations[0].message == "sheet (in drawing sheet)");
+    CHECK(result.violations[0].items.empty());
+    CHECK(result.violations[1].message == "note");
+    CHECK(result.violations[2].items.at(0).index == 3);
+    CHECK(result.violations[3].items.empty());
+    std::ostringstream report;
+    write_json(report, b, Rules{}, result, "sheet");
+    CHECK(report.str().find("unresolved text variable in drawing sheet") != std::string::npos);
+}
+
+TEST_CASE("Only an available custom sheet replaces the default drawing sheet", "[text][variables]") {
+    test::write_tmp("existing.kicad_wks", "(kicad_wks)");
+    std::filesystem::create_directories(test::tmp_dir() / "layouts");
+    const auto real = test::write_tmp("layouts/sheet.kicad_wks", "(kicad_wks)");
+    REQUIRE(std::filesystem::is_regular_file(real));
+    const auto check_sheet = [](const std::string& file, bool custom, const std::string& vars = "{}") {
+        CAPTURE(file, vars);
+        const auto path = test::write_tmp("sheet.kicad_pro",
+            R"({"pcbnew":{"page_layout_descr_file":")" + file + R"("},"text_variables":)" + vars + "}");
+        Rules rules;
+        std::vector<std::string> notes;
+        load_project(path, rules, notes);
+        CHECK(rules.custom_drawing_sheet == custom);
+        const auto result = run_drc(text_board(R"((title_block (title "${DRC_ERROR title}")))"), rules);
+        CHECK(result.text_variables_unchecked == (custom ? 1 : 0));
+        CHECK(result.violations.size() == (custom ? 0 : 1));
+    };
+    check_sheet("existing.kicad_wks", true);
+    check_sheet("${KIPRJMOD}/existing.kicad_wks", true);
+    check_sheet("kicad-embed://example.kicad_wks", true);
+    check_sheet("${KICAD10_TEMPLATE_DIR}/unknown.kicad_wks", true);
+    check_sheet("hd_missing_sheet.kicad_wks", false);
+    check_sheet("${KIPRJMOD}/hd_missing_sheet.kicad_wks", false);
+    check_sheet("${HD_NO_SUCH_DIR}/layout.kicad_wks", false);
+
+    check_sheet("${MY_SHEET_DIR}/sheet.kicad_wks", true,
+                R"({"MY_SHEET_DIR":")" + real.parent_path().generic_string() + R"("})");
+    check_sheet("${DIR}/${FILE}", true, R"({"DIR":"${KIPRJMOD}/layouts","FILE":"${PROJECTNAME}.kicad_wks"})");
+    check_sheet("${DIR}/${FILE}", false, R"({"DIR":"${KIPRJMOD}/layouts","FILE":"missing.kicad_wks"})");
+    check_sheet("$(DIR)/sheet.kicad_wks", true, R"({"DIR":"$(KIPRJMOD)/layouts"})");
+    check_sheet("${${KEY}}/sheet.kicad_wks", true, R"({"KEY":"DIR","DIR":"${KIPRJMOD}/layouts"})");
+    check_sheet("${KIPRJMOD}/layouts/sheet.kicad_wks", false, R"({"KIPRJMOD":"hd_missing_directory"})");
+    check_sheet("${KIPRJMOD}/layouts/${PROJECTNAME}.kicad_wks", true, R"({"PROJECTNAME":"other"})");
+    // A leading variable expanding to a relative path gets only the working
+    // directory lookup. A variable later in the path also gets the project lookup.
+    check_sheet("${DIR}/sheet.kicad_wks", false, R"({"DIR":"layouts"})");
+    check_sheet("layouts/${FILE}", true, R"({"FILE":"sheet.kicad_wks"})");
+    check_sheet("layouts/${NAME}", true, R"({"NAME":"$FILE","FILE":"sheet.kicad_wks"})");
+    check_sheet("/layouts/sheet.kicad_wks", true);
+    check_sheet("sheet.kicad_wks", true, R"({"KICAD10_3DMODEL_DIR":"${KIPRJMOD}/layouts"})");
+    check_sheet("missing.kicad_wks", false, R"({"KICAD10_3DMODEL_DIR":"${KIPRJMOD}/layouts"})");
+    check_sheet("${DIR}/sheet.kicad_wks", true,
+                R"({"DIR":")" + std::filesystem::relative(real.parent_path()).generic_string() + R"("})");
+    check_sheet("${DIR}/sheet.kicad_wks", true, R"({"DIR":"${CURRENT_DATE}"})");
+    check_sheet("${DIR}/sheet.kicad_wks", true, R"({"DIR":"${OTHER}","OTHER":"${DIR}"})");
+    check_sheet("${DIR}/sheet.kicad_wks", true, R"({"DIR":"${DIR}${DIR}"})");
+    check_sheet("${DIR}/sheet.kicad_wks", true, R"({"DIR":"kicad-embed://project"})");
+    check_sheet(":alias/sheet.kicad_wks", true);
+    check_sheet("${BROKEN", true);
+    check_sheet("invalid$", true);
+
+    // Use a process-local variable so the environment and project can point
+    // at different directories without depending on the user's KiCad setup.
+    const auto dir = real.parent_path().generic_string();
+#ifdef _WIN32
+    REQUIRE(_putenv_s("HD_TEST_SHEET_DIR", dir.c_str()) == 0);
+#else
+    REQUIRE(setenv("HD_TEST_SHEET_DIR", dir.c_str(), 1) == 0);
+#endif
+    check_sheet("${HD_TEST_SHEET_DIR}/sheet.kicad_wks", true);
+    check_sheet("${HD_TEST_SHEET_DIR}/missing.kicad_wks", false);
+    check_sheet("${HD_TEST_SHEET_DIR}/sheet.kicad_wks", false, R"({"HD_TEST_SHEET_DIR":"missing"})");
+    check_sheet("${DIR}/sheet.kicad_wks", true, R"({"DIR":"${HD_TEST_SHEET_DIR}"})");
+#ifdef _WIN32
+    CHECK(_putenv_s("HD_TEST_SHEET_DIR", "") == 0);
+#else
+    CHECK(unsetenv("HD_TEST_SHEET_DIR") == 0);
+#endif
+}
+
+TEST_CASE("Text variable expansion has a work limit and reports unsupported inputs", "[text][variables]") {
+    Rules r;
+    std::vector<std::string> notes;
+    apply_project(parse_json(R"({"pcbnew":{"page_layout_descr_file":"sheet.kicad_wks"}})"), r, notes);
+    r.text_variables["HUGE"] = std::string(1048577, 'a');
+    const auto b = text_board(R"(
+        (gr_text "${HUGE}" (layer F.Fab))
+        (gr_text "${${FILENAME}}" (layer F.Fab))
+        (footprint "Lib:X" (layer F.Cu) (property "Reference" "U2" (layer F.Fab)))
+        (gr_text "${U2:U2:U2:U2:U2:U2:U2:U2:VALUE}" (layer F.Fab))
+        (gr_text "${NAME@{1+2}}" (layer F.Fab))
+        (gr_text "@{${HD_MISSING}+1}" (layer F.Fab)))");
+    const auto result = run_drc(b, r);
+    CHECK(result.text_variables_unchecked == 5);
+    const auto in = test::write_tmp("variables.kicad_pcb", std::string("(kicad_pcb") + outline + " (gr_text \"${X@{1}}\" (layer F.Fab)))");
+    std::ostringstream out, err;
+    CHECK(run_cli({"--input", in.string(), "--no-project", "--report", "-"}, out, err) == kExitIncomplete);
+    CHECK(out.str().find("text variables not fully checked") != std::string::npos);
+}
+
+TEST_CASE("Escaped markers stay opaque across passes and inside nested variables", "[text][variables]") {
+    Rules r;
+    r.text_variables = {{"KEY", "RESOLVED"}, {"WRAP", "\\${${KEY}}"}, {"ATWRAP", "\\@{${KEY}}"}};
+    const auto b = text_board(R"(
+        (gr_text "\\${${KEY}}" (layer F.Fab))
+        (gr_text "\\${${KEY}} ${KEY}" (layer F.Fab))
+        (gr_text "\\@{${KEY}}" (layer F.Fab))
+        (gr_text "${WRAP}" (layer F.Fab))
+        (gr_text "${ATWRAP}" (layer F.Fab))
+        (gr_text "\\${PATH}" (layer F.Fab))
+        (gr_text "${\\${KEY}}" (layer F.Fab))
+        (gr_text "${X${WRAP}}" (layer F.Fab))
+        (gr_text "${X${ATWRAP}}" (layer F.Fab)))");
+    const auto result = run_drc(b, r);
+    // The first five items stay unresolved; \${PATH} resolves via env; the last three hit ':' in markers.
+    REQUIRE(result.violations.size() == 5);
+    for (std::size_t i = 0; i < 5; ++i) {
+        CHECK(result.violations[i].type == vt::kUnresolved);
+        CHECK(result.violations[i].items.at(0).index == static_cast<int>(i));
+    }
+}
+
+TEST_CASE("Malformed pad function without closing parenthesis does not underflow", "[text][variables]") {
+    const auto b = text_board(R"x(
+        (net 1 "SIG1")
+        (footprint "Lib:A" (layer F.Cu) (at 10 10)
+            (property "Reference" "U1" (layer F.Fab))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "SIG1"))
+            (fp_text user "${NET_NAME(1}" (layer F.Fab))
+            (fp_text user "${SHORT_NET_NAME(1}" (layer F.Fab))
+            (fp_text user "${PIN_NAME(}" (layer F.Fab))
+            (fp_text user "${NET_CLASS(1}" (layer F.Fab))
+            (fp_text user "${NET_NAME(1)}" (layer F.Fab)))
+        (footprint "Lib:B" (layer F.Cu) (at 20 10)
+            (property "Reference" "U2" (layer F.Fab))
+            (pad "" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "SIG1"))
+            (fp_text user "${NET_NAME(1}" (layer F.Fab))))x");
+    const auto result = run_drc(b, Rules{});
+    REQUIRE(result.violations.size() == 5);
+    CHECK(count_by_type(result).at(vt::kUnresolved) == 4);
+    CHECK(count_by_type(result).at(vt::kUnconnected) == 1);
+}
+
+TEST_CASE("Title block dollar escapes and drawing sheet unescape match KiCad", "[text][variables]") {
+    Rules r;
+    r.text_variables = {{"KEY", "RESOLVED"}};
+    const auto b = text_board(R"(
+        (title_block
+            (title "{dollar}{UNKNOWN}")
+            (company "{dollar}{KEY}")
+            (rev "{dollar}{DRC_WARNING not_a_marker}")
+            (comment 1 "\\${KEY}")
+            (comment 2 "\\${UNKNOWN}")
+            (comment 3 "\\${${KEY}}")
+            (comment 4 "{dollar}{C4}")
+            (comment 5 "{dollar}{C5}")))");
+    const auto result = run_drc(b, r);
+    // title, company, rev, comment 3, and comment 4 report unresolved_variable; comment 1, 2, 5 do not.
+    REQUIRE(result.violations.size() == 5);
+    for (const auto& v : result.violations) {
+        CHECK(v.type == vt::kUnresolved);
+        CHECK(v.items.empty());
+    }
+}
+
+TEST_CASE("Cross-references use the target footprint layer and keep non-footprint UUIDs unresolved", "[text][variables]") {
+    const auto b = read_board(R"x((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal "Bottom") (35 F.Fab user) (25 Edge.Cuts user))
+        (net 0 "") (net 1 "SIG")
+        (gr_rect (start 0 0) (end 40 40) (stroke (width 0.1) (type solid)) (fill none) (layer Edge.Cuts)
+            (uuid "22222222-2222-4222-8222-222222222222"))
+        (gr_rect (start 1 1) (end 5 5) (stroke (width 0.1) (type solid)) (fill none) (layer F.Fab)
+            (uuid "22222222-2222-4222-8222-222222222223"))
+        (segment (start 2 2) (end 4 2) (width 0.2) (layer F.Cu) (net 1) (uuid "33333333-3333-4333-8333-333333333333"))
+        (via (at 4 2) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net 1) (uuid "44444444-4444-4444-8444-444444444444"))
+        (group "G" (uuid "99999999-9999-4999-8999-999999999999") (members "33333333-3333-4333-8333-333333333333"))
+        (point (at 1 1) (layer F.Fab) (uuid "66666666-6666-4666-8666-666666666661"))
+        (target plus (at 1 2) (layer F.Fab) (uuid "66666666-6666-4666-8666-666666666662"))
+        (image (at 1 3) (layer F.Fab) (uuid "66666666-6666-4666-8666-666666666663"))
+        (footprint "Lib:FP" (layer B.Cu) (at 20 20) (uuid "11111111-1111-4111-8111-111111111111")
+            (point (at 1 1) (layer F.Fab) (uuid 66666666-6666-4666-8666-666666666664))
+            (property "Reference" "U1" (layer F.Fab) (uuid "11111111-1111-4111-8111-111111111112"))
+            (property "Footprint" "Lib:FP" (layer F.Fab) (hide yes) (uuid "11111111-1111-4111-8111-111111111113"))
+            (property "Hidden" "plain" (layer F.Fab) (hide yes) (uuid "11111111-1111-4111-8111-111111111114"))
+            (fp_line (start 0 0) (end 1 0) (stroke (width 0.1)) (layer F.Fab) (uuid "88888888-8888-4888-8888-888888888888"))
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers B.Cu) (net 1 "SIG") (uuid "55555555-5555-4555-8555-555555555555"))
+            (fp_text user "${${LAYER}}" (layer F.Fab))
+            (fp_text user "${${U1:LAYER}}" (layer F.Fab))
+            (fp_text user "${${11111111-1111-4111-8111-111111111111:LAYER}}" (layer F.Fab)))
+        (gr_text "${${U1:LAYER}}" (layer F.Fab))
+        (gr_text "${22222222-2222-4222-8222-222222222222:FOO}" (layer F.Fab))
+        (gr_text "${22222222-2222-4222-8222-222222222223:FOO}" (layer F.Fab))
+        (gr_text "${33333333-3333-4333-8333-333333333333:FOO}" (layer F.Fab))
+        (gr_text "${44444444-4444-4444-8444-444444444444:FOO}" (layer F.Fab))
+        (gr_text "${55555555-5555-4555-8555-555555555555:FOO}" (layer F.Fab))
+        (gr_text "${88888888-8888-4888-8888-888888888888:FOO}" (layer F.Fab))
+        (gr_text "${99999999-9999-4999-8999-999999999999:FOO}" (layer F.Fab))
+        (gr_text "${11111111-1111-4111-8111-111111111113:FOO}" (layer F.Fab))
+        (gr_text "${11111111-1111-4111-8111-111111111114:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666661:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666662:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666663:FOO}" (layer F.Fab))
+        (gr_text "${66666666-6666-4666-8666-666666666664:FOO}" (layer F.Fab))
+        (gr_text "${aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:FOO}" (layer F.Fab))))x");
+    Rules r;
+    r.text_variables = {{"Bottom", "BACK_OK"}};
+    r.severities = {{"text_height", "ignore"}, {"text_thickness", "ignore"}, {"nonmirrored_text_on_back_layer", "ignore"}};
+    const auto result = run_drc(b, r);
+    // Unresolved: fp_text "${${LAYER}}" (F.Fab not in vars) + 13 non-footprint item UUIDs.
+    // Resolved: the 3 "${${U1:LAYER}}" / "${${<fp-uuid>:LAYER}}" texts (Bottom -> BACK_OK) + unknown UUID aaaa...
+    CHECK(count_by_type(result).at(vt::kUnresolved) == 14);
+}
+
+TEST_CASE("Disallow tests drawing shapes on the layer of a rule area", "[disallow][text]") {
+    const auto b = text_board(R"(
+        (zone (name legend) (layers F.SilkS) (keepout (pads not_allowed))
+            (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))
+        (gr_text "A" (at 3 4 30) (layer F.SilkS) (uuid in) (effects (font (size 1 1) italic) (justify left top)))
+        (gr_text "A" (at 20 4) (layer F.SilkS) (uuid out) (effects (font (size 1 1)) (justify right bottom)))
+        (gr_text "A" (at 3 4) (layer F.Fab) (uuid other))
+        (gr_rect (start 2 2) (end 5 5) (layer F.SilkS) (uuid rect))
+        (gr_line (start 15 1) (end 15 4) (layer F.SilkS) (uuid outside))
+        (gr_line (start 8 8) (end 12 12) (layer F.SilkS) (uuid crosses))
+        (footprint "test:X" (at 5 6 90)
+            (property "Reference" "X1" (at 0 0) (layer F.Fab))
+            (fp_text user "Foo" (at 0 0 90) (layer F.SilkS) (uuid inside))
+            (fp_text user "Bar" (at 30 0 135) (layer F.SilkS))
+            (fp_line (start 0 1) (end 2 1) (layer F.SilkS))
+            (fp_line (start 30 1) (end 32 1) (layer F.SilkS))))");
+    CHECK(b.texts.back().angle == 135);
+    CHECK(text_draw_angle(b.texts.back()) == -45);
+    CHECK_FALSE(count_by_type(run_drc(b, Rules{})).count(vt::kNotAllowed));
+    for (const std::string fn : {"intersectsArea", "intersectsKeepout", "enclosedByArea"}) {
+        CAPTURE(fn);
+        const Rules rules = text_rules("(rule legend (condition \"A." + fn + "('leg*')\") (severity warning) (constraint disallow text graphic))");
+        REQUIRE(custom_rules_complete(rules));
+        const auto r = run_drc(b, rules);
+        CHECK(r.disallow_unchecked == 0);
+        CHECK(count_by_type(r).at(vt::kNotAllowed) == (fn == "enclosedByArea" ? 4 : 5));
+        for (const auto& v : r.violations) {
+            if (v.type != vt::kNotAllowed) continue;
+            CHECK(v.severity == "warning");
+            CHECK(v.layer == kTechLayer);
+            REQUIRE(v.items.size() == 1);
+            CHECK(v.pos.x < 10000000);
+        }
+    }
+}
+
+TEST_CASE("Drawing conditions use a flipped footprint's own front courtyard", "[disallow][text]") {
+    const auto b = text_board(R"(
+        (footprint "test:RB" (layer B.Cu) (at 30 10)
+            (property "Reference" "RB" (layer B.SilkS))
+            (fp_rect (start -3 -2) (end 3 2) (stroke (width 0.05)) (layer B.CrtYd)))
+        (gr_line (start 28 10) (end 32 10) (stroke (width 0.2)) (layer F.SilkS)))");
+    const auto rules = text_rules(R"x((rule flipped (layer F.SilkS)
+        (condition "A.intersectsFrontCourtyard('RB') && !A.intersectsBackCourtyard('RB')")
+        (constraint disallow graphic)))x");
+    CHECK(count_by_type(run_drc(b, rules)).at(vt::kNotAllowed) == 1);
+}
+
+TEST_CASE("A table is one item. Dimensions and cells do not receive disallow findings", "[disallow][text]") {
+    const auto b = text_board(R"(
+        (dimension (type aligned) (layer F.SilkS) (gr_text "L" (uuid dim)))
+        (dimension (type leader) (layer F.SilkS) (gr_text "A" (uuid lead)))
+        (table (layer F.Fab) (uuid tab) (cells (table_cell "A" (start 2 4) (uuid cell))))
+        (barcode (layer F.Fab) (at 7 8 0) (uuid code))
+        (gr_text_box "Box" (layer F.SilkS) (uuid box))
+        (gr_text "X" (layer F.SilkS) (uuid text))
+        (footprint "test:X" (at 12 12) (uuid fp)
+            (property "Hidden" "H" (hide yes) (layer F.Fab) (uuid hidden))))");
+    const auto rules = text_rules(R"x(
+        (rule ban (constraint disallow text graphic))
+        (rule tab (condition "A.Type == 'Table'") (severity warning) (constraint disallow text))
+        (rule code (condition "A.Type == 'Barcode'") (severity warning) (constraint disallow graphic))
+        (rule box (condition "A.Type == 'Text Box'") (severity ignore) (constraint disallow text)))x");
+    const auto r = run_drc(b, rules);
+    REQUIRE(count_by_type(r).at(vt::kNotAllowed) == 9);  // Includes the board outline.
+    std::ostringstream out;
+    write_json(out, b, rules, r, "test");
+    for (const std::string id : {"tab", "code", "hidden", "text", "fp/Reference", "fp/Value", "fp/Datasheet", "fp/Description"})
+        CHECK(out.str().find("\"uuid\": \"" + id + "\"") != std::string::npos);
+    for (const std::string id : {"dim", "lead", "cell", "box"})
+        CHECK(out.str().find("\"uuid\": \"" + id + "\"") == std::string::npos);
+    CHECK(out.str().find("\"rule\": \"tab\"") != std::string::npos);
+    CHECK(out.str().find("\"rule\": \"code\"") != std::string::npos);
+}
+
+TEST_CASE("Disallow distinguishes mask openings, footprint groups and field sizes", "[disallow][text]") {
+    const auto b = text_board(R"(
+        (gr_line (start 1 1) (end 2 1) (layers F.Cu F.Mask) (uuid 01))
+        (gr_line (start 1 3) (end 2 3) (layer F.Cu) (uuid 02))
+        (footprint "test:X" (at 5 6 90)
+            (property "Reference" "X1" (at 0 0) (layer F.Fab) (hide yes) (effects (font (size 2 1))))
+            (fp_line (start 0 1) (end 2 1) (layer F.SilkS) (uuid 03))
+            (group "art" (uuid 04) (members 03))))");
+    const auto rules = text_rules(R"x(
+        (rule mask (layer "F.Mask") (condition "A.existsOnLayer('F.Mask') && A.Layer == 'F.Cu'") (constraint disallow graphic))
+        (rule art (layer "F.Silkscreen") (condition "A.memberOfGroup('art') && A.memberOfFootprint('X1')") (constraint disallow graphic))
+        (rule tall (layer F.Fab) (condition "A.Height > 1.5mm") (constraint disallow text)))x");
+    REQUIRE(custom_rules_complete(rules));
+    const auto r = run_drc(b, rules);
+    REQUIRE(count_by_type(r).at(vt::kNotAllowed) == 3);
+    CHECK_FALSE(count_by_type(run_drc(b, text_rules("(rule disabled (layer Dwgs.User) (constraint disallow graphic text))"))).count(vt::kNotAllowed));
+}
+
+TEST_CASE("Disallow checks a courtyard and stops at unavailable glyph geometry", "[disallow][text]") {
+    const auto b = text_board(R"(
+        (footprint "test:X" (at 0 0) (property "Reference" "X1" (at 0 0) (layer F.Fab))
+            (fp_rect (start 1 1) (end 6 6) (layer F.CrtYd)))
+        (gr_text "ABC" (at 3 3) (layer F.SilkS))
+        (gr_text "Ä" (at 3 3) (layer F.SilkS))
+        (gr_text "x_{2}" (at 3 3) (layer F.SilkS))
+        (gr_text_box "x" (start 2 2) (end 8 8) (layer F.SilkS)))");
+    const std::string rule = R"x((rule ban (layer F.SilkS) (condition "!A.intersectsFrontCourtyard('X1')") (constraint disallow text)))x";
+    const auto r = run_drc(b, text_rules(rule));
+    CHECK(r.disallow_unchecked == 3);
+    CHECK_FALSE(count_by_type(r).count(vt::kNotAllowed));
+    CHECK(run_drc(b, text_rules(rule + "(rule later (severity ignore) (constraint disallow text))")).disallow_unchecked == 0);
+    CHECK(run_drc(b, text_rules(R"x((rule b (condition "A.intersectsBackCourtyard('X1')") (constraint disallow text)))x")).disallow_unchecked == 0);
+    const auto in = hd::test::write_tmp("draw.kicad_pcb", R"((kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user))
+        (zone (name area) (layer F.SilkS) (keepout) (polygon (pts (xy 0 0) (xy 3 0) (xy 3 3))))
+        (gr_rect (start -5 -5) (end 10 10) (layer Edge.Cuts))
+        (gr_text_box "Box" (layer F.SilkS))))");
+    hd::test::write_tmp("draw.kicad_dru", R"x((version 1) (rule ban (condition "!A.intersectsArea('area')") (constraint disallow text)))x");
+    std::ostringstream out, err;
+    CHECK(run_cli({"--input", in.string(), "--no-project", "--report", "-"}, out, err) == kExitIncomplete);
+    CHECK(out.str().find("disallow not fully checked for 1") != std::string::npos);
+}
+
+TEST_CASE("Rule area non-copper wildcards expand to front and back pairs", "[disallow][text]") {
+    const std::string pcb = R"((kicad_pcb
+        (layers (0 F.Cu signal) (2 B.Cu signal)
+            (5 F.SilkS user) (7 B.SilkS user) (1 F.Mask user) (3 B.Mask user)
+            (9 F.Adhes user) (11 B.Adhes user) (13 F.Paste user) (15 B.Paste user)
+            (25 Edge.Cuts user) (31 F.CrtYd user) (29 B.CrtYd user) (35 F.Fab user) (33 B.Fab user))
+        (zone (name wild) (layers "*.SilkS" "*.Fab" "*.Mask" "*.CrtYd" "*.Adhes" "*.Paste")
+            (keepout (tracks allowed)) (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))
+        (zone (name star) (layers "*" "*.Unknown")
+            (keepout (tracks allowed)) (polygon (pts (xy 20 0) (xy 30 0) (xy 30 10) (xy 20 10))))
+        (zone (name single) (layer "*.SilkS")
+            (keepout (tracks allowed)) (polygon (pts (xy 40 0) (xy 50 0) (xy 50 10) (xy 40 10))))
+        (gr_line (start 2 2) (end 8 8) (layer F.SilkS) (uuid fs))
+        (gr_line (start 2 2) (end 8 8) (layer B.SilkS) (uuid bs))
+        (gr_line (start 2 2) (end 8 8) (layer F.Fab) (uuid ff))
+        (gr_line (start 2 2) (end 8 8) (layer B.Fab) (uuid bf))
+        (gr_line (start 2 2) (end 8 8) (layer F.Mask) (uuid fm))
+        (gr_line (start 2 2) (end 8 8) (layer B.Mask) (uuid bm))
+        (gr_line (start 2 2) (end 8 8) (layer F.CrtYd) (uuid fc))
+        (gr_line (start 2 2) (end 8 8) (layer B.CrtYd) (uuid bc))
+        (gr_line (start 2 2) (end 8 8) (layer F.Adhes) (uuid fa))
+        (gr_line (start 2 2) (end 8 8) (layer B.Adhes) (uuid ba))
+        (gr_line (start 2 2) (end 8 8) (layer F.Paste) (uuid fp))
+        (gr_line (start 2 2) (end 8 8) (layer B.Paste) (uuid bp))
+        (gr_line (start 2 2) (end 8 8) (layer F.Cu) (uuid cu))
+        (gr_line (start 22 2) (end 28 8) (layer F.SilkS) (uuid in_star))
+        (gr_line (start 42 2) (end 48 8) (layer F.SilkS) (uuid in_single))))";
+    const Board b = read_board(pcb, nullptr, 1, reads::kAll | reads::kDrawings);
+    const Rules r = text_rules(
+        R"x((rule wild (condition "A.intersectsArea('wild') || A.intersectsArea('star') || A.intersectsArea('single')")
+            (severity warning) (constraint disallow graphic)))x");
+    const auto drc = run_drc(b, r);
+    CHECK(count_by_type(drc).at(vt::kNotAllowed) == 12);
+    std::ostringstream out;
+    write_json(out, b, r, drc, "test");
+    for (const std::string id : {"fs", "bs", "ff", "bf", "fm", "bm", "fc", "bc", "fa", "ba", "fp", "bp"})
+        CHECK(out.str().find("\"uuid\": \"" + id + "\"") != std::string::npos);
+    for (const std::string id : {"cu", "in_star", "in_single"})
+        CHECK(out.str().find("\"uuid\": \"" + id + "\"") == std::string::npos);
+}
+
+TEST_CASE("Hidden fp_text user items participate in disallow text under both hide syntaxes", "[disallow][text]") {
+    const auto b = text_board(R"(
+        (footprint "test:X" (at 0 0) (uuid fp)
+            (property "Reference" "X1" (at 0 0) (layer F.Fab) (uuid ref))
+            (property "Value" "V" (at 0 1) (layer F.Fab) (uuid val))
+            (fp_text user "Direct" (at 0 2) (layer F.SilkS) (hide yes) (uuid h_direct))
+            (fp_text user "Effects" (at 0 3) (layer F.SilkS) (uuid h_effects) (effects (font (size 1 1)) (hide yes)))
+            (fp_text user "Visible" (at 0 4) (layer F.SilkS) (hide no) (uuid vis))))");
+    const Rules r = text_rules(R"x((rule silk (layer F.SilkS) (severity warning) (constraint disallow text)))x");
+    const auto drc = run_drc(b, r);
+    CHECK(count_by_type(drc).at(vt::kNotAllowed) == 3);
+    std::ostringstream out;
+    write_json(out, b, r, drc, "test");
+    for (const std::string id : {"h_direct", "h_effects", "vis"})
+        CHECK(out.str().find("\"uuid\": \"" + id + "\"") != std::string::npos);
+}
+
+TEST_CASE("Drawing rules report missing reader data only when active", "[text][disallow]") {
+    const auto pcb = hd::test::Pcb().str();
+    for (const std::string kind : {"text", "graphic"}) {
+        CAPTURE(kind);
+        const auto rule = "(constraint disallow " + kind + ")";
+        Rules r = text_rules("(rule ban " + rule + ")");
+        const auto extra = rule_reads(*r.custom);
+        CHECK((extra & reads::kDrawings) != 0);
+        const auto partial = read_board(pcb);
+        CHECK(run_drc(partial, r).disallow_unchecked == 1);
+        CHECK(run_drc(read_board(pcb, nullptr, 0, reads::kAll | extra), r).disallow_unchecked == 0);
+        r.severities[vt::kNotAllowed] = "ignore";
+        CHECK(run_drc(partial, r).disallow_unchecked == 0);
+        CHECK(run_drc(partial, text_rules("(rule skip (severity ignore) " + rule + ")")).disallow_unchecked == 0);
+    }
+}
+
+TEST_CASE("Keep extra UUIDs only for drawing reads or a text reference", "[text][variables]") {
+    const std::string pcb = R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (35 F.Fab user))
+        (footprint "Lib:X" (layer F.Cu) (at 5 5)
+            (model "${MODELS}/part.step")
+            (model "/parts/${XYZ}/part.step")
+            (point (at 1 1) (layer F.Fab) (uuid 00000000-0000-0000-0000-0000abcdef12)))
+        (image (at 0 0) (layer F.Fab) (uuid 22222222-2222-4222-8222-222222222222)))";
+    CHECK(read_board(pcb + ")").other_uuids.empty());
+    for (const std::string ref : {"abcdef12", "000000000000000000000000abcdef12",
+                                  "00000000-0000-0000-0000-0000abcdef12"}) {
+        CAPTURE(ref);
+        const auto b = read_board(pcb + " (gr_text \"${" + ref + ":VALUE}\" (layer F.Fab)))");
+        REQUIRE(b.other_uuids.size() == 2);
+        CHECK(count_by_type(run_drc(b, Rules{})).at(vt::kUnresolved) == 1);
+    }
+}
+
+TEST_CASE("Rule variables expand once before the parser checks for unresolved names", "[text][dru]") {
+    auto b = text_board(R"((footprint "Lib:X" (layer F.Cu) (property "Reference" "U1" (layer F.Fab))))");
+    b.file_path = "t.kicad_pcb";
+    Rules r;
+    r.project_name = "t";
+    r.text_variables["LABEL"] = "${FILENAME}";
+    CHECK(expand_rule_variables("${FILENAME} ${PROJECTNAME}", b, r) == "t.kicad_pcb t");
+    CHECK(expand_rule_variables("${U1:Missing} ${U2:VALUE}", b, r) == "<Unresolved: U1:Missing> <Unknown reference: U2>");
+    for (const std::string body : {R"((rule "${LABEL}" (constraint track_width (min 1mm))))",
+                                  R"((rule test (condition "A.NetName == '${LABEL}'") (constraint track_width (min 1mm))))",
+                                  R"((rule test (constraint track_width (min ${LABEL}))))"}) {
+        auto text = expand_rule_variables("(version 1)" + body, b, r);
+        REQUIRE(text);
+        CHECK_FALSE(parse_rule_file(*text, {}).errors.empty());
+    }
+}
+
+TEST_CASE("Legacy text and a self-referencing revision can get a drawing UUID from the project", "[text][variables]") {
+    const std::string pcb = R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (35 F.Fab user))
+        (gr_line (start 5 10) (end 15 10) (stroke (width 0.2) (type default))
+            (layer F.Fab) (uuid 22222222-2222-4222-8222-222222222222)))";
+    for (const std::string code : {"%V", "%R", "${REVISION}"}) {
+        CAPTURE(code);
+        const bool revision = code == "${REVISION}";
+        const auto block = revision ? R"((title_block (rev "${REVISION}")))" : "";
+        const auto b = read_board(pcb + block + " (gr_text \"" + code + "\" (layer F.Fab)))", nullptr, 1, reads::kAll);
+        Rules r;
+        r.text_variables[revision ? "REVISION" : code == "%V" ? "VALUE" : "REFERENCE"] =
+            "${22222222-2222-4222-8222-222222222222:VALUE}";
+        const auto result = run_drc(b, r);
+        // The revision is also printed on the default drawing sheet.
+        CHECK(count_by_type(result).at(vt::kUnresolved) == (revision ? 2 : 1));
+    }
 }

@@ -1252,7 +1252,7 @@ TEST_CASE("graphic: custom rules", "[graphic][dru]") {
     CHECK(count(found("(rule g (condition \"A.Type == 'Graphic'\") (constraint clearance (min 0.4mm)))"), "clearance") == 1);
     CHECK(count(found("(rule g (condition \"A.Width == 4mm\") (constraint clearance (min 0.4mm)))"), "clearance") == 1);
     CHECK(count(found("(rule g (condition \"A.NetName == 'A' && B.Type == 'Track'\") (constraint clearance (min 0.4mm)))"), "clearance") == 1);
-    // Barring graphics: on copper layers the rule names; else it can't be enforced.
+    // Apply both layer filters and unrestricted rules.
     DrcResult back = found("(rule g (layer \"B.Cu\") (constraint disallow graphic))");
     REQUIRE(count(back, "items_not_allowed") == 1);
     CHECK(back.violations[0].layer == 1);
@@ -1262,9 +1262,8 @@ TEST_CASE("graphic: custom rules", "[graphic][dru]") {
     // A footprint's graphic has a net property (no net), though it isn't connected.
     CHECK(count(found("(rule g (layer outer) (condition \"A.NetName == ''\") (constraint disallow graphic))"), "items_not_allowed") == 1);
     const Rules any = with_custom("(rule g (constraint disallow graphic))", b);
-    REQUIRE(any.custom->rules[0].not_applied.size() == 1);
-    CHECK(any.custom->rules[0].not_applied[0].find("disallow graphic") != std::string::npos);
-    CHECK(run_drc(b, any).violations.empty());
+    REQUIRE(any.custom->rules[0].applied());
+    CHECK(count(run_drc(b, any), "items_not_allowed") == 2);
     // Area functions see a graphic's copper.
     Pcb q(false);
     q.raw(gr("line", "(start 0 0) (end 4 0)", 0.2, "A")).segment(0, 0.6, 4, 0.6, 0.2, "F.Cu", "B");

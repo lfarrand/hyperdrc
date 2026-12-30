@@ -1008,6 +1008,12 @@
         "text_thickness/warning": 1
       }
     },
+    "glyph_angles": {
+      "why": "KiCad compares the saved angle with the exact angle of the text box. It keeps the wide square for equal angles. It regenerates the thin letter I for 0 versus 360 degrees and the reverse, with and without spaces. Plain text at 37 degrees gives the fifth warning.",
+      "kicad": {
+        "text_thickness/warning": 5
+      }
+    },
     "glyph_stroke": {
       "why": "The three crossbars of the saved letters H are 1, 10 and 12 nm wider than the 0.1 mm limit. After KiCad shrinks the outlines, it splits the first two crossbars and reports two thin strokes. The last letter stays in one piece.",
       "kicad": {
@@ -1103,12 +1109,13 @@
       }
     },
     "keepouts": {
-      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it)",
+      "why": "rule areas barring items: a track crossing a track keepout (one with copper ending on the outline, or on another layer, isn't), a through via in a via keepout (a blind via isn't: KiCad's 'vias' are through vias; one touching the outline isn't), a pad in a pad keepout (one touching isn't), footprints whose courtyards reach into a footprint keepout (not one on the back side, and never the keepout's own footprint), and a stale fill reaching into a pour keepout (KiCad's own fill avoids it). A custom rule bars a text item and a line inside the legend area. It permits both outside. Of two letters with anchors outside, only the A has a stroke inside. Two GND pours of the same priority overlap on In2.Cu.",
       "kicad": {
         "items_not_allowed/error": 6,
         "track_dangling/warning": 3,
         "via_dangling/warning": 3,
         "isolated_copper/warning": 3,
+        "items_not_allowed/warning": 3,
         "nonmirrored_text_on_back_layer/warning": 1,
         "courtyards_overlap/error": 1,
         "zones_intersect/error": 1
@@ -2272,6 +2279,31 @@
         "via_dangling/warning": 3
       }
     },
+    "margin_edges": {
+      "why": "The via has separate Edge.Cuts and excluded Margin findings. The last explicit width selects the rule even when a stroke specifies only its type. For filled and unfilled Margin circles, KiCad drops the stroke against straight tracks, fill edges, turned rectangles and the straight sides of ovals. It keeps the stroke against vias, round pads, upright rectangles and arc tracks. Round rectangles test both their core and their sides.",
+      "kicad": {
+        "copper_edge_clearance/error": 25,
+        "via_dangling/warning": 3,
+        "track_dangling/warning": 13,
+        "isolated_copper/warning": 4,
+        "copper_edge_clearance/error (excluded)": 1
+      }
+    },
+    "graphic_negative_width": {
+      "why": "The filled footprint polygon has the -1 nm stroke saved by KiCad on the RoyalBlue54L Feather board. Its measured width is zero. The unfilled line and rectangle get the 0.1 mm default.",
+      "kicad": {
+        "items_not_allowed/error": 3
+      }
+    },
+    "outline_variables": {
+      "why": "DRC markers display empty text but contribute their pen to the board bounds. The project label expands and the unresolved name stays literal. The missing outline marker is at (22.725, 25.68675) mm.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "generic_error/error": 1,
+        "generic_warning/warning": 1,
+        "unresolved_variable/warning": 1
+      }
+    },
     "outline_none": {
       "why": "no graphic on Edge.Cuts is one invalid_outline finding about the board; text on the layer is not an outline",
       "kicad": {
@@ -2688,6 +2720,283 @@
       "why": "The short side limits one V link. The two links on a triangular cutout overlap.",
       "kicad": {
         "creepage/error": 1
+      }
+    },
+    "disallow_drawings": {
+      "why": "Disallow covers the outline, a mask opening, footprint graphics, fields, hidden fp_text user items under both hide syntaxes, a table, and a barcode. A later rule allows the box. Dimensions and cells give no findings.",
+      "kicad": {
+        "items_not_allowed/error": 3,
+        "items_not_allowed/warning": 9
+      }
+    },
+    "disallow_wildcards": {
+      "why": "Rule areas expand the six non-copper front-and-back wildcards (*.SilkS, *.Fab, *.Mask, *.CrtYd, *.Adhes, *.Paste) to both sides, and do not expand '*'. A line crosses the front courtyard of the flipped footprint RB on B.CrtYd.",
+      "kicad": {
+        "items_not_allowed/warning": 12,
+        "items_not_allowed/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 1
+      }
+    },
+    "physical": {
+      "why": "Physical rules test same-net and unconnected items. A via pair gives one body finding and two drill findings. A graphic on F.Mask sees the holes. The openings use the via diameter and the track mask margin. The edge stroke and the internal polygon gap count too. The F.Fab rule checks the stroke width of both items, including a filled round rectangle. A layer pattern and condition use the display name of User.1. Only the pair in the named area violates the rule.",
+      "kicad": {
+        "clearance/error": 5,
+        "clearance/warning": 7,
+        "hole_clearance/error": 7,
+        "track_dangling/warning": 13,
+        "via_dangling/warning": 4,
+        "unconnected_items/error": 13
+      }
+    },
+    "physical_ignore": {
+      "why": "The project ignores clearance. The first layer gives no finding. KiCad checks both drill directions on the back layer.",
+      "kicad": {
+        "hole_clearance/error": 2,
+        "via_dangling/warning": 2,
+        "unconnected_items/error": 1
+      }
+    },
+    "physical_inner": {
+      "why": "Unflashed vias and PTH pads on inner copper layers use their drill shapes. PTH pads without a custom footprint stackup expand to all copper layers; custom-stackup PTH pads and NPTH pads only pierce native items and skip zones. Mask-only NPTH pads skip copper and silkscreen. A fractured second zone island checks only its outer loop. Four pairs of silkscreen items overlap.",
+      "kicad": {
+        "clearance/error": 11,
+        "hole_clearance/error": 10,
+        "isolated_copper/warning": 3
+      }
+    },
+    "physical_zones": {
+      "why": "KiCad checks a via against the fill on its own net. It reports three segments on the next island and one narrow hole. A footprint and its own courtyard graphic are separate items. Of two lines within the clearance of an F.Fab zone only the one inside it satisfies A.intersectsArea('B').",
+      "kicad": {
+        "clearance/error": 11,
+        "hole_clearance/error": 1,
+        "via_dangling/warning": 1,
+        "isolated_copper/warning": 2
+      }
+    },
+    "physical_large_arc": {
+      "why": "For a track arc of 2 m radius, the physical search can start from either item. The copper search starts from the item with the lower UUID. At the 1.5 mm rule limit KiCad reports 15 physical clearances and seven shorts.",
+      "kicad": {
+        "clearance/error": 15,
+        "shorting_items/error": 7,
+        "track_dangling/warning": 14,
+        "unconnected_items/error": 10
+      }
+    },
+    "physical_search": {
+      "why": "The 0.2 mm unconditional minimum limits the search even with a 1.5 mm conditional rule. The tracks 0.78 mm apart and both pairs at the search limit give no finding. The two closer pairs give body findings. The closer vias also give both drill findings.",
+      "kicad": {
+        "clearance/error": 2,
+        "hole_clearance/error": 2,
+        "track_dangling/warning": 6,
+        "via_dangling/warning": 4,
+        "unconnected_items/error": 9
+      }
+    },
+    "drawing_route": {
+      "why": "KiCad reads 4294967300 as four spokes and finds three. The via count rule tests whether 0 / 0 / 0 is positive or negative. Both tests fail for NaN, so the maximum is zero. The route has one via. Its ring is too narrow. The copper graphic connects the pads but adds no length. The 10 mm route exceeds 9 mm. Project variables supply the rules that bar both F.Fab lines and check their gap.",
+      "kicad": {
+        "annular_width/error": 1,
+        "clearance/error": 1,
+        "items_not_allowed/error": 2,
+        "length_out_of_range/error": 1,
+        "starved_thermal/error": 1,
+        "too_many_vias/error": 1
+      }
+    },
+    "cached_rules": {
+      "why": "The first saved KIND supplies Graphic. Saved properties complete disallow and set the physical clearance rule. Both front lines have a Width property of zero, even with a 0.1 mm stroke. Both are forbidden and too close. The project clears EMPTY and changes STALE to Track, so the back line is allowed. KiCad replaces the saved properties before it checks board text. KIND is then unresolved.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "clearance/error": 1,
+        "unresolved_variable/error": 1
+      }
+    },
+    "glyph_rules": {
+      "why": "Variables supply part of disallow, a quoted item type and the physical constraint name. The saved glyph is too thin. A hidden field gives a warning but no thickness finding. The two lines violate physical clearance on F.Fab.",
+      "kicad": {
+        "items_not_allowed/error": 7,
+        "generic_warning/warning": 1,
+        "text_thickness/warning": 1,
+        "clearance/error": 1
+      }
+    },
+    "drawing_context": {
+      "why": "A rule uses the board path. The board text uses the project name inside a variable. Area and physical checks need text geometry that HyperDRC cannot calculate. Only the track dangles.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "text_pad_fields": {
+      "why": "The footprint library, pad fields, template and design block paths resolve. KiCad accepts a name containing KISYS3DMOD and stops at punctuation in environment names. A UUID reference to a missing pad and an unknown versioned path remain unresolved.",
+      "kicad": {
+        "unresolved_variable/warning": 2
+      }
+    },
+    "rule_file_units": {
+      "why": "Invalid units and limits reject the file. The 0.25 mm board minimum still catches one track. The valid 0.4 mm rule would have caught both.",
+      "kicad": {
+        "track_dangling/warning": 2,
+        "track_width/error": 1
+      }
+    },
+    "rule_file_selectors": {
+      "why": "Invalid selectors reject the rule file, including the valid width rule. Only the dangling track remains.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "physical_drawings": {
+      "why": "A line close to a copper arc fails physical clearance. A separate curve passes. The legacy front tent leaves the via open on B.Mask beside a graphic on both B.Cu and B.Mask. On F.Fab a line wholly inside the area is barred, while one straddling the edge is allowed.",
+      "kicad": {
+        "clearance/error": 3,
+        "items_not_allowed/error": 1,
+        "via_dangling/warning": 1
+      }
+    },
+    "text_variables": {
+      "why": "KiCad reports each marker, including repeated messages. It checks hidden fields, boxes and dimension prefixes. A marker suppresses the missing variable on its item. An escaped marker stays opaque across passes and leaves an unresolved variable. Malformed pad functions, non-footprint item UUIDs, and nested project, title and target footprint layer fields match KiCad. UUIDs of points and targets resolve to items without fields.",
+      "kicad": {
+        "unresolved_variable/warning": 13,
+        "generic_error/error": 4,
+        "generic_warning/warning": 4
+      }
+    },
+    "text_sheet": {
+      "why": "A missing custom sheet named by project variables and ${KIPRJMOD} falls back to the default drawing sheet. It prints the title, company, revision and first four comments, unescaping {dollar} sequences before checking variables and keeping escaped markers opaque. KiCad checks the variables of a table cell in its row and column. The report gives no item IDs for these seven findings.",
+      "kicad": {
+        "unresolved_variable/error": 4,
+        "generic_warning/warning": 2,
+        "generic_error/error": 1
+      }
+    },
+    "text_ignore": {
+      "why": "When unresolved_variable is set to ignore, KiCad also skips DRC_WARNING and DRC_ERROR.",
+      "kicad": {}
+    },
+    "rule_file_accept": {
+      "why": "KiCad 10.0.9 accepts a decimal version, an unclosed single quote at the end of a condition, a repeated condition after a codegen error, a second layer after '*', severity exclusion (an excluded error), max overriding min on track_width, and valid syntax rules on Rescue and In2.Cu.",
+      "kicad": {
+        "track_width/error": 1,
+        "track_width/error (excluded)": 1,
+        "track_width/warning": 1,
+        "track_dangling/warning": 3
+      }
+    },
+    "text_stacked_pins": {
+      "why": "One symbol pin connects pads A1 to A3 and B. KiCad resolves the pad and net references in the footprint and on the board. Escaped braces and punctuation leave only the missing variable at 40 mm unresolved.",
+      "kicad": {
+        "unresolved_variable/error": 1
+      }
+    },
+    "rule_file_incomplete": {
+      "why": "The file has no initial version and contains incomplete rules, invalid expressions and unknown names. KiCad rejects the file. The project minimum of 0.25 mm applies to both tracks. Only the 0.2 mm track is too narrow.",
+      "kicad": {
+        "track_dangling/warning": 2,
+        "track_width/error": 1
+      }
+    },
+    "rule_file_reject": {
+      "why": "KiCad 10.0.9 reads one line at a time in DSNLEXER, so a literal newline inside a quoted rule name rejects the whole file and skips the valid width rule.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "text_legacy": {
+      "why": "KiCad changes %V and %R to variables before it checks A.Text. Both variables are unresolved on the board. The third prohibited text shows the board file name.",
+      "kicad": {
+        "unresolved_variable/error": 2,
+        "items_not_allowed/error": 3
+      }
+    },
+    "text_visibility": {
+      "why": "KiCad supplies three missing fields on F.Fab. The visible value gives a warning. The hidden datasheet and description each give an error.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "items_not_allowed/warning": 1
+      }
+    },
+    "text_slash": {
+      "why": "The escape {slash} gives one stroke character. The slash at 10 mm is clear of the area. The slash at 11 mm intersects it.",
+      "kicad": {
+        "items_not_allowed/error": 1
+      }
+    },
+    "rule_nested_name": {
+      "why": "KiCad expands LABEL once. The remaining FILENAME variable in the rule name makes the file invalid. The track width rule does not apply.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "rule_nonfootprint": {
+      "why": "The UUID identifies a line. KiCad cannot get its VALUE. The unresolved selector in the rule name prevents the width check.",
+      "kicad": {
+        "track_dangling/warning": 1
+      }
+    },
+    "physical_fab": {
+      "why": "The pad includes F.Fab. The gap from its drill to the line is 0.1 mm. The minimum is 0.2 mm. KiCad lists the board line before the pad.",
+      "kicad": {
+        "hole_clearance/error": 1
+      }
+    },
+    "physical_islands": {
+      "why": "Two zones contain the same pair of islands in opposite orders. After simplification, three segments of each small island are within 0.25 mm of the large island.",
+      "kicad": {
+        "clearance/error": 6,
+        "isolated_copper/warning": 4
+      }
+    },
+    "physical_drill_ignore": {
+      "why": "The project ignores hole clearance on F.Cu. KiCad checks the same pair of vias for physical clearance on B.Cu.",
+      "kicad": {
+        "clearance/error": 1,
+        "via_dangling/warning": 2,
+        "unconnected_items/error": 1
+      }
+    },
+    "physical_wide_fill": {
+      "why": "The 2200 mm fill exceeds the signed 32-bit span for polygon simplification. HyperDRC marks physical clearance incomplete and still reports the isolated copper that KiCad finds.",
+      "kicad": {
+        "isolated_copper/warning": 1
+      }
+    },
+    "physical_drill_order": {
+      "why": "Without a body rule the three silk lines come before the drills that pierce the silk layer. On F.Cu each track and via pair follows file order.",
+      "kicad": {
+        "hole_clearance/error": 5,
+        "track_dangling/warning": 2,
+        "via_dangling/warning": 4,
+        "unconnected_items/error": 5
+      }
+    },
+    "text_legacy_drawing": {
+      "why": "The project supplies a line UUID through VALUE and REFERENCE. The legacy codes %V and %R each leave a reference to the line unresolved.",
+      "kicad": {
+        "unresolved_variable/error": 2
+      }
+    },
+    "text_revision": {
+      "why": "The title block uses the project revision. It refers to a line with no VALUE field. The drawing sheet and board text each report an unresolved variable.",
+      "kicad": {
+        "unresolved_variable/error": 2
+      }
+    },
+    "text_indirect": {
+      "why": "A project variable, an escaped dollar sign and a nested variable each supply a reference to a line. The line has no VALUE field. All three references remain unresolved.",
+      "kicad": {
+        "unresolved_variable/error": 3
+      }
+    },
+    "text_leader_rules": {
+      "why": "A leader has a saved label and a different override. The area rule and the label rule need geometry or dimension settings. The independent silk rule finds the small text.",
+      "kicad": {
+        "text_height/warning": 1
+      }
+    },
+    "rule_variable_syntax": {
+      "why": "The project variable inserts an incomplete rule. KiCad rejects the file. The width rule does not apply to the dangling track.",
+      "kicad": {
+        "track_dangling/warning": 1
       }
     }
   }
