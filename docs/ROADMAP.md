@@ -108,7 +108,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 - **K. The edit loop, second round** (40 to 51): a board from standard input, a written serve
   protocol, incremental connectivity and creepage, the live board through KiCad's IPC API,
   the plugin as an IPC plugin with markers in the editor, and a package for KiCad's Plugin
-  and Content Manager.
+  and Content Manager. The SWIG package and its checks are ready for the candidate.
+  Item 50 stays open until the platform checks, item 47 and the PCM submission are complete.
 - **L. Board and item checks** (52 to 63): scope map of all 67 KiCad finding types (see below),
   track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`,
   in progress pending tests of pre-KiCad-6 `Edge.Cuts` arcs),
@@ -143,7 +144,8 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
   SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
   [pre-commit hook and CI example](CI.md) are available. Support for KiCad's DRC
   exclusions is partial. See the [limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
-  A C interface and release v0.2.0 are planned.
+  A C interface is planned. The [v0.2.0 release notes](RELEASE_NOTES_v0.2.0.md)
+  and archive checks are ready. Lee controls the release tag.
 - **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC

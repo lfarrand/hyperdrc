@@ -13,23 +13,9 @@ import shutil
 import subprocess
 import tempfile
 
-HERE = os.path.dirname(os.path.realpath(__file__))  # realpath: works when the plugin folder is a symlink
-EXE = "hyperdrc.exe" if os.name == "nt" else "hyperdrc"
+from .findings import EXE, HERE, binary_matches_host, find_checker, host_platform_dir
+
 MAX_LISTED = 40
-
-
-def find_checker(env=None, here=HERE, which=shutil.which):
-    """The hyperdrc binary: $HYPERDRC, then bin/ next to this plugin, then a build/ folder in a
-    source checkout, then the PATH. None if it can't be found."""
-    env = os.environ if env is None else env
-    cands = [env.get("HYPERDRC", ""),
-             os.path.join(here, "bin", EXE),
-             os.path.join(here, "..", "..", "build", EXE),
-             os.path.join(here, "..", "..", "build", "Release", EXE)]
-    for c in cands:
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return os.path.abspath(c)
-    return which("hyperdrc")
 
 
 def command(binary, board, project, report):

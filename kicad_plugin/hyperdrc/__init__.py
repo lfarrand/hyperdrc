@@ -2,9 +2,11 @@
 # Copyright (C) 2026 Lee Farrand
 """KiCad action plugin: check the open board with HyperDRC in one click."""
 try:
-    from .action import HyperDrcAction
+    from . import action
 
-    HyperDrcAction().register()
+    # The archive checks import this package outside the PCB editor.
+    if hasattr(action, "HyperDrcAction"):
+        action.HyperDrcAction().register()
 except Exception as e:  # never break the PCB editor's plugin loading
     import sys
 

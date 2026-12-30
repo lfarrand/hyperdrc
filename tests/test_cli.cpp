@@ -15,6 +15,7 @@
 #include "fixtures.hpp"
 #include "hd/cli.hpp"
 #include "hd/input.hpp"
+#include "hd/report.hpp"
 
 using namespace hd;
 using hd::test::Pcb;
@@ -68,7 +69,7 @@ TEST_CASE("cli help, version and usage errors", "[cli]") {
     CHECK_THAT(h.out, ContainsSubstring("Usage:"));
     CHECK(run({"-h"}).rc == kExitClean);
     Run v = run({"--version"});
-    CHECK(v.out == "hyperdrc 0.1.0\n");
+    CHECK(v.out == std::string("hyperdrc ") + kVersion + "\n");
 
     auto usage = [](std::vector<std::string> a, const std::string& msg) {
         Run r = run(a);

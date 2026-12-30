@@ -15,7 +15,11 @@
 
 namespace hd {
 
-constexpr const char* kVersion = "0.1.0";
+#ifndef HD_VERSION
+#define HD_VERSION "0.2.0"
+#endif
+
+constexpr const char* kVersion = HD_VERSION;
 
 // Whether a finding of `r` counts as a violation: an excluded one only when --severity-exclusions
 // asked for them (as in kicad-cli). A finding that the baseline knows counts here too.
