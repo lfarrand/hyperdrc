@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -19,6 +20,7 @@
 namespace hd {
 
 struct CheckInput {
+    const std::filesystem::path* project_file = nullptr;
     const std::optional<std::string>* project_text = nullptr;
     const std::optional<std::string>* custom_text = nullptr;
     std::string project_name;

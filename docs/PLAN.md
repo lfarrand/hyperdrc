@@ -4393,12 +4393,13 @@ and `npth_via_clearance`. The limit stayed at 2,963. Compared with the
 line, and `drc.cpp` and `kicad_marker.cpp` each had one fewer.
 
 **Batch 6 and W11 on 2026-12-30.** With GCC 13.3.0 on Ubuntu 24.04
-x86-64, the 270 boards did not run 4,961 of 28,455 lines (17.4%).
-The previous limit was 2,742. The comparison starts a new process for each
-board. No board can send a second request, change a file between checks
-or call the C API. The increase includes 933 lines in the board reader,
-560 in the checker, 245 in the C API and 214 in connectivity. The edit,
-protocol and C API tests use separate counters.
+x86-64, the 270 boards did not run 4,966 of 28,466 lines (17.4%).
+The limit on `5f07aab` was 2,742. The comparison starts a new process for
+each board. A board cannot send a second request, change a file between
+checks or call the C API. The CLI uses `load_project()` for a single check.
+This covers seven lines in `src/project.cpp` that the first version of
+PR #64 missed. Sessions use the project text in `src/check_runner.cpp`.
+The edit, protocol and C API tests use separate counters.
 
 **Remaining work.** Keep the report, severity and schematic comparisons.
 In Batch 5, test a width of 250 µm on

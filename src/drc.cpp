@@ -4362,6 +4362,9 @@ struct Checker {
                                cache->worst == worst && cache->net_names == board.nets &&
                                cache->copper_layers == board.copper_layers && cache->edges_key == cur_edges &&
                                cache->rules_key == cur_rules && cache->holes == holes;
+        // This pass changes targets, remaps witnesses and moves paths out of the cache.
+        // If it throws, the next pass must rebuild all of them.
+        if (cache) cache->valid = false;
 
         CreepBody owned_body;
         CreepBody& body = can_reuse ? cache->body : owned_body;
@@ -4955,7 +4958,6 @@ struct Checker {
         }
         if (cache) {
             if (!can_reuse) cache->body = std::move(owned_body);
-            cache->valid = true;
             cache->kicad_mode = kicad_mode;
             cache->conditional = conditional;
             cache->by_face = by_face;
@@ -4973,6 +4975,7 @@ struct Checker {
             cache->net_wanted = std::move(wanted);
             cache->results = std::move(next_results);
             cache->stats = {!can_reuse, reused_count, jobs.size() - reused_count};
+            cache->valid = true;
         }
         return stats;
     }
@@ -8047,8 +8050,12 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
         if (error) std::rethrow_exception(error);
         for (auto& f : zfound)
             for (auto& zv : f) {
-                res.violations.push_back(zv.v);
-                new_zone_items.push_back(std::move(zv));
+                if (saved) {
+                    res.violations.push_back(zv.v);
+                    new_zone_items.push_back(std::move(zv));
+                } else {
+                    res.violations.push_back(std::move(zv.v));
+                }
             }
         }
         }
@@ -8066,7 +8073,10 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
         } else {
             ResolveCache cache = ck.make_cache();
             ck.zone_pairs(new_zone_zones, cache);
-            for (const auto& zv : new_zone_zones) res.violations.push_back(zv.v);
+            for (auto& zv : new_zone_zones) {
+                if (saved) res.violations.push_back(zv.v);
+                else res.violations.push_back(std::move(zv.v));
+            }
         }
     }
     if (saved) {

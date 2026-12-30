@@ -1424,7 +1424,9 @@ Each check produces a report that is byte-identical to a fresh full run (except 
 For a `check_text` request, `--serve` reads a bounded body from the same binary
 stream as the request header. It passes the bytes to `BoardSession::read` in
 place of the mapped board. See [PROTOCOL.md](PROTOCOL.md). A change between a
-file and text clears the session. A change to the contents of the project or
+file and text clears the session. For a single check, the CLI calls
+`load_project()` to read the project file. For a session, the checker keeps
+the project text. A change to the contents of the project or
 rule file disables local checks. The IPC client takes a snapshot of both files
 with the board so that the checker sees the same inputs that the plugin hashed.
 
@@ -1439,7 +1441,8 @@ with the board so that the checker sees the same inputs that the plugin hashed.
   unchanged `SNode` subtrees with relocated line numbers and byte offsets, and parses only
   changed elements (in parallel when four or more elements change). When a single `segment`
   changes in place with the same UUID, net field and line on a copper layer,
-  `replace_segment` updates that track in the existing `Board` without rebuilding it.
+  `replace_segment` reads the new properties into a copy. It replaces the
+  track only after it reads all the properties without an error.
 - **Zone refill island diffing (item 45, `src/board.cpp`).** When top-level `zone` elements
   change in place with identical non-fill DRC properties (net, layers, name, UUID, priority,
   clearance, pad connection mode, thermal settings, hatch, placement, lock state,
@@ -1451,7 +1454,9 @@ with the board so that the checker sees the same inputs that the plugin hashed.
   parsing coordinates, and then by parallel ring parsing plus a 64-bit hash and exact point
   comparison of `(layer, rings)`. A vertex other than `xy` sends the zone through
   `Loader` to report the skipped fill. The next change to that zone also
-  uses `Loader` to update the notes and status.
+  uses `Loader` to update the notes and status. If a new fill has no copper
+  layer index, `Loader` checks its layer and keeps non-copper fills in
+  `Zone::other_fills`.
   Matching islands reuse their existing `Polygon` and edge
   index; only new or modified islands build a `Polygon`. Combined edits (such as a moved track
   plus a zone refill) run through `Loader`, which also reuses matching `Polygon` instances
@@ -1508,7 +1513,9 @@ with the board so that the checker sees the same inputs that the plugin hashed.
   the copper and track barriers on each sheet,
   the limits for the net pairs, the network diagnostics and each search result
   in `DrcCache::creep`. A change to the outline, slots, holes, layers, net table,
-  project, rules or model starts a full check.
+  project, rules or model starts a full check. Before the checker changes
+  the cache, it marks the cache invalid. It marks the cache valid again
+  only after it stores all the new paths and diagnostics.
   A local edit marks the conductors at both the old and the new positions.
   A change to fill order also matters because it can select a different witness.
   In KiCad's model a changed straight track can block a path between two

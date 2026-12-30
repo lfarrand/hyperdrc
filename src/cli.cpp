@@ -660,10 +660,6 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
             if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
             once = o.from_stdin() ? load_board(input, &timing.stages, threads, what)
                                   : load_board(o.input, &timing.stages, threads, what);
-            if (!o.no_project) {
-                StageTimer t(&timing.stages, Stage::ReadRules);
-                project = read_optional_file(proj, !o.project.empty());
-            }
         }
 
         Board& b = session ? session->reader.board : once;
@@ -686,7 +682,12 @@ int check(const Options& o, std::ostream& out, std::ostream& err, const std::vec
         }
 
         CheckInput in;
-        in.project_text = &project;
+        if (session) {
+            in.project_text = &project;
+        } else if (!o.no_project) {
+            std::error_code ec;
+            if (!o.project.empty() || fs::exists(proj, ec)) in.project_file = &proj;
+        }
         in.custom_text = &custom;
         in.project_name = proj.string();
         in.custom_rules_name = dru.filename().string();

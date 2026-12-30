@@ -1,5 +1,27 @@
 # Benchmarks
 
+## Batch 6 and W11 after review, 2026-12-30
+
+We measured the effect of position-independent code (PIC) on the CLI.
+We built the shared C library with PIC. For the second CLI build, we
+removed `-fPIC` from `hd_core_obj` only. All other compiler options stayed
+the same. On macOS arm64, Apple Clang produced identical CLI binaries.
+
+On Linux x86-64 in Docker, we used GCC 13.3.0 in Release mode and
+Callgrind 3.22.0. We used the three KiCad 10.0.9 boards and the command
+from `tools/bench_history.py`. The input files matched the budget files.
+The reports from the two builds differed only in `seconds`.
+
+| Board | Instructions with PIC | Instructions without PIC | Change without PIC | With PIC against budget |
+|---|---:|---:|---:|---:|
+| video | 696,829,897 | 696,737,759 | −0.013% | −4.50% |
+| vme-wren | 6,663,584,172 | 6,662,375,242 | −0.018% | +1.48% |
+| Jetson | 5,487,648,807 | 5,486,475,656 | −0.021% | −9.80% |
+
+All three counts with PIC were below the budget plus 2%. The largest
+reduction without PIC was 0.021%. We kept one set of objects for the CLI
+and the C library. We did not change the budgets.
+
 ## Batch 6 and incremental creepage on 2026-12-30
 
 We compared Release builds of `5f07aab` and Batch 6 with W11 on an Apple

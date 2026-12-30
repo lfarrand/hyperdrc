@@ -25,6 +25,44 @@
 
 using namespace hd;
 
+TEST_CASE("a copper zone keeps a new fill on a non-copper layer", "[incremental][zones]") {
+    const std::string start = "(kicad_pcb (version 20250210) (zone (layer F.Cu) (uuid z) (fill yes)"
+                              " (filled_polygon (layer F.Cu) (pts (xy 0 0) (xy 2 0) (xy 0 2)))";
+    const auto original = start + "))";
+    for (const auto* layer : {"F.Mask", "F.Silkscreen", "User.1"}) {
+        CAPTURE(layer);
+        BoardSession session;
+        session.read(original);
+        const auto edited = start + " (filled_polygon (layer " + layer + ") (pts (xy 1 0) (xy 3 0) (xy 1 2)))))";
+        const auto fresh = read_board(edited);
+        REQUIRE(fresh.zones.at(0).other_fills.size() == 1);
+        const auto edits = session.read(edited);
+        CHECK_FALSE(edits.local);
+        const auto& zone = session.board.zones.at(0);
+        REQUIRE(zone.fills.size() == 1);
+        REQUIRE(zone.other_fills.size() == 1);
+        CHECK(zone.other_fills[0].layer == fresh.zones[0].other_fills[0].layer);
+        CHECK(zone.other_fills[0].poly.box().maxx == 3e6);
+        session.read(original);
+        CHECK(session.board.zones.at(0).other_fills.empty());
+    }
+}
+
+TEST_CASE("a bad solder mask margin leaves the original track intact", "[incremental]") {
+    BoardSession session;
+    const std::string start = "(kicad_pcb (segment (uuid t) (layer F.Cu) (start 0 0) (end 2 0)";
+    const auto original = start + " (width 0.2) (solder_mask_margin 0.1)))";
+    session.read(original);
+    const auto before = session.board.tracks.at(0);
+    REQUIRE(before.mask_margin.has_value());
+    CHECK_THROWS_AS(session.read(start + " (width 0.5) (locked yes) (solder_mask_margin bad)))"), ParseError);
+    CHECK(session.text == original);
+    const auto& after = session.board.tracks.at(0);
+    CHECK(after.width == before.width);
+    CHECK(after.locked == before.locked);
+    CHECK(after.mask_margin == before.mask_margin);
+}
+
 TEST_CASE("cached fills keep raw input and discard unsupported vertices", "[incremental][zone]") {
     for (unsigned threads : {1u, 4u}) {
         const auto board_text = [&](const std::string& comment, const std::string& vertex) {

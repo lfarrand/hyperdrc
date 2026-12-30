@@ -69,7 +69,10 @@ CheckOutput run_checked_board(Board& b, const CheckInput& in, BoardSession* sess
     std::vector<std::string> rule_notes;
     if (!in.no_project) {
         out.rules = Rules::kicad_defaults();
-        if (in.project_text && in.project_text->has_value()) {
+        if (in.project_file) {
+            load_project(*in.project_file, out.rules, rule_notes);
+            rule_notes.insert(rule_notes.begin(), "rules from " + in.project_name);
+        } else if (in.project_text && in.project_text->has_value()) {
             try {
                 apply_project(parse_json(**in.project_text), out.rules, rule_notes);
             } catch (const JsonError& e) {

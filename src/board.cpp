@@ -4487,7 +4487,9 @@ bool try_update_zones_in_place(Board& board, std::vector<std::vector<std::uint64
                     continue;
                 }
                 auto& p = pending[job_pending[ji][p_cursor++]];
-                if (p.layer < 0 || p.ring.size() < 3) continue;
+                // Only the full reader can map non-copper layers and store other_fills.
+                if (p.layer < 0) return false;
+                if (p.ring.size() < 3) continue;
                 const auto h = hash_single_ring(p.layer, p.ring);
                 int matched_fi = -1;
                 auto [a, b] = by_geom.equal_range(h);
@@ -4619,15 +4621,17 @@ bool replace_segment(Board& board, const SNode& from, const SNode& to, Edits& ed
     if (layer < 0 || board.copper_index(req(from, "layer").atom_at(1)) < 0) return false;
     const Vec a = point(req(to, "start"));
     const Vec b = point(req(to, "end"));
-    Loader::track_properties(to, *t);
-    t->a = a;
-    t->b = b;
-    t->layer = layer;
+    Track updated = *t;
+    Loader::track_properties(to, updated);
+    updated.a = a;
+    updated.b = b;
+    updated.layer = layer;
     edits.tracks = identity(tracks.size());
     edits.tracks.invalidate(static_cast<std::size_t>(t - tracks.begin()));
     edits.vias = identity(board.vias.size());
     edits.pads = identity(board.pads.size());
     identity_zones(board, edits);
+    *t = std::move(updated);
     return true;
 }
 
