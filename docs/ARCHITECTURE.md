@@ -1440,9 +1440,11 @@ with the board so that the checker sees the same inputs that the plugin hashed.
   `scan::top_level`, hashes each element (in parallel for files of 4 MiB or more), reuses
   unchanged `SNode` subtrees with relocated line numbers and byte offsets, and parses only
   changed elements (in parallel when four or more elements change). When a single `segment`
-  changes in place with the same UUID, net field and line on a copper layer,
-  `replace_segment` reads the new properties into a copy. It replaces the
-  track only after it reads all the properties without an error.
+  changes in place on a copper layer, `replace_segment` requires the same
+  UUID, net field and start line. If the net value moves to another line,
+  `Loader` rebuilds the board so that a note about an undeclared net number
+  gives the correct line. Otherwise, `replace_segment` reads the properties
+  into a copy and replaces the track only if all properties are valid.
 - **Zone refill island diffing (item 45, `src/board.cpp`).** When top-level `zone` elements
   change in place with identical non-fill DRC properties (net, layers, name, UUID, priority,
   clearance, pad connection mode, thermal settings, hatch, placement, lock state,
@@ -1490,8 +1492,11 @@ with the board so that the checker sees the same inputs that the plugin hashed.
   numbers all clusters in board order to give the same result as a full check.
   A change to fill geometry or fill order, a free pad or a pad without a net
   causes a full pass. So do ambiguous nets, a change of stackup or net table,
-  and a change to the propagation option. The checker runs the dangling, missing
-  connection, isolated copper and thermal checks on the full graph each time.
+  and a change to the propagation option. When a via uses the drill size
+  from its net class, the checker uses a board copy and clears the connectivity
+  cache. The next check with explicit drill sizes rebuilds the graph.
+  The checker runs the dangling, missing connection, isolated copper and
+  thermal checks on the full graph each time.
   `invalidate_nets` marks any item whose propagated net, flashing or free-pad net changed, and
   any zone whose area-class mask changed (for example, a fill entering or leaving a keepout
   under `intersectsKeepout`) invalidates all of its islands. `invalidate_paths`

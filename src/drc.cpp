@@ -14,6 +14,7 @@
 #include "kicad_track_box.hpp"
 #include "margins.hpp"
 #include "outline.hpp"
+#include "parallel.hpp"
 #include "resolve_cache.hpp"
 #include "rule_program.hpp"
 #include "schematic_parity.hpp"
@@ -39,12 +40,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <exception>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -831,6 +830,8 @@ struct Checker {
           flash(timed_connectivity(opt.propagate_nets, p.track_angle && resolver.has_custom(Constraint::TrackAngle), threads, times,
                                    drilled ? nullptr : cache, drilled ? nullptr : edits, drilled ? nullptr : stats)) {
         if (drilled) {
+            // This pass bypasses the cache. The next edit refers to this board, not the cached one.
+            if (cache) cache->reset();
             if (stats) *stats = {};
             // A pad can give a via a new net. Recheck connectivity if that changes a hole.
             bool changed = false;
@@ -7684,7 +7685,7 @@ std::size_t affected_pairs(const Edits& e, bool old, const std::vector<Shape>& s
     return count;
 }
 
-void update_pairs(const Edits& e, const DrcCache& old, const Checker& ck, const BroadPhase& grid, int want_threads,
+void update_pairs(const Edits& e, const DrcCache& old, const Checker& ck, const BroadPhase& grid, unsigned want_threads,
                   bool run_zones, std::vector<Checker::ZoneViolation>& zone_items, DrcResult& res, std::size_t& pairs_end) {
     StageTimer narrow(&res.times, Stage::NarrowPhase);
     reuse_by_reach(e, {}, old.flash, ck.board, old.pairs, CheckReach::PairDistance, res.violations);
@@ -7732,8 +7733,8 @@ void update_pairs(const Edits& e, const DrcCache& old, const Checker& ck, const 
         }
     }
     if (!dirty_fills.empty()) {
-        const int nthreads = static_cast<int>(std::clamp<std::size_t>(static_cast<std::size_t>(want_threads), 1, dirty_fills.size()));
-        if (nthreads == 1 || dirty_fills.size() < 2) {
+        const auto nthreads = static_cast<unsigned>(std::min<std::size_t>(want_threads, dirty_fills.size()));
+        if (nthreads == 1) {
             for (const auto& df : dirty_fills) {
                 const Shape zs = ck.zone_shape(df.zi);
                 const BBox& pb = df.fill->poly.box();
@@ -7747,37 +7748,25 @@ void update_pairs(const Edits& e, const DrcCache& old, const Checker& ck, const 
             }
         } else {
             std::atomic<std::size_t> next_fill{0};
-            std::vector<std::vector<Checker::ZoneViolation>> found(static_cast<std::size_t>(nthreads));
-            std::exception_ptr error;
-            std::mutex error_mu;
-            auto work = [&](int w) {
-                try {
-                    ResolveCache local_cache = ck.make_cache();
-                    auto& out = found[static_cast<std::size_t>(w)];
-                    for (;;) {
-                        const std::size_t k = next_fill.fetch_add(1);
-                        if (k >= dirty_fills.size()) break;
-                        const auto& df = dirty_fills[k];
-                        const Shape zs = ck.zone_shape(df.zi);
-                        const BBox& pb = df.fill->poly.box();
-                        const double zm = ck.zone_margin[df.zi];
-                        const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
-                        auto near = [&](std::uint32_t i) {
-                            ck.test_zone(ck.shapes[i], df.zi, zs, *df.fill, df.fi, out, local_cache);
-                        };
-                        grid.fine.each_near(fb, near);
-                        grid.coarse.each_near(fb, near);
-                    }
-                } catch (...) {
-                    std::lock_guard<std::mutex> lock(error_mu);
-                    if (!error) error = std::current_exception();
+            std::vector<std::vector<Checker::ZoneViolation>> found(nthreads);
+            run_parallel(nthreads, [&](unsigned w) {
+                ResolveCache local_cache = ck.make_cache();
+                auto& out = found[w];
+                for (;;) {
+                    const std::size_t k = next_fill.fetch_add(1);
+                    if (k >= dirty_fills.size()) break;
+                    const auto& df = dirty_fills[k];
+                    const Shape zs = ck.zone_shape(df.zi);
+                    const BBox& pb = df.fill->poly.box();
+                    const double zm = ck.zone_margin[df.zi];
+                    const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
+                    auto near = [&](std::uint32_t i) {
+                        ck.test_zone(ck.shapes[i], df.zi, zs, *df.fill, df.fi, out, local_cache);
+                    };
+                    grid.fine.each_near(fb, near);
+                    grid.coarse.each_near(fb, near);
                 }
-            };
-            std::vector<std::thread> pool;
-            pool.reserve(static_cast<std::size_t>(nthreads));
-            for (int w = 0; w < nthreads; ++w) pool.emplace_back(work, w);
-            for (auto& t : pool) t.join();
-            if (error) std::rethrow_exception(error);
+            });
             for (auto& f : found)
                 for (auto& zv : f) zone_items.push_back(std::move(zv));
         }
@@ -7936,7 +7925,7 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
         }
         if (parts.pairs() || parts.zones()) {
         if (local_pairs) {
-            update_pairs(*edits, *saved, ck, bp, static_cast<int>(threads), parts.zones(), new_zone_items, res, pairs_end);
+            update_pairs(*edits, *saved, ck, bp, threads, parts.zones(), new_zone_items, res, pairs_end);
         } else {
         StageTimer narrow(times, Stage::NarrowPhase);
         const std::size_t want = threads;
@@ -7956,48 +7945,32 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
         split(Part::Fine, bp.fine.cells(), 256);
         split(Part::Coarse, bp.coarse.cells(), 256);
         if (!bp.narrow.empty()) split(Part::Across, bp.wide.size(), 64);
-        int nthreads = static_cast<int>(std::clamp<std::size_t>(want, 1, chunks.size()));
-        res.threads_used = nthreads;
+        const auto nthreads = static_cast<unsigned>(std::clamp<std::size_t>(want, 1, chunks.size()));
+        res.threads_used = static_cast<int>(nthreads);
 
         std::atomic<std::size_t> next{0};
-        std::vector<std::vector<Violation>> found(static_cast<std::size_t>(nthreads));
-        std::vector<std::size_t> tested(static_cast<std::size_t>(nthreads), 0);
-        std::exception_ptr error;
-        std::mutex error_mu;
-        auto work = [&](int w) {
-            try {
-                auto& out = found[static_cast<std::size_t>(w)];
-                ResolveCache cache = ck.make_cache();
-                std::size_t n = 0;
-                // Always the lower index first, so a pair's answer doesn't depend on its grid.
-                auto pair = [&](std::uint32_t i, std::uint32_t j) {
-                    ++n;
-                    ck.test(ck.shapes[std::min(i, j)], ck.shapes[std::max(i, j)], out, cache);
-                };
-                for (std::size_t k; (k = next.fetch_add(1)) < chunks.size();) {
-                    const Chunk& chunk = chunks[k];
-                    for (std::size_t i = chunk.begin; i < chunk.end; ++i) {
-                        if (chunk.part == Part::Across)
-                            bp.fine.each_near(ck.shapes[bp.wide[i]].box, [&](std::uint32_t j) { pair(bp.wide[i], j); });
-                        else
-                            (chunk.part == Part::Fine ? bp.fine : bp.coarse).pairs_in(i, pair);
-                    }
+        std::vector<std::vector<Violation>> found(nthreads);
+        std::vector<std::size_t> tested(nthreads, 0);
+        run_parallel(nthreads, [&](unsigned w) {
+            auto& out = found[w];
+            ResolveCache cache = ck.make_cache();
+            std::size_t n = 0;
+            // Always the lower index first, so a pair's answer doesn't depend on its grid.
+            auto pair = [&](std::uint32_t i, std::uint32_t j) {
+                ++n;
+                ck.test(ck.shapes[std::min(i, j)], ck.shapes[std::max(i, j)], out, cache);
+            };
+            for (std::size_t k; (k = next.fetch_add(1)) < chunks.size();) {
+                const Chunk& chunk = chunks[k];
+                for (std::size_t i = chunk.begin; i < chunk.end; ++i) {
+                    if (chunk.part == Part::Across)
+                        bp.fine.each_near(ck.shapes[bp.wide[i]].box, [&](std::uint32_t j) { pair(bp.wide[i], j); });
+                    else
+                        (chunk.part == Part::Fine ? bp.fine : bp.coarse).pairs_in(i, pair);
                 }
-                tested[static_cast<std::size_t>(w)] = n;
-            } catch (...) {
-                std::lock_guard<std::mutex> lock(error_mu);
-                if (!error) error = std::current_exception();
             }
-        };
-        if (nthreads == 1) {
-            work(0);
-        } else {
-            std::vector<std::thread> pool;
-            pool.reserve(static_cast<std::size_t>(nthreads));
-            for (int w = 0; w < nthreads; ++w) pool.emplace_back(work, w);
-            for (auto& t : pool) t.join();
-        }
-        if (error) std::rethrow_exception(error);
+            tested[w] = n;
+        });
         for (std::size_t n : tested) res.pairs_tested += n;
         append_found(res.violations, found);
         pairs_end = res.violations.size();
@@ -8017,37 +7990,24 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
                 for (std::size_t fi = 0; fi < board.zones[zi].fills.size(); ++fi)
                     fills_todo.push_back({zi, static_cast<int>(fi), &board.zones[zi].fills[fi]});
         std::atomic<std::size_t> next_fill{0};
-        std::vector<std::vector<Checker::ZoneViolation>> zfound(static_cast<std::size_t>(nthreads));
-        auto zone_work = [&](int w) {
-            try {
-                ResolveCache cache = ck.make_cache();
-                for (;;) {
-                    std::size_t k = next_fill.fetch_add(1);
-                    if (k >= fills_todo.size()) break;
-                    const auto& task = fills_todo[k];
-                    const Shape zs = ck.zone_shape(task.zi);
-                    const BBox& pb = task.fill->poly.box();
-                    const double zm = ck.zone_margin[task.zi];
-                    const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
-                    auto near = [&](std::uint32_t i) {
-                        ck.test_zone(ck.shapes[i], task.zi, zs, *task.fill, task.fi, zfound[static_cast<std::size_t>(w)], cache);
-                    };
-                    bp.fine.each_near(fb, near);
-                    bp.coarse.each_near(fb, near);
-                }
-            } catch (...) {
-                std::lock_guard<std::mutex> lock(error_mu);
-                if (!error) error = std::current_exception();
+        std::vector<std::vector<Checker::ZoneViolation>> zfound(nthreads);
+        run_parallel(fills_todo.size() < 2 ? 1u : nthreads, [&](unsigned w) {
+            ResolveCache cache = ck.make_cache();
+            for (;;) {
+                std::size_t k = next_fill.fetch_add(1);
+                if (k >= fills_todo.size()) break;
+                const auto& task = fills_todo[k];
+                const Shape zs = ck.zone_shape(task.zi);
+                const BBox& pb = task.fill->poly.box();
+                const double zm = ck.zone_margin[task.zi];
+                const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
+                auto near = [&](std::uint32_t i) {
+                    ck.test_zone(ck.shapes[i], task.zi, zs, *task.fill, task.fi, zfound[w], cache);
+                };
+                bp.fine.each_near(fb, near);
+                bp.coarse.each_near(fb, near);
             }
-        };
-        if (nthreads == 1 || fills_todo.size() < 2) {
-            zone_work(0);
-        } else {
-            std::vector<std::thread> pool;
-            for (int w = 0; w < nthreads; ++w) pool.emplace_back(zone_work, w);
-            for (auto& t : pool) t.join();
-        }
-        if (error) std::rethrow_exception(error);
+        });
         for (auto& f : zfound)
             for (auto& zv : f) {
                 if (saved) {

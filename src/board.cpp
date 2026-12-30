@@ -4607,8 +4607,9 @@ bool replace_segment(Board& board, const SNode& from, const SNode& to, Edits& ed
     if (from.head() != "segment" || to.head() != "segment") return false;
     auto net = [](const SNode& n) {
         const auto* field = n.find("net");
-        return field && field->size() > 1 ? std::pair{field->atom_at(1), field->items[1].quoted}
-                                          : std::pair{std::string(), false};
+        // Loader reports an undeclared net number at the line of the value.
+        return field && field->size() > 1 ? std::tuple{field->atom_at(1), field->items[1].quoted, field->items[1].line}
+                                          : std::tuple{std::string(), false, 0};
     };
     const auto id = uuid_of(from);
     if (id.empty() || id != uuid_of(to) || net(from) != net(to)) return false;

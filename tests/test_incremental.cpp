@@ -63,6 +63,20 @@ TEST_CASE("a bad solder mask margin leaves the original track intact", "[increme
     CHECK(after.mask_margin == before.mask_margin);
 }
 
+TEST_CASE("a segment edit moves the note for an undeclared net number", "[incremental]") {
+    test::EditSequence seq;
+    const std::string start = "(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal)) (net 1 A)\n"
+                              "(segment (uuid t) (layer F.Cu) (start 0 0) (end 2 0) (width 0.2)";
+    const auto original = start + " (net 7)\n))";
+    const auto edited = start + GENERATE("\n (net 7)))", " (net\n 7)))");
+    REQUIRE(seq.compare(original, seq.session.read(original)));
+    REQUIRE(seq.session.board.notes.at(0).ends_with("at line 2)"));
+    auto edits = seq.session.read(edited);
+    REQUIRE(edits.parsed == 1);
+    CHECK(seq.session.board.notes.at(0).ends_with("at line 3)"));
+    CHECK(seq.compare(edited, std::move(edits)));
+}
+
 TEST_CASE("cached fills keep raw input and discard unsupported vertices", "[incremental][zone]") {
     for (unsigned threads : {1u, 4u}) {
         const auto board_text = [&](const std::string& comment, const std::string& vertex) {
@@ -1714,6 +1728,33 @@ TEST_CASE("incremental connectivity matches fresh pass on random edit sequences"
             CHECK(inc_steps >= 40);
         }
     }
+}
+
+TEST_CASE("restoring a via drill keeps tracks disconnected after a class drill edit", "[incremental][connectivity]") {
+    BoardSession session;
+    Rules rules;
+    rules.via_drills["Default"].via = 300000;
+    DrcOptions opts;
+    opts.threads = 1;
+    auto check = [&](const char* drill, int start, int missing) {
+        CAPTURE(drill, start);
+        std::ostringstream text;
+        text << "(kicad_pcb (net 1 A) (net 2 B)\n"
+             << "(segment (start 0 0) (end 2 0) (width 0.2) (layer F.Cu) (net 1) (uuid a))\n"
+             << "(segment (start " << start << " 0) (end 4 0) (width 0.2) (layer F.Cu) (net 1) (uuid b))\n"
+             << "(via (at 8 0) (size 0.8) (drill " << drill << ") (layers F.Cu B.Cu) (net 2) (uuid v)))";
+        auto edits = session.read(text.str());
+        auto result = session.check(rules, opts, std::move(edits));
+        CHECK(std::count_if(result.violations.begin(), result.violations.end(),
+                            [](const Violation& v) { return v.type == vt::kUnconnected; }) == missing);
+        const auto fresh = read_board(text.str());
+        CHECK(test::canonical(session.board, rules, std::move(result)) ==
+              test::canonical(fresh, rules, run_drc(fresh, rules, opts)));
+    };
+    check("0.3", 2, 0);
+    check("0", 2, 0);
+    check("0", 3, 1);
+    check("0.3", 3, 1);
 }
 
 TEST_CASE("incremental connectivity rebuilds only affected nets on a single-track edit", "[incremental][connectivity]") {
