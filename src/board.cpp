@@ -215,14 +215,17 @@ namespace {
 // Collects repeated notes as one line each with a count.
 class Notes {
 public:
-    void add(const std::string& what, int line) {
+    void add(const std::string& what, int line, int count = 1) {
         auto it = index_.find(what);
         if (it == index_.end()) {
             index_.emplace(what, entries_.size());
-            entries_.push_back({what, line, 1});
+            entries_.push_back({what, line, count});
         } else {
-            ++entries_[it->second].count;
+            entries_[it->second].count += count;
         }
+    }
+    void append(const Notes& other) {
+        for (const auto& e : other.entries_) add(e.what, e.line, e.count);
     }
     void flush(std::vector<std::string>& out) const {
         for (const auto& e : entries_) {
@@ -420,7 +423,7 @@ struct PolygonJob {
 };
 
 template <class Work>
-void for_fills(std::size_t count, unsigned threads, const Work& work) {
+void for_jobs(std::size_t count, unsigned threads, const Work& work) {
     if (threads == 1 || count < 2) {
         for (std::size_t i = 0; i < count; ++i) work(i);
         return;
@@ -435,9 +438,20 @@ void for_fills(std::size_t count, unsigned threads, const Work& work) {
     });
 }
 
+// Only the header pass writes these tables. Item readers share them.
+struct BoardTables {
+    explicit BoardTables(const Board& board) : declared_nets(board.declared_nets) {}
+    const std::vector<std::string>& declared_nets;
+    std::unordered_map<std::string, std::size_t> net_table;
+    Stackup stackup;
+    std::vector<int> place;       // each copper layer's place in the stack (copper_order_key)
+    std::map<int, int> at_place;  // the inverse
+};
+
 class Loader {
 public:
-    Loader(Board& b, std::string_view text, StageTimes* times) : b_(b), text_(text), times_(times) {}
+    Loader(Board& b, BoardTables& tables, std::string_view text, StageTimes* times)
+        : b_(b), tables_(tables), text_(text), times_(times) {}
 
     std::vector<PolygonJob> load(const SNode& root, unsigned threads) {
         if (root.head() != "kicad_pcb") throw ParseError("not a KiCad board (expected 'kicad_pcb')", root.line);
@@ -456,27 +470,78 @@ public:
         // Count the large arrays while reading the net table. Growing a vector
         // during loading would keep its old and new storage alive together.
         b_.net_id("");
-        std::size_t tracks = 0, vias = 0;
+        std::size_t tracks = 0, vias = 0, footprints = 0, pads = 0;
         for (const auto& n : root.items) {
-            if (!n.is_list) continue;
+            if (!n.is_list || n.skipped) continue;
             const auto& h = n.head();
             if (h == "segment" || h == "arc") ++tracks;
             else if (h == "via") ++vias;
-            else if (h == "net" && n.size() >= 3) {
-                net_table_[n.atom_at(1)] = b_.declared_nets.size();
+            else if (h == "footprint" || h == "module") {
+                ++footprints;
+                // With several threads we get exact counts from the parts.
+                if (threads == 1 && (b_.read & reads::kPads))
+                    for (const auto& child : n.items) pads += child.head() == "pad";
+            } else if (h == "net" && n.size() >= 3) {
+                tables_.net_table[n.atom_at(1)] = b_.declared_nets.size();
                 b_.declared_nets.push_back(version_ < 20210606 ? new_overbar_notation(n.atom_at(2)) : n.atom_at(2));
                 b_.net_id(b_.declared_nets.back());  // the nets in the table's order, as KiCad numbers them
             }
         }
         b_.tracks.reserve(tracks);
         b_.vias.reserve(vias);
+        b_.footprints.reserve(footprints);
+        b_.pads.reserve(pads);
         if (threads > 1) prepare_fills(root, threads);
-        for (const auto& c : root.items) {
+        // A malformed board can put copper in the range reserved for
+        // technical layer IDs. The two cannot be remapped separately then.
+        if (threads > 1 && root.size() >= 512 && b_.copper_layers.size() <= kTechLayer) {
+            load_parts(root.items, threads);
+        } else {
+            read_items(root.items);
+        }
+        resolve_groups();
+        std::size_t unfilled = 0;
+        for (const auto& z : b_.zones)
+            if (!z.rule_area && !z.filled && z.layers) ++unfilled;
+        if (unfilled)
+            b_.notes.push_back(std::to_string(unfilled) + " zones not filled: not checked (fill them in KiCad, then check again)");
+        // KiCad's order: every footprint's graphics, then the board's.
+        b_.outline.insert(b_.outline.end(), std::make_move_iterator(board_outline_.begin()), std::make_move_iterator(board_outline_.end()));
+        if ((b_.read & reads::kOutline) && b_.outline.empty()) read_drawing_bounds(root);
+        notes_.flush(b_.notes);
+        return std::move(polygons_);
+    }
+
+private:
+    Board& b_;
+    BoardTables& tables_;
+    std::string_view text_;
+    StageTimes* times_ = nullptr;  // fills are timed on their own
+    Notes notes_;
+    std::set<std::string> layer_names_;  // every layer the board has, copper or not
+    int next_edge_item_ = 0;
+    long version_ = 0;
+    std::vector<OutlineGraphic> board_outline_;
+
+    // A group as the file gives it. Its members can come after it.
+    struct GroupInfo {
+        Group group;
+        std::optional<ItemId> id;
+        std::vector<ItemId> members;
+        bool generated = false;
+    };
+    std::vector<GroupInfo> group_infos_;
+
+    void read_items(std::span<const SNode> items) {
+        for (const auto& c : items) {
             if (!c.is_list) continue;
             const std::string& h = c.head();
-            if (!board_item_kind(h)) unknown_kind(c, "");
-            else if (c.skipped) continue;  // skipped: a kind that was not asked for
-            else if (h == "segment") read_segment(c);
+            // The filter skips unknown kinds and keeps the keyword for a note.
+            if (c.skipped) {
+                if (!board_item_kind(h)) unknown_kind(c, "");
+                continue;
+            }
+            if (h == "segment") read_segment(c);
             else if (h == "arc") read_arc(c);
             else if (h == "via") read_via(c);
             else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly" || h == "gr_curve") read_graphic(c);
@@ -498,42 +563,9 @@ public:
             } else if (h == "footprint" || h == "module") read_footprint(c);
             else if (h == "zone") read_zone(c, -1, Placement{});
             else if (h == "group" || h == "generated") read_group(c, -1);
+            else if (!board_item_kind(h)) unknown_kind(c, "");
         }
-        resolve_groups();
-        std::size_t unfilled = 0;
-        for (const auto& z : b_.zones)
-            if (!z.rule_area && !z.filled && z.layers) ++unfilled;
-        if (unfilled)
-            b_.notes.push_back(std::to_string(unfilled) + " zones not filled: not checked (fill them in KiCad, then check again)");
-        // KiCad's order: every footprint's graphics, then the board's.
-        b_.outline.insert(b_.outline.end(), std::make_move_iterator(board_outline_.begin()), std::make_move_iterator(board_outline_.end()));
-        if ((b_.read & reads::kOutline) && b_.outline.empty()) read_drawing_bounds(root);
-        notes_.flush(b_.notes);
-        return std::move(polygons_);
     }
-
-private:
-    Board& b_;
-    std::string_view text_;
-    StageTimes* times_ = nullptr;  // fills are timed on their own
-    Notes notes_;
-    std::map<std::string, std::size_t> net_table_;
-    std::set<std::string> layer_names_;  // every layer the board has, copper or not
-    Stackup stackup_;                    // for the depth of counterbores and countersinks
-    int next_edge_item_ = 0;
-    std::vector<int> place_;       // each copper layer's place in the stack (copper_order_key)
-    std::map<int, int> at_place_;  // the inverse
-    long version_ = 0;
-    std::vector<OutlineGraphic> board_outline_;
-
-    // A group as the file gives it. Its members can come after it.
-    struct GroupInfo {
-        Group group;
-        std::optional<ItemId> id;
-        std::vector<ItemId> members;
-        bool generated = false;
-    };
-    std::vector<GroupInfo> group_infos_;
 
     // (group "name" (uuid ...) (members ...)), or a (generated ...) item: KiCad makes a group of
     // that too, a tuning pattern, and gives it that name whatever its (name ...) is.
@@ -685,8 +717,8 @@ private:
         for (int l = 0; !b_.layer_name(l).empty(); ++l) {
             int key = 0;
             copper_order_key(b_.layer_name(l), key);
-            place_.push_back(key);
-            at_place_.emplace(key, l);
+            tables_.place.push_back(key);
+            tables_.at_place.emplace(key, l);
         }
     }
     static constexpr int kInnerLayers = 30;         // KiCad's inner copper layers
@@ -756,7 +788,7 @@ private:
         const SNode* stack = setup ? setup->find("stackup") : nullptr;
         if (!stack) {
             const int masks = static_cast<int>(layer_names_.count("F.Mask") + layer_names_.count("B.Mask"));
-            stackup_ = Stackup::standard(nl, masks, whole(b_.thickness));
+            tables_.stackup = Stackup::standard(nl, masks, whole(b_.thickness));
             return;
         }
         constexpr std::size_t kMaxItems = 128;  // KiCad keeps no more, whatever their kind
@@ -776,7 +808,7 @@ private:
                 if (!c.is_list && c.atom == "addsublayer") item.sublayers.push_back(0);
                 else if (c.is_list && c.head() == "thickness") item.sublayers.back() = whole(coord(c, 1));
             }
-            stackup_.items.push_back(std::move(item));
+            tables_.stackup.items.push_back(std::move(item));
         }
     }
 
@@ -842,7 +874,7 @@ private:
             } else continue;
             any = true;
         }
-        return any ? bores_of(m, stackup_, static_cast<int>(b_.copper_layers.size())) : Bores{};
+        return any ? bores_of(m, tables_.stackup, static_cast<int>(b_.copper_layers.size())) : Bores{};
     }
 
     int net_of(const SNode& n) {
@@ -854,9 +886,9 @@ private:
     }
 
     int net_value(const std::string& name, bool quoted, int line) {
-        if (!quoted && !net_table_.empty()) {
-            auto it = net_table_.find(name);
-            if (it != net_table_.end()) return b_.net_id(b_.declared_nets[it->second]);
+        if (!quoted && !tables_.net_table.empty()) {
+            auto it = tables_.net_table.find(name);
+            if (it != tables_.net_table.end()) return b_.net_id(tables_.declared_nets[it->second]);
             if (is_unsigned_int(name)) notes_.add("net number not in the net table, treated as its own net", line);
         }
         if (!quoted && name == "0") return 0;  // KiCad's "no net" code
@@ -1191,7 +1223,7 @@ private:
 
     // The layers of a via between l0 and l1 that isn't a through via (see Via).
     void via_layers(Via& v, int l0, int l1) const {
-        int first = place_[static_cast<std::size_t>(l0)], end = place_[static_cast<std::size_t>(l1)];
+        int first = tables_.place[static_cast<std::size_t>(l0)], end = tables_.place[static_cast<std::size_t>(l1)];
         if (first > end) {
             std::swap(l0, l1);
             std::swap(first, end);
@@ -1199,7 +1231,7 @@ private:
         v.layer_from = l0;
         v.layer_to = l1;
         v.span = 0;
-        for (const auto& [place, l] : at_place_)
+        for (const auto& [place, l] : tables_.at_place)
             if (place >= first && place <= end && l < 64) v.span |= std::uint64_t{1} << l;
         // KiCad's LAYER_RANGE: down the stack from the first layer. It takes the board's inner
         // layers to be In1 to In(n-2), goes from the last of them to B.Cu, and ends at the last
@@ -1209,7 +1241,7 @@ private:
         copper_order_key("B.Cu", bottom);
         v.layers = 0;
         for (int k = first, left = n; left > 0; --left) {
-            if (auto it = at_place_.find(k); it != at_place_.end() && it->second < 64) v.layers |= std::uint64_t{1} << it->second;
+            if (auto it = tables_.at_place.find(k); it != tables_.at_place.end() && it->second < 64) v.layers |= std::uint64_t{1} << it->second;
             if (k == end) break;
             if (k == n - 2) k = bottom;
             else k = k == bottom ? 1 : k + 1;  // it can go round to In1
@@ -2283,11 +2315,6 @@ private:
         return m;
     }
 
-    std::uint64_t layer_mask(const SNode* layers) const {
-        std::uint64_t ignored = 0;
-        return layer_mask(layers, ignored);
-    }
-
     // The inner layers a (layers ...) list names that this board doesn't have (Zone::absent_inner).
     static constexpr std::uint32_t kInnerLayerBits = 0x7FFFFFFEu;  // In1.Cu to In30.Cu: bits 1 to 30
     std::uint32_t board_inner_ = 0;  // those that the board has (and bit 0, F.Cu)
@@ -2884,11 +2911,12 @@ private:
         bool other = false;
         std::vector<Vec> ring;
         bool unsupported = false;
+        bool use_zone_layer = false;
     };
 
-    FillPoints read_fill(const SNode& c, int default_layer = -1, bool default_other = false) const {
+    FillPoints read_fill(const SNode& c) const {
         FillPoints points;
-        auto& [layer, other, ring, unsupported] = points;
+        auto& [layer, other, ring, unsupported, use_zone_layer] = points;
         auto set_layer = [&](std::string_view name) {
             layer = b_.layer_index(name);
             if (layer < 0) {
@@ -2910,8 +2938,7 @@ private:
         if (const SNode* l = fill->find("layer")) {
             if (l->size() > 1) set_layer(l->atom_at(1));
         } else {  // KiCad 5: the zone's layer
-            layer = default_layer;
-            other = default_other;
+            use_zone_layer = true;
         }
         try {
             if (const SNode* pts = fill->find("pts")) {
@@ -2933,14 +2960,13 @@ private:
     }
 
     struct PendingFill {
+        const SNode* zone;
         const SNode* node;
-        int default_layer = -1;
-        bool default_other = false;
         FillPoints fill;
         std::exception_ptr error;
     };
     std::vector<PendingFill> fills_;
-    std::size_t next_fill_ = 0;
+    std::span<PendingFill> pending_;
 
     std::vector<PolygonJob> polygons_;
 
@@ -2951,33 +2977,170 @@ private:
         StageTimer timer(times_, Stage::ReadFills);
         for (const auto& zone : root.items) {
             if (!zone.is_list || zone.head() != "zone") continue;
-            std::uint64_t zl = 0, ol = 0;
-            if (const SNode* l = zone.find("layer")) {
-                zl = layer_mask(l);
-                ol = other_layer_mask(l);
-            }
-            if (const SNode* l = zone.find("layers")) {
-                zl |= layer_mask(l);
-                ol |= other_layer_mask(l);
-            }
-            const bool fallback_other = !zl && ol != 0;
-            const int fallback = zl ? static_cast<int>(std::countr_zero(zl))
-                                    : (ol ? static_cast<int>(std::countr_zero(ol)) : -1);
             for (const auto& c : zone.items)
-                if (c.skipped && c.head() == "filled_polygon") fills_.push_back({&c, fallback, fallback_other, {}, {}});
+                if (c.skipped && c.head() == "filled_polygon") fills_.push_back({&zone, &c, {}, {}});
         }
-        if (fills_.size() < 2) {
-            fills_.clear();
-            return;
-        }
-        for_fills(fills_.size(), threads, [&](std::size_t i) {
+        pending_ = fills_;
+        for_jobs(fills_.size(), threads, [&](std::size_t i) {
             auto& job = fills_[i];
             try {
-                job.fill = read_fill(*job.node, job.default_layer, job.default_other);
+                job.fill = read_fill(*job.node);
             } catch (const ParseError&) {
                 job.error = std::current_exception();
             }
         });
+    }
+
+    // Keep a footprint and its children together. Count its fields so that
+    // a row of large footprints does not go to a single worker.
+    void load_parts(std::span<const SNode> items, unsigned threads) {
+        struct Part {
+            std::span<const SNode> items;
+            std::span<PendingFill> fills;
+            std::exception_ptr error;
+        };
+        std::vector<Part> parts;
+        std::size_t weight = 0;
+        for (const auto& n : items) weight += n.size();
+        constexpr std::size_t kMinFields = 1024;
+        if (weight < 2 * kMinFields) return read_items(items);
+        // Aim for eight parts per worker. Workers take another part when
+        // they finish early, but each result stays in its original slot.
+        const auto target = std::max(kMinFields, weight / threads / 8);
+        for (std::size_t first = 0; first < items.size();) {
+            std::size_t end = first, cost = 0;
+            do {
+                cost += items[end++].size();
+            } while (end < items.size() && cost < target);
+            std::size_t count = 0;
+            while (count < pending_.size() && pending_[count].zone < items.data() + end) ++count;
+            parts.push_back({items.subspan(first, end - first), pending_.first(count), {}});
+            pending_ = pending_.subspan(count);
+            first = end;
+        }
+
+        std::vector<Board> boards(parts.size());
+        std::vector<Loader> loaders;
+        loaders.reserve(parts.size());
+        for (auto& board : boards) loaders.emplace_back(board, tables_, text_, nullptr);
+        for_jobs(parts.size(), threads, [&](std::size_t i) {
+            auto& part = parts[i];
+            auto& local = loaders[i];
+            auto& board = boards[i];
+            board.read = b_.read;
+            board.copper_layers = b_.copper_layers;
+            board.disabled_layers = b_.disabled_layers;
+            local.board_inner_ = board_inner_;
+            local.version_ = version_;
+            local.pending_ = part.fills;
+            try {
+                local.read_items(part.items);
+            } catch (...) {
+                part.error = std::current_exception();
+            }
+        });
+        // The first error in the file wins, regardless of worker order.
+        for (const auto& part : parts)
+            if (part.error) std::rethrow_exception(part.error);
+
+        // Tracks, vias and footprints already have space from the header pass.
+        auto reserve = [&](auto member) {
+            std::size_t size = 0;
+            for (auto& board : boards) size += (board.*member).size();
+            (b_.*member).reserve(size);
+        };
+        reserve(&Board::pads);
+        reserve(&Board::graphics);
+        reserve(&Board::texts);
+        reserve(&Board::zones);
+        for (auto& local : loaders) append_part(local);
+    }
+
+    // All references within an item are local to its part. Resolve names
+    // in order of first use, even for a net that a later field replaced.
+    void append_part(Loader& local) {
+        Board& src = local.b_;
+        std::vector<int> nets{0}, layers;
+        for (std::size_t i = 1; i < src.nets.size(); ++i) nets.push_back(b_.net_id(src.nets[i]));
+        for (const auto& layer : src.tech_layers) layers.push_back(b_.tech_index(layer.first));
+        auto net = [&](auto& item) { item.net = nets[static_cast<std::size_t>(item.net)]; };
+        auto owner = [&](auto& item) {
+            if (item.footprint >= 0) item.footprint += static_cast<int>(b_.footprints.size());
+        };
+        for (auto& t : src.tracks) net(t);
+        for (auto& v : src.vias) {
+            net(v);
+            v.preceding_tracks += static_cast<int>(b_.tracks.size());
+        }
+        for (auto& f : src.footprints) {
+            f.first_pad += static_cast<int>(b_.pads.size());
+            f.first_zone += static_cast<int>(b_.zones.size());
+            f.first_tie_copper += static_cast<int>(b_.net_tie_copper.size());
+        }
+        for (auto& p : src.pads) {
+            net(p);
+            owner(p);
+        }
+        for (auto& g : src.graphics) {
+            net(g);
+            owner(g);
+        }
+        for (auto& t : src.net_tie_copper) {
+            net(t);
+            t.graphic += static_cast<int>(b_.graphics.size());
+        }
+        for (auto& d : src.disabled_items) {
+            net(d);
+            owner(d);
+        }
+        for (auto& t : src.texts) {
+            owner(t);
+            if (t.layer >= kTechLayer) t.layer = kTechLayer + layers[static_cast<std::size_t>(t.layer - kTechLayer)];
+        }
+        for (auto& z : src.zones) {
+            net(z);
+            owner(z);
+            for (int& layer : z.tech_layers) layer = layers[static_cast<std::size_t>(layer)];
+        }
+        for (auto& job : local.polygons_) job.zone += b_.zones.size();
+        for (auto& g : local.group_infos_) owner(g.group);
+        for (auto& g : src.outline) owner(g);
+        for (auto& t : src.edge_texts) owner(t);
+        for (auto& e : src.edges) {
+            owner(e);
+            e.item += static_cast<int>(b_.edge_items);
+        }
+        for (auto& a : src.edge_areas) a.item += static_cast<int>(b_.edge_items);
+
+        auto append = [](auto& dst, auto& from) {
+            dst.insert(dst.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end()));
+        };
+        append(b_.tracks, src.tracks);
+        append(b_.vias, src.vias);
+        append(b_.footprints, src.footprints);
+        append(b_.pads, src.pads);
+        append(b_.zones, src.zones);
+        append(b_.graphics, src.graphics);
+        append(b_.net_tie_copper, src.net_tie_copper);
+        append(b_.texts, src.texts);
+        append(b_.disabled_items, src.disabled_items);
+        append(b_.outline, src.outline);
+        append(b_.edge_texts, src.edge_texts);
+        append(b_.edges, src.edges);
+        append(b_.edge_shapes, src.edge_shapes);
+        append(b_.edge_areas, src.edge_areas);
+        append(board_outline_, local.board_outline_);
+        append(group_infos_, local.group_infos_);
+        append(polygons_, local.polygons_);
+        notes_.append(local.notes_);
+        b_.edge_items += src.edge_items;
+        b_.unread_copper += src.unread_copper;
+        b_.copper_graphics_not_checked += src.copper_graphics_not_checked;
+        b_.scaled_footprints += src.scaled_footprints;
+        b_.skipped_items += src.skipped_items;
+        b_.items_not_checked += src.items_not_checked;
+        b_.incomplete_geometry |= src.incomplete_geometry;
+        b_.unread_connections |= src.unread_connections;
     }
 
     void read_zone(const SNode& n, int footprint, const Placement& place) {
@@ -3090,15 +3253,20 @@ private:
             if (!(b_.read & reads::kZoneFills)) break;
             if (!c.is_list || c.head() != "filled_polygon") continue;
             FillPoints points;
-            if (next_fill_ < fills_.size() && fills_[next_fill_].node == &c) {
-                auto& job = fills_[next_fill_++];
+            if (!pending_.empty() && pending_.front().node == &c) {
+                auto& job = pending_.front();
+                pending_ = pending_.subspan(1);
                 if (job.error) std::rethrow_exception(job.error);
                 points = std::move(job.fill);
             } else {
-                const bool fallback_other = !z.layers && z.other_layers != 0;
-                const int fallback = z.layers ? static_cast<int>(std::countr_zero(z.layers))
-                                              : (z.other_layers ? static_cast<int>(std::countr_zero(z.other_layers)) : -1);
-                points = read_fill(c, fallback, fallback_other);
+                points = read_fill(c);
+            }
+            // A fill without a layer inherits the final zone mask. This
+            // includes a disabled copper layer when it is the only layer.
+            if (points.use_zone_layer) {
+                points.other = !z.layers && z.other_layers != 0;
+                if (z.layers) points.layer = std::countr_zero(z.layers);
+                else if (z.other_layers) points.layer = std::countr_zero(z.other_layers);
             }
             if (points.unsupported) {
                 b_.incomplete_geometry = true;
@@ -3681,7 +3849,11 @@ Board read_impl(std::string_view text, StageTimes* times, unsigned threads, Read
     // Building the board: its whole time, less the fills timed inside it.
     const double fills_before = times ? (*times)[Stage::ReadFills] : 0;
     StageTimer build(times, Stage::BuildBoard);
-    auto polygons = Loader(b, text, times).load(*root, workers);
+    std::vector<PolygonJob> polygons;
+    {
+        BoardTables tables(b);
+        polygons = Loader(b, tables, text, times).load(*root, workers);
+    }
     build.stop();
     if (times) (*times)[Stage::BuildBoard] -= (*times)[Stage::ReadFills] - fills_before;
     {
@@ -3697,7 +3869,7 @@ Board read_impl(std::string_view text, StageTimes* times, unsigned threads, Read
     // Only the board and the point lists are needed from here on. Each
     // worker writes one distinct slot. No vector on the board grows here.
     StageTimer indexes(times, Stage::ReadFills);
-    for_fills(polygons.size(), workers, [&](std::size_t i) {
+    for_jobs(polygons.size(), workers, [&](std::size_t i) {
         auto& job = polygons[i];
         std::vector<std::vector<Vec>> rings;
         rings.push_back(std::move(job.points));
