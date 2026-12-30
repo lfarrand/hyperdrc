@@ -3,10 +3,12 @@
 # Copyright (C) 2026 Lee Farrand
 """Tests for tools/bench.py. Set HD_BIN to include the end-to-end cases.
 The short-limit test also needs KiCad. Other tests use a fake KiCad runner."""
+from collections import Counter
 import io
 import itertools
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -2586,6 +2588,262 @@ CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchec
            "items_not_checked": 0, "copper_graphics_not_checked": 0, "text_thickness_unchecked": 0}
 
 
+class SeededTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.table = private_summary.Path(tmp.name) / "hyperdrc-defects.json"
+        self.board = private_summary.Path(ROOT, "tests", "kicad", "empty_rule_name.kicad_pcb")
+        self.text = self.board.read_text(encoding="utf-8")
+        self.track = next(line.strip() for line in self.text.splitlines() if "(segment (start 4 6)" in line)
+        self.uid = "c2323c22-6b6f-475e-b94d-6551de287ac6"
+        self.via = ('(via (at 4 6.55) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
+                    '(net 4) (uuid "%s"))' % self.uid)
+        gap = dict(type="clearance", rule="Clearance violation ( clearance 0.2000 mm)")
+        thin = dict(type="track_width", rule="Track width (board setup constraints min width 0.2000 mm)")
+        self.rows = [dict(kind="clearance", at=[x, 6.55], before="", after=self.via.replace("at 4", "at %s" % x),
+                          hyperdrc=gap, kicad=gap) for x in (4, 12)]
+        self.rows.append(dict(kind="track_width", at=[4, 6], before=self.track,
+                              after=self.track.replace("width 0.25", "width 0.1"), hyperdrc=thin, kicad=thin))
+        self.table.write_text(json.dumps(self.rows), encoding="utf-8")
+
+    @unittest.skipUnless(os.environ.get("HD_BIN") and shutil.which("kicad-cli"), "needs both checkers")
+    def test_public_defects(self):
+        if not bench.kicad_version.compare(bench.kicad_version.recorded(), bench.kicad_version.installed_text())[0]:
+            self.skipTest("needs the KiCad release that CI uses")
+        # Both limits come from the project. Omit the custom rules because KiCad
+        # can move an unrelated too_many_vias finding between vias on each run.
+        board = self.table.parent / self.board.name
+        shutil.copyfile(self.board, board)
+        shutil.copyfile(self.board.with_suffix(".kicad_pro"), board.with_suffix(".kicad_pro"))
+        hd_bin = str(Path(os.environ["HD_BIN"]).resolve())
+        actual = subprocess.run
+
+        def run(cmd, **kwargs):
+            if cmd[0] == "build/hyperdrc":
+                cmd = [hd_bin, *cmd[1:]]
+            return actual(cmd, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=run):
+            ok, summary = private_summary.seeded(board, self.table)
+        self.assertTrue(ok, summary)
+        self.assertIn("KiCad via effects 4.", summary)
+        self.assertEqual(board.read_text(encoding="utf-8"), self.text)
+
+    def test_table(self):
+        self.assertEqual(private_summary.defect_table(self.table), self.rows)
+        for data in ("[", "{}", "[]", "[null]", '[{"at":0,"at":1}]', json.dumps(self.rows[1:]), json.dumps(self.rows * 2)):
+            self.table.write_text(data, encoding="utf-8")
+            with self.assertRaises((ValueError, TypeError)):
+                private_summary.defect_table(self.table)
+        for change in (dict(kind="other"), dict(extra=True), dict(after=1), dict(at={}), dict(at=[0]), dict(at=[0, False]),
+                       dict(at=[0, float("nan")]), dict(at=[0, 0.0000001]), dict(at=[1e12, 0]),
+                       dict(kicad={}), dict(hyperdrc=dict(type="track_width", rule="test")),
+                       dict(kicad=dict(type="clearance", rule=" ")), dict(kicad=dict(type="clearance", rule=1))):
+            self.table.write_text(json.dumps([dict(self.rows[0], **change), *self.rows[1:]]), encoding="utf-8")
+            with self.assertRaises((ValueError, KeyError, TypeError)):
+                private_summary.defect_table(self.table)
+
+    def test_injection(self):
+        via, _, thin = self.rows
+        changed, uid = private_summary.inject(self.text, via)
+        self.assertEqual(uid, self.uid)
+        self.assertIn(self.via, changed)
+        changed, uid = private_summary.inject(self.text, thin)
+        self.assertIn(thin["after"], changed)
+        self.assertNotIn(self.track, changed)
+        self.assertIn(uid, self.track)
+        for row in (dict(via, before=self.track), dict(via, at=[1, 2]), dict(via, after=self.via * 2),
+                    dict(via, after=self.via.replace("net 4", "net 0")),
+                    dict(via, after=self.via.replace(self.uid, uid)),
+                    dict(thin, before="missing"), dict(thin, after=self.track),
+                    dict(thin, after=self.track.replace("0.25", "0.3")),
+                    dict(thin, after=thin["after"].replace("net 1", "net 2")),
+                    dict(thin, before=via["after"]), dict(thin, kind="open_connection")):
+            with self.assertRaises(ValueError):
+                private_summary.inject(self.text, row)
+        with self.assertRaises(ValueError):
+            private_summary.inject(self.text + self.via, dict(thin, before=self.via))
+
+    def test_new_findings_only(self):
+        row = self.rows[0]
+        rule = row["kicad"]["rule"]
+        finding = private_summary.Finding("clearance", rule, ((self.uid, (4000000, 6550000)),))
+        base = Counter([finding])
+        for dx, dy, ok in ((0, 0, True), (1, 0, True), (-0.6, 0.8, True),
+                           (1.000001, 0, False), (0.6, 0.800001, False)):
+            case = dict(row, at=[4 + dx, round(6.55 + dy, 6)])
+            for tool in ("hyperdrc", "kicad"):
+                hit, count, delta = private_summary.check_delta(base, base + base, case, tool, self.uid)
+                self.assertEqual((hit, count, bool(delta)), (ok, 0, not ok))
+        for current in (base, Counter(), Counter([finding._replace(rule="other")]),
+                        Counter([finding._replace(kind="track_width")])):
+            self.assertFalse(private_summary.check_delta(base, current, row, "kicad", self.uid)[0])
+        self.assertFalse(private_summary.check_delta(base, base + base, row, "kicad", "other")[0])
+        extra = finding._replace(kind="via_dangling")
+        effects = [extra, extra._replace(kind="dangling_via"), extra._replace(kind="unconnected_items")]
+        unrelated = extra._replace(items=(("other", (0, 0)),))
+        current = Counter([finding, *effects, unrelated, unrelated])
+        hit, n, delta = private_summary.check_delta(Counter(), current, row, "kicad", self.uid)
+        self.assertTrue(hit)
+        self.assertEqual(n, 3)
+        self.assertEqual(delta, {("+", "via_dangling", rule, ((0, 0),)): 2})
+        _, n, delta = private_summary.check_delta(current, base, row, "kicad", self.uid)
+        self.assertEqual(delta, {("-", "via_dangling", rule, ((0, 0),)): 2})
+
+    def test_compare_other_changes(self):
+        case = self.rows[0]
+        hit = private_summary.Finding("clearance", case["kicad"]["rule"], ((self.uid, (4000000, 6550000)),))
+        extra = private_summary.Finding("track_width", "rule", (("track", (1000000, 0)),))
+        clean = Counter([extra])
+        current = Counter([hit])
+        _, _, removed = private_summary.check_delta(clean, current, case, "kicad", self.uid)
+        self.assertEqual(removed, {("-", "track_width", "rule", ((1000000, 0),)): 1})
+        for other in (extra, extra._replace(kind="clearance"), extra._replace(rule="different"),
+                      extra._replace(items=(("track", (1000001, 0)),))):
+            _, _, delta = private_summary.check_delta(Counter(), Counter([hit, other]), case, "hyperdrc", self.uid)
+            self.assertNotEqual(delta, removed)
+            self.assertEqual(delta == {("+", "track_width", "rule", ((1000000, 0),)): 1}, other == extra)
+
+    def test_kicad_only(self):
+        prop = '(property "Test" "old")'
+        field = dict(kind="schematic_field", at=[1, 2], before=prop, after=prop.replace("old", "new"),
+                     kicad=dict(type="footprint_symbol_field_mismatch", rule="field"))
+        opened = dict(kind="open_connection", at=[1, 2], before=self.track, after="",
+                      kicad=dict(type="unconnected_items", rule="open"))
+        self.table.write_text(json.dumps([*self.rows, field, opened]), encoding="utf-8")
+        self.assertEqual(private_summary.defect_table(self.table)[-2:], [field, opened])
+        with self.assertRaises(ValueError):
+            private_summary.inject(prop, dict(field, after=prop.replace("Test", "Name")))
+        empty = {"hyperdrc": Counter(), "kicad": Counter()}
+        with mock.patch.object(private_summary, "reports", side_effect=[(empty, None)] * 4 +
+                               [({"kicad": Counter()}, None)] * 2) as reports:
+            ok, summary = private_summary.seeded(self.board, self.table)
+            self.assertFalse(ok)
+            self.assertIn("HyperDRC misses 3. KiCad misses 5.", summary)
+            self.assertTrue(all(call.args[1] for call in reports.call_args_list))
+        for case in (field, opened):
+            with mock.patch.object(bench, "run_kicad") as run, mock.patch.object(bench, "read_report") as read, \
+                    mock.patch.object(private_summary, "run_private") as hd:
+                def check(cli, board, path, **kwargs):
+                    self.assertIn("--schematic-parity", kwargs["extra"])
+                    self.assertNotIn(case["before"], private_summary.Path(board).read_text(encoding="utf-8"))
+
+                run.side_effect = check
+                board = self.table.with_suffix(".kicad_pcb")
+                board.write_text(self.text.replace(self.track, prop + self.track), encoding="utf-8")
+                item = dict(uuid=self.uid, pos=dict(x=1, y=2))
+                f = dict(type=case["kicad"]["type"], description=case["kicad"]["rule"], severity="error", items=[item])
+                section = "schematic_parity" if case == field else "unconnected_items"
+                read.return_value = kicad_report(board, **{section: [f]})
+                result, uid = private_summary.reports(board, True, case)
+                hd.assert_not_called()
+                self.assertEqual(set(result), {"kicad"})
+                self.assertTrue(private_summary.check_delta(Counter(), result["kicad"],
+                                                            case, "kicad", uid)[0])
+
+    def test_bad_findings(self):
+        f = dict(type="clearance", description="test", items=[], severity="warning")
+        for change in (dict(excluded=1), dict(description=""), dict(severity="unknown"),
+                       dict(items=[dict(uuid=self.uid, pos=dict(x=float("inf"), y=0))])):
+            with self.assertRaises(ValueError):
+                private_summary.findings(kicad_report("test", violations=[dict(f, **change)]))
+        self.assertFalse(private_summary.findings(kicad_report("test", violations=[
+            dict(f, excluded=True), dict(f, type="lib_footprint_issues")])))
+        unknown = dict(f, items=[dict(uuid="outside")])
+        self.assertFalse(private_summary.findings(kicad_report("test", violations=[unknown]), set()))
+
+    def test_private_runner_environment(self):
+        allowed = {key: key.lower() for key in ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")}
+        with mock.patch.dict(os.environ, allowed, clear=True, MPS_REPO_TOKEN="private", GITHUB_TOKEN="private"), \
+                mock.patch.object(subprocess, "run", return_value=Proc()) as run:
+            private_summary.run_private(["kicad-cli"])
+            self.assertEqual(run.call_args.kwargs["env"], allowed)
+
+    def test_private_runner_captures_both_streams(self):
+        with mock.patch.object(subprocess, "run", return_value=Proc()) as run:
+            for stream in ("stdout", "stderr"):
+                for target in (None, sys.stdout, subprocess.PIPE):
+                    with self.subTest(stream=stream, target=target), self.assertRaises(ValueError):
+                        private_summary.run_private(["kicad-cli"], **{stream: target})
+            run.assert_not_called()
+            for options in ({}, dict(capture_output=False, text=False), dict(capture_output=True, text=True)):
+                private_summary.run_private(["kicad-cli"], **options)
+                self.assertIs(run.call_args.kwargs["capture_output"], True)
+                self.assertIs(run.call_args.kwargs["text"], True)
+
+    def test_failures_and_privacy(self):
+        secret = "PRIVATE-NET " + self.uid + " 6.55"
+        board = self.table.with_suffix(".kicad_pcb")
+        board.write_text(self.text, encoding="utf-8")
+        board.with_suffix(".kicad_dru").write_text('(version 1) (rule "test" (constraint creepage (min 1mm)))',
+                                                  encoding="utf-8")
+        paths, calls = [], []
+
+        def run(cmd, **kwargs):
+            hd = cmd[0] == "build/hyperdrc"
+            tool = "hyperdrc" if hd else "kicad"
+            copy = private_summary.Path(cmd[cmd.index("--input") + 1] if hd else cmd[-1])
+            paths.append(copy.parent)
+            calls.append((tool, kwargs["timeout"], "MPS_REPO_TOKEN" in kwargs["env"],
+                          "creepage" in copy.with_suffix(".kicad_dru").read_text(encoding="utf-8")))
+            path = private_summary.Path(cmd[cmd.index("--report" if hd else "--output") + 1])
+            text = copy.read_text(encoding="utf-8")
+            item = dict(uuid=self.uid, pos=dict(x=4, y=6.55), description=secret)
+            other = dict(item, uuid="806d1a20-2f42-5a38-8710-f9e9d7ffd883")
+            f = dict(type="clearance", description=self.rows[0][tool]["rule"], items=[item, other], severity="error")
+            records = []
+            print(secret)
+            print(secret, file=sys.stderr)
+            if text != self.text:
+                if failure == tool + " timeout":
+                    raise subprocess.TimeoutExpired(cmd, 300, stderr=secret)
+                if failure == tool + " missing":
+                    return Proc()
+                if failure == "diagnostic":
+                    return Proc(err=secret)
+                if failure not in (tool, "both"):
+                    if self.track not in text:
+                        item.update(uuid="806d1a20-2f42-5a38-8710-f9e9d7ffd883", pos=dict(x=4, y=6))
+                        f.update(type="track_width", description=self.rows[-1][tool]["rule"], items=[item])
+                    elif "(at 12 6.55)" in text:
+                        item["pos"]["x"] = 12
+                    records.append(f)
+                if failure == "unexpected" and not hd:
+                    records.append(f)
+                if failure == "cap" and not hd:
+                    records *= 499
+            path.write_text(json.dumps(kicad_report(copy, violations=records)), encoding="utf-8")
+            if failure == tool + " error":
+                return Proc(1, secret)
+            return Proc(2 if hd and records else 0, secret)
+
+        for failure in (None, "hyperdrc", "kicad", "both", "unexpected", "diagnostic", "cap",
+                        "hyperdrc error", "hyperdrc timeout", "hyperdrc missing",
+                        "kicad error", "kicad timeout", "kicad missing"):
+            paths.clear()
+            calls.clear()
+            out = io.StringIO()
+            with self.subTest(failure=failure), redirect_stdout(out), redirect_stderr(out), \
+                    mock.patch.object(private_summary.Path, "rglob", return_value=[board]), \
+                    mock.patch.object(private_summary, "defect_table", return_value=self.rows), \
+                    mock.patch.dict(os.environ, MPS_REPO_TOKEN=secret), mock.patch.object(subprocess, "run", side_effect=run):
+                self.assertEqual(private_summary.main("seeded"), int(bool(failure)))
+            self.assertTrue(paths)
+            self.assertTrue(all(not path.exists() for path in paths))
+            self.assertTrue(all(call[1:] == (300, False, False) for call in calls))
+            self.assertEqual(board.read_text(encoding="utf-8"), self.text)
+            if failure in (None, "hyperdrc", "kicad", "both", "unexpected"):
+                self.assertEqual(len(set(paths)), 4)
+                self.assertEqual(paths[::2], paths[1::2])
+                self.assertEqual(out.getvalue(), "### Live\nCases 3. HyperDRC misses %d. KiCad misses %d. "
+                                 "KiCad via effects 0. Other differences %d.\n" %
+                                 (3 if failure in ("hyperdrc", "both") else 0,
+                                  3 if failure in ("kicad", "both") else 0, 3 if failure == "unexpected" else 0))
+            else:
+                self.assertEqual(out.getvalue(), "Live check failed.\n")
+
+
 class PrivateSummaryTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_exclusion_reports_in_both_models(self):
@@ -2729,10 +2987,16 @@ class PrivateSummaryTests(unittest.TestCase):
         check(dict(mixed, counts={"track_dangling": 1}))
     def test_private_workflow_reports_each_command(self):
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
-            rest = f.read().split("\n  mps-board:\n", 1)[1]
+            workflow = f.read()
+            rest = workflow.split("\n  mps-board:\n", 1)[1]
             job = re.split(r"\n  [\w-]+:", rest, maxsplit=1)[0]
+        compare = re.split(r"\n  [\w-]+:", workflow.split("\n  kicad-compare:\n", 1)[1], maxsplit=1)[0]
+        self.assertIn("run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py SeededTests.test_public_defects\n",
+                      compare)
         self.assertIn("if: needs.mps-token.outputs.have == 'yes'", job)
-        for mode in ("compare", "creepage"):
+        self.assertEqual(job.count("persist-credentials: false"), 2)
+        self.assertIn("if: hashFiles('mps/hyperdrc-defects.json') != ''", job)
+        for mode in ("compare", "creepage", "seeded"):
             command = 'python3 tools/private_summary.py %s >> "$GITHUB_STEP_SUMMARY" 2>/dev/null' % mode
             self.assertEqual(job.count(command), 1)
             self.assertIn("        continue-on-error: true\n        run: " + command + "\n", job)

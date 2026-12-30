@@ -93,6 +93,10 @@ reports and measurements. The summary counts active findings, including those
 with an unconfirmed exclusion. A complete check with only confirmed exclusions
 has zero active findings. These results do not affect the comparison gate.
 
+If the live board project has the defect table described in `docs/CI.md`,
+a separate step checks each defect on a temporary copy. The step fails if a tool
+misses a defect or if other changes differ. The job reports only counts.
+
 The [speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8. On the same machine,
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.

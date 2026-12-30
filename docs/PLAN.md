@@ -541,7 +541,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | not started |
 | 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | not started |
 | 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | not started |
-| 128 | Seeded defect check on a temporary copy of a private board | agent, CI | `tools/private_summary.py`, `.github/workflows/ci.yml`, `tests/python/test_tools.py` | 2 | not started |
+| 128 | Seeded defect check on a temporary copy of a private board | agent, CI | `tools/private_summary.py`, `.github/workflows/ci.yml`, `tests/python/test_tools.py` | 2 | in progress |
 
 Use one branch and pull request per group unless the order of work combines groups.
 
@@ -680,7 +680,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 56 done, 24 in progress, 6 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 125, 128.
+128 items: 56 done, 25 in progress, 5 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 128. Ready now: 18, 80, 87, 98, 125.
 
 ```mermaid
 flowchart LR
@@ -854,7 +854,7 @@ flowchart LR
     i119["119 MSVC warnings as errors"]:::done
     i120["120 A shrinker for real boards"]:::done
     i125["125 KiCad's own DRC regression boards"]:::ready
-    i128["128 Seeded defect check on a temporary copy of a..."]:::ready
+    i128["128 Seeded defect check on a temporary copy of a..."]:::busy
   end
   i1 --> i2
   i2 --> i3
@@ -4801,7 +4801,12 @@ intended type, and the weekly run has zero missed, extra or wrong-severity findi
 in scope. The summary distinguishes an unchecked type from a checked type with zero
 findings and identifies every count that is a lower bound.
 
-#### 128. Seeded defect check on a temporary copy of a private board
+#### 128. Seeded defect check on a temporary copy of a private board (in progress)
+
+**Progress.** The `seeded` command compares changes from a clean copy for each tool.
+The public test uses two added vias and one narrower track. The live
+`mps-board` step needs the [private defect table](CI.md#private-defect-table).
+Keep this item open until that step runs on the private board.
 
 **Why:** Issue #55 notes that zero findings on a clean private board cannot prove
 that HyperDRC and KiCad catch real defects on that design. A seeded test on a

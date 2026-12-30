@@ -294,6 +294,8 @@ jobs:
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_arc_geometry
       - name: Check creepage with project tolerances of 0.001 mm and 0.05 mm
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_creepage_project_tolerance
+      - name: Check seeded defects on a public board with both tools
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py SeededTests.test_public_defects
       - name: Check incomplete creepage with a clearance finding
         run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_graphic_creepage_with_clearance
       - name: Check net-tie pads joined by a footprint zone
@@ -429,8 +431,8 @@ jobs:
     # comparisons that board edits can't disturb, and the live head, where a new rule construct
     # or kind of geometry is a signal to act on. KiCad runs without the creepage rules, which run
     # it out of memory there. Runs only when MPS_REPO_TOKEN is set (mps-token). A token that is
-    # set but rejected (expired, or without access) fails this job and the run: only the
-    # comparison step may fail without failing the job.
+    # set but rejected (expired, or without access) fails this job and the run.
+    # A failure in one of the three report steps does not stop the job.
     needs: mps-token
     if: needs.mps-token.outputs.have == 'yes'
     runs-on: ubuntu-24.04
@@ -439,12 +441,15 @@ jobs:
       MPS_PINNED: 05f48ec
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - name: Fetch the board
         uses: actions/checkout@v5
         with:
           repository: lfarrand/mps-switching-cell
           token: ${{ secrets.MPS_REPO_TOKEN }}
           path: mps
+          persist-credentials: false
           fetch-depth: 0
       - name: Prepare the pinned snapshot
         run: git -C mps worktree add --quiet ../mps-pinned "$MPS_PINNED" >/dev/null 2>&1
@@ -458,7 +463,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
           cmake --build build --parallel 4
-      # Keep the reports and all diagnostic text inside this job. Both commands
+      # Keep the reports and all diagnostic text inside this job. The commands
       # write fixed labels and numeric fields only. A failed check stays visible.
       - name: Compare (report only)
         continue-on-error: true
@@ -466,3 +471,7 @@ jobs:
       - name: Creepage (report only)
         continue-on-error: true
         run: python3 tools/private_summary.py creepage >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+      - name: Seeded defects (report only)
+        if: hashFiles('mps/hyperdrc-defects.json') != ''
+        continue-on-error: true
+        run: python3 tools/private_summary.py seeded >> "$GITHUB_STEP_SUMMARY" 2>/dev/null

@@ -161,3 +161,38 @@ By default, errors and warnings count. Use `--severity-error` to select only err
 Use `--severity-exclusions` to count exclusions alone or `--severity-all` to count all three.
 If HyperDRC cannot confirm an exclusion, the finding keeps its original severity.
 Both KiCad formats send a warning to stderr in this case.
+
+## Private defect table
+
+Put `hyperdrc-defects.json` at the root of the private board repository.
+Keep this file in that repository. The file is a JSON array. Use a separate
+object for each defect. Give at least two clearance cases at different
+positions and one track width case.
+
+| Key | Value |
+| --- | --- |
+| `kind` | `clearance`, `track_width`, `open_connection` or `schematic_field` |
+| `at` | `[x, y]` in mm, with up to six decimal places |
+| `before`, `after` | Strings that specify one board edit. See below. |
+| `kicad`, `hyperdrc` | Each object has a `type` and a `rule`. Omit `hyperdrc` for the two KiCad-only cases. |
+
+Use these edits and finding types.
+
+- For `clearance`, use an empty `before` and a complete `(via ...)` in
+  `after`. Give the via a new UUID. Put it at `at`, near copper on a different net.
+- For `track_width`, give the exact `(segment ...)` and a copy with a smaller
+  width. Use the start of the track for `at`.
+- For `open_connection`, remove a segment. Set `after` to the empty string.
+  Expect `unconnected_items` near an item that remains.
+- For `schematic_field`, change only the value in one complete footprint
+  `(property ...)`. Expect `footprint_symbol_field_mismatch` at the footprint.
+  The project must include the schematic.
+
+For the first two cases, `type` is the same as `kind`. Both tools use KiCad
+JSON. For `rule`, copy the finding description. Remove the final `; actual ...`
+and keep the closing parenthesis. For example, use
+`"Track width (board setup constraints min width 0.2000 mm)"`.
+Each tool must add a matching finding within 1 mm. The check compares the
+other additions and removals by type, rule, item positions and count. It counts
+KiCad connectivity findings for the added via separately. Both tools use the
+same copy without creepage constraints. Each command has a limit of 300 seconds.
