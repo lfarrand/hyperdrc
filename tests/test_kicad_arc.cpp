@@ -281,12 +281,12 @@ TEST_CASE("Bezier edges join the board outline in either direction", "[kicad_arc
     const auto coarse = creep_body(board, 50000);
     REQUIRE(coarse.outlines.size() == 1);
     CHECK(coarse.open_pieces == 0);
-    CHECK(outline_around(coarse, {5e6, 3e6}));
+    CHECK(outline_around(coarse, {5e6, 3e6}) == 0);
     std::reverse(board.edges.begin(), board.edges.end());
     const auto fine = creep_body(board, 1000);
     REQUIRE(fine.outlines.size() == 1);
     CHECK(fine.outlines[0].size() > coarse.outlines[0].size());
-    CHECK(outline_around(fine, {5e6, 3e6}));
+    CHECK(outline_around(fine, {5e6, 3e6}) == 0);
 }
 
 TEST_CASE("KiCad tests for a straight arc before it turns a graphic", "[board][kicad_arc]") {

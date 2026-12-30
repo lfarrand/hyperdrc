@@ -3622,6 +3622,26 @@ def creep_panel():
     return b
 
 
+def creep_nested_panel():
+    """The two pads are on a separate board inside a cutout."""
+    b = creep_board("creep_nested_panel", HV_RULE, outline=(0, 0, 100, 100))
+    edge_rect(b, 10, 10, 90, 90)
+    edge_rect(b, 20, 20, 80, 80)
+    smd_pad(b, "P1", 45, 50, 1, 1, "HV")
+    smd_pad(b, "P2", 50, 50, 1, 1, "LV")
+    return b
+
+
+def creep_floating_npth():
+    """Each pad is 0.25 mm from the copper around the unplated hole on its face."""
+    b = creep_board("creep_floating_npth", HV_RULE)
+    smd_pad(b, "P1", 17.75, 15, 1, 1, "HV")
+    smd_pad(b, "P2", 22.25, 15, 1, 1, "LV", layer="B")
+    b.footprint("H1", 20, 15, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                                  '(size 3 3) (drill 1) (layers "*.Cu" "*.Mask")')])
+    return b
+
+
 def creep_bezier():
     """A straight edge gives two corners. A Bezier contributes only to the board polygon."""
     b = creep_board("creep_bezier", HV_RULE, outline=(0, 0, 60, 20))
@@ -5322,7 +5342,8 @@ def creep_joined_slots():
     return b
 
 
-REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_bezier, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
+REVIEW_CREEPAGE_BOARDS = [creep_nested_panel, creep_floating_npth,
+                          creep_panel, creep_bezier, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,

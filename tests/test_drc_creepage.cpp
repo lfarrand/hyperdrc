@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 
+#include "creepage_board.hpp"
 #include "fixtures.hpp"
 #include "hd/board.hpp"
 #include "hd/constraints.hpp"
@@ -676,6 +677,79 @@ TEST_CASE("creepage: every board of a panel is searched", "[creepage][drc][revie
         auto c = creepage(check(b, with_rules(b, "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 12mm)))\n"), kicad));
         CHECK(c.size() == 2);
     }
+}
+
+TEST_CASE("creepage: a floating pad joins opposite faces only through plating", "[creepage][drc][review]") {
+    auto run = [](bool plated, bool same_face, double limit) {
+        Pcb p(false);
+        p.raw("(general (thickness 1.6))").edge_rect(0, 0, 40, 30);
+        p.raw(pad("A1", 17.75, 15, 1, 1, "A"));
+        p.raw(pad("B1", 22.25, 15, 1, 1, "B", same_face ? "\"F.Cu\"" : "\"B.Cu\""));
+        p.raw(pad("N1", 20, 15, 3, 3, "", "\"*.Cu\"", plated ? "thru_hole" : "np_thru_hole", " (drill 1)"));
+        Board b = read_board(p.str());
+        Rules r = with_rules(b, "(version 1)\n(rule ab (condition \"A.NetName == 'A' && B.NetName == 'B'\") "
+                                "(constraint creepage (min " + std::to_string(limit) + "mm)))\n");
+        CHECK(creepage(check(b, r, true)).empty());
+        return creepage(check(b, r, false));
+    };
+    // The two gaps cost 0.25 mm each. Only the unplated crossing also costs the wall thickness.
+    CHECK(run(false, false, 2).empty());
+    auto across = run(false, false, 3);
+    REQUIRE(across.size() == 1);
+    CHECK(across[0].actual == Approx(2.1 * MM).margin(1));
+    auto plated = run(true, false, 2);
+    REQUIRE(plated.size() == 1);
+    CHECK(plated[0].actual == Approx(0.5 * MM).margin(1));
+    auto along = run(false, true, 2);
+    REQUIRE(along.size() == 1);
+    CHECK(along[0].actual == Approx(0.5 * MM).margin(1));
+}
+
+TEST_CASE("creepage: a board inside a panel cutout has its own surface", "[creepage][drc][review]") {
+    for (bool inner_first : {false, true}) {
+        CAPTURE(inner_first);
+        Pcb p(false);
+        if (inner_first) p.edge_rect(20, 20, 80, 80);
+        p.edge_rect(0, 0, 100, 100).edge_rect(10, 10, 90, 90);
+        if (!inner_first) p.edge_rect(20, 20, 80, 80);
+        p.raw(pad("A1", 45, 50, 1, 1, "HV")).raw(pad("B1", 50, 50, 1, 1, "LV"));
+        for (bool kicad : {false, true}) {
+            CAPTURE(kicad);
+            Board b = read_board(p.str());
+            auto c = creepage(check(b, with_rules(b, kHv), kicad));
+            REQUIRE(c.size() == 1);
+            CHECK(c[0].actual == Approx(4 * MM).margin(1));
+        }
+    }
+}
+
+TEST_CASE("creepage: each board owns its cutouts and unplated drills", "[creepage][drc][review]") {
+    Pcb p(false);
+    // The centre of the round cutout is on a second board, which has its own slot.
+    // List the children first to check that the order of the loops does not matter.
+    p.edge_rect(47, 45, 48, 55);
+    p.raw(R"((gr_circle (center 50 50) (end 90 50) (layer "Edge.Cuts")))");
+    p.edge_rect(0, 0, 100, 100).edge_rect(30, 30, 70, 70);
+    p.edge_rect(110, 0, 150, 40);
+    p.raw(R"((footprint "L:H1" (layer "F.Cu") (at 120 20)
+              (pad "" np_thru_hole circle (at 0 0) (size 2 2) (drill 2) (layers "*.Cu"))))");
+    p.raw(R"((footprint "L:H2" (layer "F.Cu") (at 60 60)
+              (pad "" np_thru_hole oval (at 0 0) (size 4 1) (drill oval 4 1) (layers "*.Cu"))))");
+    const auto body = creep_body(read_board(p.str()), 1000);
+    REQUIRE(body.outlines.size() == 3);
+    REQUIRE(body.holes.size() == 4);
+    const auto outer = outline_around(body, {5 * MM, 5 * MM});
+    const auto island = outline_around(body, {50 * MM, 50 * MM});
+    const auto other = outline_around(body, {130 * MM, 20 * MM});
+    REQUIRE(body.holes[outer].size() == 1);
+    CHECK(body.holes[outer][0].r == Approx(40 * MM));
+    REQUIRE(body.holes[island].size() == 2);
+    CHECK(body.holes[island][0].poly.size() == 4);
+    CHECK(body.holes[island][1].r == Approx(0.5 * MM));
+    REQUIRE(body.holes[other].size() == 1);
+    CHECK(body.holes[other][0].r == Approx(MM));
+    CHECK(outline_around(body, {105 * MM, 5 * MM}) == body.outlines.size());
+    CHECK(body.holes.back().empty());
 }
 
 TEST_CASE("creepage: floating copper with no net is not one conductor", "[creepage][drc][review]") {

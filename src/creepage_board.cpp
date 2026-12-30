@@ -193,47 +193,61 @@ CreepBody creep_body(const Board& b, double max_error) {
         if (loops[j].circle) return length(p - loops[j].c) < loops[j].r;
         return fine[j].size() >= 3 && inside(fine[j], p);
     };
+    // Probe a point on the boundary. The centre of a round cutout can be on an island.
+    auto probe = [&](std::size_t i) {
+        return loops[i].circle ? polar(loops[i].c, loops[i].r, 0) : loops[i].runs.front().a;
+    };
+    std::vector<std::size_t> depth(loops.size());
     for (std::size_t i = 0; i < loops.size(); ++i) {
-        const Vec probe = loops[i].circle ? polar(loops[i].c, loops[i].r, 0) : loops[i].runs.front().a;
-        int depth = 0;
+        const Vec p = probe(i);
         for (std::size_t j = 0; j < loops.size(); ++j)
-            if (j != i && holds(j, probe)) ++depth;
-        const bool outer = depth % 2 == 0;
+            if (j != i && holds(j, p)) ++depth[i];
+    }
+    // Collect all material regions before assigning their children, in any file order.
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+        if (depth[i] % 2 != 0) continue;
         if (loops[i].circle) {
-            if (outer) {
-                Run full;
-                full.arc = true;
-                full.c = loops[i].c;
-                full.r = loops[i].r;
-                full.a = full.b = polar(full.c, full.r, 0);
-                full.turn = 2 * kPi;
-                body.outlines.push_back(chord_loop({full}, true, body.outline_beziers.emplace_back()));
-            } else {
-                body.holes.push_back({loops[i].c, loops[i].c, loops[i].r, {}, creep::kicad::cutout_polygon(loops[i].c, loops[i].r, max_error), max_error});
-            }
-            continue;
+            Run full;
+            full.arc = true;
+            full.c = loops[i].c;
+            full.r = loops[i].r;
+            full.a = full.b = probe(i);
+            full.turn = 2 * kPi;
+            fine[i] = chord_loop({full}, true, loops[i].beziers);
         }
-        std::vector<Vec> poly = outer ? fine[i] : chord_loop(loops[i].runs, false, loops[i].beziers);  // fine[i] is still needed for later loops
-        if (poly.size() < 3) continue;
-        if (outer) {
-            body.outlines.push_back(std::move(poly));
-            body.outline_beziers.push_back(std::move(loops[i].beziers));
+        if (fine[i].size() < 3) continue;
+        body.outlines.push_back(std::move(fine[i]));
+        body.outline_beziers.push_back(std::move(loops[i].beziers));
+        body.outline_depth.push_back(depth[i]);
+    }
+    body.holes.resize(body.outlines.size() + 1);
+    auto holes_at = [&](Vec p) -> auto& {
+        return body.holes[body.outlines.size() == 1 ? 0 : outline_around(body, p)];
+    };
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+        if (depth[i] % 2 == 0) continue;
+        auto& holes = holes_at(probe(i));
+        if (loops[i].circle) {
+            holes.push_back({loops[i].c, loops[i].c, loops[i].r, {}, creep::kicad::cutout_polygon(loops[i].c, loops[i].r, max_error), max_error});
         } else {
-            body.holes.push_back({{}, {}, 0, std::move(poly)});
-            body.holes.back().beziers = std::move(loops[i].beziers);
+            auto poly = chord_loop(loops[i].runs, false, loops[i].beziers);
+            if (poly.size() < 3) continue;
+            holes.push_back({{}, {}, 0, std::move(poly)});
+            holes.back().beziers = std::move(loops[i].beziers);
         }
     }
-    // Unplated holes go through the board.
     for (const Pad& p : b.pads)
         if (p.attr == PadAttr::NPTH && p.has_hole())
-            body.holes.push_back({p.hole.a, p.hole.b, p.hole.radius, {}, creep::kicad::hole_polygon(p.hole.a, p.hole.b, p.hole.radius, max_error), max_error});
+            holes_at(p.hole.a).push_back({p.hole.a, p.hole.b, p.hole.radius, {}, creep::kicad::hole_polygon(p.hole.a, p.hole.b, p.hole.radius, max_error), max_error});
     return body;
 }
 
-const std::vector<Vec>* outline_around(const CreepBody& body, Vec p) {
-    for (const auto& o : body.outlines)
-        if (inside(o, p)) return &o;
-    return nullptr;
+std::size_t outline_around(const CreepBody& body, Vec p) {
+    const std::size_t count = body.outlines.size();
+    std::size_t best = count;
+    for (std::size_t i = 0; i < count; ++i)
+        if ((best == count || body.outline_depth[i] > body.outline_depth[best]) && inside(body.outlines[i], p)) best = i;
+    return best;
 }
 
 void add_pieces(const CoreShape& s, int face, std::vector<creep::Piece>& out) {

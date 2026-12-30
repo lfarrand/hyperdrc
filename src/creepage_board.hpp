@@ -16,14 +16,14 @@ namespace hd {
 constexpr double kChordError = 100;  // nm: how far a chord may stray from its arc
 
 struct CreepBody {
-    // Closed outline loops that aren't inside another (the board, or several boards on one
-    // panel), each a polygon whose arcs are chorded outside the board.
+    // Even depths enclose board material, including islands inside cutouts.
     std::vector<std::vector<Vec>> outlines;
+    std::vector<std::size_t> outline_depth;
     // Per outline, which edges are Bezier chords (empty for an ordinary loop).
     std::vector<std::vector<bool>> outline_beziers;
-    // Holes through the board: Edge.Cuts loops inside an outline (polygons chorded inside the
-    // cutout, or round holes), and unplated holes and slots.
-    std::vector<creep::Obstacle> holes;
+    // Each outline owns its direct cutouts and unplated drills. The last entry is
+    // for the unbounded surface outside all outlines (also for an open board).
+    std::vector<std::vector<creep::Obstacle>> holes;
     // Outline pieces that didn't join up into loops (an open outline): the body is then
     // unbounded, which can only shorten paths.
     int open_pieces = 0;
@@ -31,8 +31,8 @@ struct CreepBody {
 
 CreepBody creep_body(const Board& b, double max_error);
 
-// The outline in `body` around point p (the first containing it), or null.
-const std::vector<Vec>* outline_around(const CreepBody& body, Vec p);
+// Index of the innermost outline around p, or body.outlines.size() outside all boards.
+std::size_t outline_around(const CreepBody& body, Vec p);
 
 // Copper as engine pieces on `face`: a point or segment core with its radius is a capsule, an
 // arc a run of capsules over its chords (grown by their sagitta), a polygon one piece per

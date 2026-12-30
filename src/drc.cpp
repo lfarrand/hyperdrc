@@ -3749,6 +3749,14 @@ struct Checker {
         // where it is, not one conductor across the board.
         std::vector<std::pair<std::size_t, std::size_t>> floats;
     };
+    // A single-face sheet always uses face 0. Use its board layer so that a piece
+    // has the same key there and on the sheet that joins both faces.
+    auto float_key(const CreepSheet& sheet, const CreepCopper& c) const {
+        const bool unplated = c.ref.kind == ItemKind::Pad && board.pads[static_cast<std::size_t>(c.ref.index)].attr == PadAttr::NPTH;
+        const int layer = unplated ? sheet.layers[static_cast<std::size_t>(c.piece.face)] : -1;
+        return std::make_tuple(static_cast<int>(c.ref.kind), c.ref.index, layer);
+    }
+
     struct CreepStats {
         std::size_t pairs = 0;     // net pairs within the largest creepage of each other
         std::size_t searches = 0;  // engine runs
@@ -4078,13 +4086,15 @@ struct Checker {
             for (auto& list : s.nets)
                 std::stable_sort(list.begin(), list.end(), [&](const CreepCopper& x, const CreepCopper& y) {
                     const std::string &ux = uuid_of(x.ref), &uy = uuid_of(y.ref);
-                    return ux != uy ? ux < uy : ref_key(x.ref) < ref_key(y.ref);  // an item's pieces together
+                    if (ux != uy) return ux < uy;
+                    if (!kicad_mode && &list == &s.nets[0]) return float_key(s, x) < float_key(s, y);
+                    return ref_key(x.ref) < ref_key(y.ref);
                 });
             if (kicad_mode) continue;
             const auto& none = s.nets[0];
             for (std::size_t i = 0; i < none.size();) {
                 std::size_t j = i + 1;
-                while (j < none.size() && ref_key(none[j].ref) == ref_key(none[i].ref)) ++j;
+                while (j < none.size() && float_key(s, none[j]) == float_key(s, none[i])) ++j;
                 s.floats.emplace_back(i, j);
                 i = j;
             }
@@ -4152,13 +4162,13 @@ struct Checker {
         for (std::size_t n = 0; n < nn; ++n)
             if (has[n] && net_box[n].minx > net_box[n].maxx) net_box[n] = {0, 0, 0, 0};
         // The physical model: floating items (no net) are conductors of their own, numbered
-        // after the nets, the same item the same number on every sheet.
-        std::map<std::tuple<int, int>, std::size_t> float_id;
+        // after the nets. Copper on opposite faces of an unplated drill is separate.
+        std::map<std::tuple<int, int, int>, std::size_t> float_id;
         std::vector<BBox> float_box;
         std::vector<std::vector<std::size_t>> sheet_floats(sheets.size());  // per sheet, its floats' ids
         for (std::size_t si = 0; si < sheets.size(); ++si)
             for (const auto& [i, j] : sheets[si].floats) {
-                const auto [it, fresh] = float_id.try_emplace(ref_key(sheets[si].nets[0][i].ref), float_box.size());
+                const auto [it, fresh] = float_id.try_emplace(float_key(sheets[si], sheets[si].nets[0][i]), float_box.size());
                 if (fresh) float_box.push_back(empty_box());
                 for (std::size_t k = i; k < j; ++k) grow(float_box[it->second], sheets[si].nets[0][k].piece);
                 sheet_floats[si].push_back(it->second);
@@ -4195,8 +4205,7 @@ struct Checker {
         auto outline_of = [&](const creep::Piece& p) -> std::size_t {
             if (no == 1) return 0;
             const Vec probe = p.poly.size() >= 3 ? p.poly[0] : p.a;
-            const auto* o = outline_around(body, probe);
-            return o ? static_cast<std::size_t>(o - body.outlines.data()) : no;
+            return outline_around(body, probe);
         };
         // On a panel: per sheet and net, the outline of each piece, and those the net is in.
         const bool panel = no > 1;
@@ -4331,7 +4340,7 @@ struct Checker {
                     b.outline = body.outlines[oi];
                     b.outline_beziers = body.outline_beziers[oi];
                 }
-                b.obstacles = body.holes;
+                b.obstacles = body.holes[oi];
                 b.thickness = thickness;
                 b.barriers = sheet.barriers;
                 b.kicad = kicad_mode;

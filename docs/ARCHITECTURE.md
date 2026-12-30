@@ -1344,9 +1344,11 @@ rounds the centre of the resulting arc. Its centre can differ from the drill cen
 sides of a hole project onto a track, KiCad uses the first path length for both connections. For the physical model the sheets are
 the two outer faces joined, each inner layer, and, when a rule names layers or looks at the
 items (so the two faces can be asked different amounts), each outer face by itself as well.
-Copper with no net is one more net in KiCad's model; in the physical one each such item is a
-conductor of its own (a floating pad bridges where it is, and joins the faces only if it is
-on both), and a net is measured to the nearest floating item it can reach.
+KiCad's model groups all copper with no net into one net. The physical model
+measures the path to the nearest floating conductor. A plated through-hole
+pad connects the two faces. For a floating pad with an unplated hole, each
+face has a separate conductor. A path along the hole wall includes the
+board thickness. See `creep_floating_npth`.
 
 KiCad 10.0.9 includes Bezier edges in the board polygon for the midpoint test
 with its 100 nm tolerance. Neither `TransformEdgeToCreepShapes` nor
@@ -1361,17 +1363,25 @@ root of the squared distance between the selected points in double precision.
 The checker adds the step lengths in double precision and compares the sum
 with the full creepage minimum.
 
-Both models search through one `Network` per sheet and board outline, built at the largest
-target it serves, with one search per net to all its partners there. In KiCad's model, where a
-rule has a condition, the network is built at the largest creepage of all the rules, as in
-KiCad: which connections KiCad draws depends on that limit. On a panel a pair is
-searched within every outline that holds copper of both nets, the network holding only the
-copper inside that outline; copper outside every outline is searched unbounded. The witness
-items are the pieces the path starts and ends on (on the face it runs on; the lowest uuid of
-equally near ones). The value that applies is resolved for them (or for placeholder tracks
-when no rule is conditional) on the layer the path starts and ends on, or the larger of the
-two for a path from one outer face to the other, and a finding needs the path shorter than
-it, with one finding per item pair, as KiCad reports.
+Both models use one `Network` per sheet and board outline. Each network
+uses the largest target that applies to it. One search from each net finds
+the paths to all its partners. In KiCad's model, if a rule has a condition,
+the network uses the largest creepage of all the rules. This limit determines
+which connections KiCad makes.
+
+On a panel, each closed loop at an even depth encloses board material.
+Each loop at an odd depth is a cutout. Both models assign each copper
+piece, cutout and unplated drill to the innermost board that contains it.
+Thus a board inside a cutout has its own network and the enclosing cutout
+cannot block its paths. See `creep_nested_panel`. Each network searches
+only pairs with copper from both nets on that board. The search outside
+all panel outlines has no outer boundary.
+
+The witness items are the pieces at each end of the path on the applicable
+face. For equal distances, the lowest UUID wins. The checker resolves the
+rule for these items, or for placeholder tracks if no rule has a condition.
+For a path between faces, it uses the larger of the two limits. The checker
+reports one finding per item pair if the path is shorter than the limit.
 
 The reader calculates the layers and cut diameters for backdrills, tertiary
 drills, counterbores and countersinks. In KiCad's creepage model, `creep_sheets`

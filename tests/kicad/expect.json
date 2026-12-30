@@ -399,6 +399,13 @@
         "via_dangling/warning": 4
       }
     },
+    "creep_floating_npth": {
+      "why": "KiCad measures 0.25 mm from the front pad to copper around the unplated hole. The physical path between the two faces must include the hole wall.",
+      "kicad": {
+        "creepage/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 1
+      }
+    },
     "creep_gap": {
       "why": "a rule with no condition: KiCad resolves each net pair with placeholder tracks; 4.8 mm < 5 mm reported between DATA[0]/EN and DATA[0]/CLK, 7.8 mm not",
       "kicad": {
@@ -445,6 +452,12 @@
       "kicad": {
         "creepage/error": 1,
         "track_dangling/warning": 2
+      }
+    },
+    "creep_nested_panel": {
+      "why": "KiCad measures 4 mm between pads on a separate board inside the panel cutout.",
+      "kicad": {
+        "creepage/error": 1
       }
     },
     "creep_no_net": {

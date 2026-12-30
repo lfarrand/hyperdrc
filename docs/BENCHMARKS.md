@@ -1,5 +1,27 @@
 # Benchmarks
 
+## Physical creepage on panels and unplated pads, 2026-12-30
+
+We compared the Release build for items 126 and 127 with `5f07aab` on
+macOS arm64. Each of 12 runs used one thread on the 55 existing fixtures
+with a creepage rule. We alternated the order of the two builds. The median
+of the total time for the physical creepage stage increased from 327.25 ms
+to 327.46 ms (0.06%). Other jobs ran on the Mac during the test. The
+difference was smaller than the variation between runs.
+
+On `creep_floating_npth`, the path between opposite faces increased from
+0.5 mm to 2.1 mm. The 1.6 mm hole wall accounts for the difference.
+On `creep_nested_panel`, both models found the 4 mm path that the base
+build missed. KiCad 10.0.9 also reported 4 mm.
+
+We compared the macOS build with reports from Ubuntu x86-64 KiCad
+10.0.9 on 13 demos and 259 fixtures. All 7,597 findings in scope matched,
+with no misses, extras or severity differences. KiCad's limits left 233
+more findings outside the comparison. With macOS KiCad, both builds had
+two misses and 17 extra findings on `vme-wren` and five `zone_query`
+fixtures. The KiCad-model reports from both builds were identical on
+all 311 existing boards after removal of the run time and thread count.
+
 ## Batch 4 review fixes, 2026-12-29
 
 The Release build with the review fixes on `c352493` matched 7,511 findings
