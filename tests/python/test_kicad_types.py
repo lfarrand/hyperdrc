@@ -118,6 +118,24 @@ class MapTests(unittest.TestCase):
         self.assertEqual({n for n, e in self.data["types"].items() if not e.get("in_project", True)},
                          {"padstack_invalid", "generic_error", "generic_warning", "via_diameter", "assertion_failure"})
 
+    def test_every_checked_type_has_a_declared_reach(self):
+        import re
+        with open(os.path.join(ROOT, "include", "hd", "drc.hpp"), encoding="utf-8") as f:
+            hdr = f.read()
+        vt_map = dict(re.findall(r'inline constexpr const char\*\s+(k\w+)\s*=\s*"([^"]+)"', hdr))
+        with open(os.path.join(ROOT, "src", "drc.cpp"), encoding="utf-8") as f:
+            src = f.read()
+        m = re.search(r"kCheckSpecs\s*=\s*\{\{(.*?)\}\};", src, re.DOTALL)
+        self.assertIsNotNone(m, "kCheckSpecs table missing in src/drc.cpp")
+        rows = re.findall(
+            r"\{\{vt::(k\w+)\s*,\s*CheckReach::(PairDistance|Net|FullBoard)\}\s*,\s*CheckGroup::(\w+)\}",
+            m.group(1),
+        )
+        names = [vt_map[sym] for sym, _, _ in rows]
+        self.assertEqual(len(names), len(set(names)), "duplicate finding type in kCheckSpecs")
+        self.assertEqual(sorted(names), sorted(bench.TYPES),
+                         "every checked type in tools/bench.py TYPES must declare its CheckReach in src/drc.cpp")
+
 
 class ValidateTests(TempCase):
     def test_good(self):

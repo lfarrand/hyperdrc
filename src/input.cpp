@@ -12,13 +12,20 @@
 
 namespace hd {
 
-std::string read_stream(std::FILE* in) {
+bool binary_input(std::FILE* in) {
+    if (!in) return false;
 #ifdef _WIN32
     // Text mode would turn CR LF into LF and stop at a control-Z. A process started without a
     // standard input has a negative file number, which _setmode must not be given.
     const int fd = _fileno(in);
-    if (fd < 0 || _setmode(fd, _O_BINARY) == -1) throw std::runtime_error("cannot read standard input");
+    return fd >= 0 && _setmode(fd, _O_BINARY) != -1;
+#else
+    return true;
 #endif
+}
+
+std::string read_stream(std::FILE* in) {
+    if (!binary_input(in)) throw std::runtime_error("cannot read standard input");
     // A pipe has no length: read parts of one size, then join them, releasing each. A buffer
     // that grows would hold up to twice the text (a large board is 85 MB).
     constexpr std::size_t kPart = std::size_t{1} << 20;

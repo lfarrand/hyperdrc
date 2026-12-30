@@ -56,6 +56,7 @@ public:
     bool has(std::string_view type) const;
     bool any(std::initializer_list<std::string_view> types) const;
     bool empty() const { return bits_.none(); }
+    bool operator==(const CheckSet& other) const { return bits_ == other.bits_; }
 
     // The item kinds that the selected checks read.
     Reads reads() const;

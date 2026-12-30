@@ -11,6 +11,9 @@
 
 namespace hd {
 
+// Preserve all input bytes (including CR LF and control-Z) on Windows.
+bool binary_input(std::FILE* in);
+
 // Everything from `in` to its end, byte for byte (on Windows the stream is put in binary
 // mode first). Throws std::runtime_error if reading fails.
 std::string read_stream(std::FILE* in);

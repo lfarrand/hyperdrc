@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
-project(hyperdrc VERSION 0.1.0 DESCRIPTION "HyperDRC: high-performance design rule checking for KiCad" LANGUAGES CXX)
+project(hyperdrc VERSION 0.1.0 DESCRIPTION "HyperDRC: high-performance design rule checking for KiCad" LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +21,7 @@ endif()
 
 # KiCad 10.0.9 has its own copy of Clipper2 2.0.1. Only use paths with straight edges.
 set(clipper_dir third_party/clipper2/Clipper2Lib)
-add_library(hd_clipper2 STATIC
+add_library(hd_clipper2 OBJECT
   ${clipper_dir}/src/clipper.engine.cpp
   ${clipper_dir}/src/clipper.offset.cpp
 )
@@ -28,15 +32,33 @@ if(MSVC)
 else()
   target_compile_options(hd_clipper2 PRIVATE -include iterator -ffp-contract=off)
 endif()
+set_target_properties(hd_clipper2 PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+)
 
-# The coverage gate needs counters even for modules that only the tests use.
-# A static archive would leave polyset.cpp out of the checker.
-if(HD_COVERAGE)
-  set(hd_core_type OBJECT)
-else()
-  set(hd_core_type STATIC)
-endif()
-add_library(hd_core ${hd_core_type}
+find_package(Threads REQUIRED)
+
+function(hd_apply_warnings target)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+    if(HD_WERROR)
+      target_compile_options(${target} PRIVATE /WX)
+    endif()
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    # No fused multiply-add contraction: ARM compilers contract by default, which changes
+    # rounding. Results must be identical on every platform.
+    target_compile_options(${target} PRIVATE -ffp-contract=off)
+    if(HD_WERROR)
+      target_compile_options(${target} PRIVATE -Werror)
+    endif()
+  endif()
+endfunction()
+
+add_library(hd_core_obj OBJECT
   src/file_text.cpp
   src/scan.cpp
   src/sexpr.cpp
@@ -63,7 +85,6 @@ add_library(hd_core ${hd_core_type}
   src/length.cpp
   src/dangling.cpp
   src/diffpair.cpp
-
   src/via_centre.cpp
   src/kicad_int.cpp
   src/kicad_collide.cpp
@@ -86,39 +107,123 @@ add_library(hd_core ${hd_core_type}
   src/creepage.cpp
   src/report.cpp
   src/kicad_report.cpp
+  src/check_runner.cpp
   src/cli.cpp
 )
-target_include_directories(hd_core PUBLIC include PRIVATE src)
-find_package(Threads REQUIRED)
-target_link_libraries(hd_core PUBLIC Threads::Threads PRIVATE hd_clipper2)
-
+target_include_directories(hd_core_obj PUBLIC include PRIVATE src)
+target_include_directories(hd_core_obj SYSTEM PRIVATE ${clipper_dir}/include)
+set_target_properties(hd_core_obj PROPERTIES
+  POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+)
 if(MSVC)
-  target_compile_options(hd_core PRIVATE /W4 /permissive- /utf-8)
   # Keep the new module strict even while item 119 tracks older MSVC warnings.
   set_source_files_properties(src/polyset.cpp PROPERTIES COMPILE_OPTIONS "/WX;/fp:precise")
-  target_compile_definitions(hd_core PRIVATE _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
-  if(HD_WERROR)
-    target_compile_options(hd_core PRIVATE /WX)
+endif()
+hd_apply_warnings(hd_core_obj)
+
+# The coverage gate needs counters even for modules that only the tests use.
+# A static archive would leave polyset.cpp and capi.cpp out of the checker.
+if(NOT WIN32)
+  # Share one compiled capi.cpp object between the static and shared C API
+  # libraries so coverage builds only emit one capi.cpp.gcno.
+  add_library(hd_capi_obj OBJECT src/capi.cpp)
+  target_include_directories(hd_capi_obj PUBLIC include PRIVATE src)
+  target_compile_definitions(hd_capi_obj PRIVATE HD_CAPI_EXPORTS)
+  set_target_properties(hd_capi_obj PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+  )
+  hd_apply_warnings(hd_capi_obj)
+endif()
+
+if(HD_COVERAGE)
+  add_library(hd_core INTERFACE)
+  target_sources(hd_core INTERFACE $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
+  if(TARGET hd_capi_obj)
+    target_sources(hd_core INTERFACE $<TARGET_OBJECTS:hd_capi_obj>)
   endif()
+  target_include_directories(hd_core INTERFACE include src)
+  target_link_libraries(hd_core INTERFACE Threads::Threads)
 else()
-  target_compile_options(hd_core PRIVATE -Wall -Wextra -Wpedantic)
-  # No fused multiply-add contraction: ARM compilers contract by default, which changes
-  # rounding. Results must be identical on every platform.
-  target_compile_options(hd_core PRIVATE -ffp-contract=off)
-  if(HD_WERROR)
-    target_compile_options(hd_core PRIVATE -Werror)
+  add_library(hd_core STATIC $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
+  target_include_directories(hd_core PUBLIC include PRIVATE src)
+  target_link_libraries(hd_core PUBLIC Threads::Threads)
+endif()
+
+# Self-contained C API libraries: static (libhyperdrc.a / hyperdrc_static.lib)
+# and shared (libhyperdrc.so / libhyperdrc.dylib / libhyperdrc.dll).
+if(TARGET hd_capi_obj)
+  set(hd_capi_src $<TARGET_OBJECTS:hd_capi_obj>)
+else()
+  set(hd_capi_src src/capi.cpp)
+endif()
+
+add_library(hd_capi_static STATIC ${hd_capi_src} $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
+target_include_directories(hd_capi_static PUBLIC include PRIVATE src)
+target_link_libraries(hd_capi_static PUBLIC Threads::Threads)
+target_compile_definitions(hd_capi_static PUBLIC HD_CAPI_STATIC)
+set_target_properties(hd_capi_static PROPERTIES
+  LINKER_LANGUAGE CXX
+  POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+)
+if(WIN32)
+  set_target_properties(hd_capi_static PROPERTIES OUTPUT_NAME hyperdrc_static)
+  hd_apply_warnings(hd_capi_static)
+else()
+  set_target_properties(hd_capi_static PROPERTIES OUTPUT_NAME hyperdrc)
+endif()
+
+if(NOT HD_FUZZ)
+  add_library(hd_capi SHARED ${hd_capi_src} $<TARGET_OBJECTS:hd_core_obj> $<TARGET_OBJECTS:hd_clipper2>)
+  target_include_directories(hd_capi PUBLIC include PRIVATE src)
+  target_link_libraries(hd_capi PRIVATE Threads::Threads)
+  set_target_properties(hd_capi PROPERTIES
+    LINKER_LANGUAGE CXX
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}
+  )
+  if(WIN32)
+    target_compile_definitions(hd_capi PRIVATE HD_CAPI_EXPORTS)
+    set_target_properties(hd_capi PROPERTIES OUTPUT_NAME libhyperdrc)
+    hd_apply_warnings(hd_capi)
+  else()
+    set_target_properties(hd_capi PROPERTIES OUTPUT_NAME hyperdrc)
   endif()
 endif()
 
 if(HD_COVERAGE AND NOT MSVC)
   # Atomic counters: the checker is multithreaded, and racy counters give gcovr negative hits.
-  target_compile_options(hd_core PUBLIC --coverage -O0 -g -fprofile-update=atomic)
-  target_link_options(hd_core PUBLIC --coverage)
+  target_compile_options(hd_core_obj PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+  if(TARGET hd_capi_obj)
+    target_compile_options(hd_capi_obj PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+  else()
+    target_compile_options(hd_capi_static PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+    if(TARGET hd_capi)
+      target_compile_options(hd_capi PRIVATE --coverage -O0 -g -fprofile-update=atomic)
+    endif()
+  endif()
+  target_compile_options(hd_core INTERFACE --coverage -O0 -g -fprofile-update=atomic)
+  target_link_options(hd_core INTERFACE --coverage)
+  target_link_options(hd_capi_static PUBLIC --coverage)
+  if(TARGET hd_capi)
+    target_link_options(hd_capi PRIVATE --coverage)
+  endif()
 endif()
 
 add_executable(hyperdrc src/main.cpp)
 target_link_libraries(hyperdrc PRIVATE hd_core)
-install(TARGETS hyperdrc RUNTIME DESTINATION bin)
+install(TARGETS hyperdrc hd_capi_static RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)
+if(TARGET hd_capi)
+  install(TARGETS hd_capi LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
+endif()
+install(FILES include/hd/capi.h DESTINATION include/hd)
 
 # Developer tool, not installed: dumps the pads as read (tests/kicad/check_pads.py).
 add_executable(hd_dump_pads tools/dump_pads.cpp)
@@ -139,11 +244,21 @@ if(HD_LTO)
   if(NOT HD_IPO_SUPPORTED)
     message(FATAL_ERROR "HD_LTO=ON requires IPO/LTO support: ${HD_IPO_OUTPUT}")
   endif()
-  set_property(TARGET hd_core hyperdrc hd_dump_pads polyset_compare hd_length_probe PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+  set(hd_lto_targets hd_core_obj hd_clipper2 hd_capi_static hyperdrc hd_dump_pads polyset_compare hd_length_probe)
+  if(TARGET hd_capi_obj)
+    list(APPEND hd_lto_targets hd_capi_obj)
+  endif()
+  if(NOT HD_COVERAGE)
+    list(APPEND hd_lto_targets hd_core)
+  endif()
+  if(TARGET hd_capi)
+    list(APPEND hd_lto_targets hd_capi)
+  endif()
+  set_property(TARGET ${hd_lto_targets} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
 if(HD_BUILD_TESTS)
-  target_compile_definitions(hd_core PRIVATE HD_RULE_REFERENCE)
+  target_compile_definitions(hd_core_obj PRIVATE HD_RULE_REFERENCE)
   enable_testing()
   find_package(Catch2 3 QUIET)
   if(NOT Catch2_FOUND)
@@ -160,7 +275,17 @@ if(HD_FUZZ)
   endif()
   # The library must be instrumented too, for coverage-guided fuzzing and the sanitizers.
   target_compile_options(hd_clipper2 PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
-  target_compile_options(hd_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
-  target_link_options(hd_core PUBLIC -fsanitize=address,undefined)
+  target_compile_options(hd_core_obj PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+  if(TARGET hd_capi_obj)
+    target_compile_options(hd_capi_obj PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+  else()
+    target_compile_options(hd_capi_static PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+  endif()
+  if(HD_COVERAGE)
+    target_link_options(hd_core INTERFACE -fsanitize=address,undefined)
+  else()
+    target_link_options(hd_core PUBLIC -fsanitize=address,undefined)
+  endif()
+  target_link_options(hd_capi_static PUBLIC -fsanitize=address,undefined)
   add_subdirectory(fuzz)
 endif()

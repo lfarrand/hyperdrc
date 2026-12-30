@@ -36,6 +36,14 @@ edit. This file holds the standing rules. What to build next is in
   that can change its findings. The steps are in
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#add-a-check). A type alone (`--only`) must give the
   findings of a full run.
+- **Declared reach for incremental checks.** Every checked finding type must declare its
+  reach (`CheckReach::PairDistance`, `CheckReach::Net`, or `CheckReach::FullBoard`) in
+  `finding_reaches()` (`src/drc.cpp`) in the same pull request. The incremental engine uses
+  only this table to decide which cached findings to reuse and which checks to run again, and
+  treats any unknown type as `FullBoard`. Add local edit-sequence steps in
+  `tests/test_incremental.cpp` that create and clear the new finding type and verify
+  byte-identical incremental and fresh reports (`tests/python/test_kicad_types.py` and
+  `tests/test_incremental.cpp` fail if a checked type has no reach or no edit-sequence coverage).
 - **KiCad's behaviour is the specification.** Read it from KiCad's source at the tag CI
   compares against (10.0.9), not from `master` and not from the
   documentation. A review finding that KiCad's behaviour contradicts is closed by a fixture
@@ -278,8 +286,8 @@ edit. This file holds the standing rules. What to build next is in
   thing in it, or the tests after it never run there (they did in `test_tools.py`).
 - The `mps-board` job once ended green for a day without a token, having checked nothing.
   Since item 2 of the plan it runs only when `mps-token` finds `MPS_REPO_TOKEN` (otherwise it
-  shows as skipped). A rejected token fails the job. Its comparison and creepage
-  steps use `continue-on-error`. Check both results. A skipped or incomplete check
+  shows as skipped). A rejected token fails the job. Its comparison, creepage and
+  one-track edit steps use `continue-on-error`. Check all three results. A skipped or incomplete check
   does not count as a pass.
 - On 2026-11-17 Actions failed to start for an hour (`startup_failure`) and commits were
   merged without a verdict. If runs do not start, stop and say so.
