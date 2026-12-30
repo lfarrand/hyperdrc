@@ -130,6 +130,8 @@ struct Violation {
     bool hole_first = false;  // hole_clearance: reverse the pair for KiCad's copper-first report
     std::string severity = "error";  // from the rules: "error" or "warning"
     int rule = -1;                   // the custom rule that set the requirement (index), or -1
+    // Keep the two net-tie part indices in existing alignment gaps. See exempt below.
+    int tie_ord1 = 0;
     // Else the implicit rule's name, when it has one ("keepout area 'x'"). An assertion failure:
     // the rule and its expression.
     std::string rule_label;
@@ -147,11 +149,13 @@ struct Violation {
     int part = 0;                    // counts the findings with the same items and type, from 1
     int ignored_spokes = 0;  // spokes to a fill connected to this pad alone
     // Inside run_drc only: two parts that meet where a net tie allows it. It decides for the pair
-    // when nothing of the pair is closer; never in the result.
+    // when nothing of the pair is closer (or earlier in SHAPE_COMPOUND order at equal distance);
+    // never in the result.
     bool exempt = false;
     // Only while checking: near a bore, where KiCad doesn't look (see DrcResult), and the copper
     // layers it is on (bit i is Board::copper_layers[i]).
     bool unreported = false;
+    int tie_ord2 = 0;
     std::uint64_t layers = 0;
     // Excluded in the project file, or by a custom rule with (severity exclusion). Such a finding
     // is not a violation: KiCad does not count it and does not fail for it.
@@ -174,9 +178,12 @@ struct DrcOptions {
     bool creepage = true;
     // KiCad's model of creepage instead of the physical one: each copper layer alone, only
     // the two nets' copper, track centre lines blocking paths. The physical one (default)
-    // joins the outer faces over the board's walls and crosses other copper for free, so it is
-    // never longer.
+    // joins the outer faces over the board's walls and crosses other copper for free. It goes
+    // around a straight slot at the minimum width. KiCad can cross at equality.
     bool creepage_kicad = false;
+    // With creepage_kicad: use Rules::min_groove_width, as KiCad does only when its advanced option
+    // EnableCreepageSlot is on.
+    bool creepage_kicad_groove = false;
     // For the tests: the reference that the per-item margins are compared with. Every box is
     // grown by half of the largest distance any rule can require, and no pair is refused by its
     // boxes. Slower, with the same findings; only `pairs_tested` differs.
@@ -237,6 +244,9 @@ struct DrcResult {
     // KiCad's model: arc tracks (and custom pads' arcs) within reach of a curved board edge or
     // hole, which KiCad joins in a way HyperDRC doesn't reproduce: creepage not fully checked.
     std::size_t creepage_arcs_unchecked = 0;
+    // Malformed outlines or overlapping cutouts that the physical model cannot represent
+    // (an island of board material or curved walls on a two-sided board).
+    std::size_t creepage_outlines_unchecked = 0;
     // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     bool thermals_unchecked = false;
@@ -271,6 +281,11 @@ struct DrcResult {
     // KiCad's, where a bore and a pad that isn't round are too close in size to say if KiCad
     // counts the pad as gone.
     std::size_t creepage_bores_unchecked = 0;
+    // For creepage_kicad_groove, the searches for which KiCad's Linux and macOS builds do not get the
+    // same distance (the shorter one is used). For either model, why the width was not used, or not in
+    // full, on this board (empty: it was). In both cases creepage is not fully checked.
+    std::size_t creepage_groove_unsettled = 0;
+    std::string creepage_groove_unchecked;
     std::optional<std::string> baseline;  // the report that mark_known compared the findings with
 };
 

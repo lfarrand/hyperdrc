@@ -1,0 +1,6 @@
+(version 1)
+(rule "assert_pos" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 110mm && A.Start_Y == 10mm && A.End_Y == 50mm && A.Radius == 20mm && A.Line_Width == 0.05mm") (constraint assertion "A.Position_Y == 31mm"))
+(rule "assert_neg" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 20mm && A.Start_Y == 50mm && A.End_Y == 10mm && A.Radius == 20mm") (constraint assertion "A.Position_Y == 31mm"))
+(rule "assert_full" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 25mm && A.Position_Y == 20mm && A.Start_X == 27mm && A.End_X == 27mm") (constraint assertion "A.Radius == 3mm"))
+(rule "assert_fp" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 95mm && A.Position_Y == 40mm && A.Start_X == 93mm && A.Start_Y == 40mm && A.End_X == 95mm && A.End_Y == 38mm && A.Line_Width == 0.1mm") (constraint assertion "A.Radius == 3mm"))
+(rule "custom_edge" (condition "A.Type == 'Graphic' && A.Shape == 'Arc' && A.Position_X == 110mm && A.Line_Width == 0mm") (constraint edge_clearance (min 1.0mm)))

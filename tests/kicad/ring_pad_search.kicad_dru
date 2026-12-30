@@ -1,0 +1,2 @@
+(version 1)
+(rule filled (condition "A.NetName == 'N*'") (constraint clearance (min 0.5mm)))

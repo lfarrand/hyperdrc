@@ -474,8 +474,11 @@ TEST_CASE("exclusions: KiCad puts the marker of a direct path on the later net",
     };
     const auto left = pad(1, 55, "1"), right = pad(2, 59, "2");
     const auto exact = text("creepage", 58500000, 35000000, id(2), id(1));
-    for (bool kicad : {false, true}) {
+    for (const auto& [kicad, groove] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}}) {
+        CAPTURE(groove);
         c.opt.creepage_kicad = kicad;
+        c.opt.creepage_kicad_groove = groove;
+        c.rules.min_groove_width = groove ? 30000 : 0;
         for (bool reverse : {false, true}) {
             CAPTURE(kicad, reverse);
             Pcb p;
@@ -492,6 +495,8 @@ TEST_CASE("exclusions: KiCad puts the marker of a direct path on the later net",
             }
         }
     }
+    c.opt.creepage_kicad_groove = false;
+    c.rules.min_groove_width = 0;
     auto uncertain = [&](const Pcb& p) {
         const auto r = c.run(p, {exact});
         CHECK(r.exclusions_unconfirmed == 1);
@@ -726,11 +731,13 @@ TEST_CASE("exclusions: an equal path can end on a different pad", "[exclusions][
     const auto dru = hd::test::read_file(board.parent_path() / "exclusion_creepage_tie.kicad_dru");
     rules.custom = std::make_shared<RuleFile>(parse_rule_file(dru, {{"F.Cu"}, {"B.Cu"}}));
     REQUIRE(rules.exclusions.size() == 2);
-    for (bool kicad : {false, true}) {
-        CAPTURE(kicad);
+    for (const auto& [kicad, groove] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}}) {
+        CAPTURE(kicad, groove);
         DrcOptions opt;
         opt.threads = 1;
         opt.creepage_kicad = kicad;
+        opt.creepage_kicad_groove = groove;
+        rules.min_groove_width = groove ? 30000 : 0;
         const auto all = run_drc(b, rules, opt);
         REQUIRE(all.violations.size() == 1);
         const Violation& v = all.violations.front();

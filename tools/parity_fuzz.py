@@ -32,6 +32,9 @@ faulty padstacks, footprint types and net ties on most boards without pours.
 It adds a via count rule to one board in eight.
 On each board it joins copper of one net end to end through tracks, arcs, pads, vias and zones,
 or almost (what dangles).
+About one board in four has a minimum groove width, with
+narrow cutouts, holes and slots between copper of two nets; both checkers then use the width
+(bench.groove_width).
 
 Half the boards also have groups of footprints with courtyards below the board: good, open,
 crossing and missing ones, near a threshold. Every project sets track_not_centered_on_via to
@@ -58,7 +61,6 @@ The issue command needs GITHUB_TOKEN.
 import argparse
 import concurrent.futures
 from datetime import date, datetime, timezone
-import functools
 import json
 import math
 import os
@@ -287,6 +289,7 @@ class Gen:
         self.pair = None          # the clearance (nm) that its rules on pairs ask for (pair_rules())
         self.graphic_arc = False
         self.shape = None         # a generator of its own when the board has track shape rules (shape_rules())
+        self.mixed_joint = False
         self.class_r = None       # draws the footprints' component classes, on boards that have them
         self.parts = []           # (index of the item, reference, [(pad number, net)]) of each footprint
         self.reserve_for_pads = False  # KiCad rewrites faulty pads when it refills zones
@@ -567,6 +570,13 @@ class Gen:
         x, y = self.cell()
         lay, net = r.choice(self.c.copper()), r.choice(self.netnames)
         other = net if r.random() < 0.9 else r.choice(self.netnames)
+        # Keep one mixed joint (103941488). With two, KiCad must pick both
+        # nets the same way in one run (104085100). A nearby pad can miss
+        # the tracks, so count the joint even when we draw a pad later.
+        if self.mixed_joint:
+            other = self.padless_net2(net, other, True)
+        elif net and other and net != other:
+            self.mixed_joint = True
         grid = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
         how = r.choice(["grid", "grid", "near", "any"])
         L = r.choice([400000, 800000, 1500000])
@@ -1758,7 +1768,7 @@ class Gen:
                                   "footprint": "error" if self.c.seed % 2 else "warning"})
         self.m_odd_pads(r)
         untyped_assertion = any("constraint assertion" in d and '(condition "A.Type ==' not in d for d in self.c.dru)
-        if not self.creepage and not untyped_assertion:
+        if not self.creepage and self.groove_rng() is None and not untyped_assertion:
             for _ in range(r.randint(1, 2)):
                 self.m_net_tie(r)
 
@@ -2115,7 +2125,8 @@ class Gen:
             # Half of them as one rectangle with a corner radius: the same outline. Drawn from a
             # generator of its own, so the other items of each board stay what they were (the
             # numbers of the footprints change).
-            if self.extended and random.Random(self.c.seed * 2654435761 + 101).random() < 0.5:
+            # The groove check needs the separate sides and arcs.
+            if self.extended and self.groove_rng() is None and random.Random(self.c.seed * 2654435761 + 101).random() < 0.5:
                 pieces = ['\t(gr_rect (start 0 0) (end %s %s) (radius %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
                     mm(W), mm(H), mm(R), stroke, uuid.uuid5(NAMESPACE, "%d/outline" % self.c.seed))]
             for piece in pieces:
@@ -2339,7 +2350,7 @@ class Gen:
         from a generator of their own, after everything else, so the other boards, and the other
         items on these, are what they were before graphics were generated."""
         r = random.Random(self.c.seed * 2654435761 + 10)
-        if self.creepage or r.random() < 0.5:
+        if self.creepage or self.groove_rng() is not None or r.random() < 0.5:
             return
         self.r = r
         for _ in range(r.choice([0, 0, 1, 2])):
@@ -2423,7 +2434,7 @@ class Gen:
         for _ in range(n_areas):
             self.m_area()
         self.project()
-        if self.extended and not self.creepage:  # creepage follows the outline: not over a broken one
+        if self.extended and not self.creepage and self.groove_rng() is None:  # creepage follows the outline: not over a broken one
             OutlineFaults(self).add()
         # Arc tracks on boards with creepage rules too: --creepage-kicad reproduces KiCad
         # 10.0.8's creepage from them (src/kicad_creep.cpp; docs/PLAN.md section 3).
@@ -2474,7 +2485,107 @@ class Gen:
         self.disabled_layers()
         if self.extended:
             self.pad_checks()
+            self.grooves()
         return self.c
+
+    # -- the minimum groove width --
+    def groove_rng(self):
+        # Keep the two track-angle regressions outside the nightly seed range.
+        # The groove generator can replace arcs and change the original track joints.
+        if self.c.seed in (312, 1506) or self.c.seed in NO_GROOVES:
+            return None
+        r = random.Random(self.c.seed * 2654435761 + 98)
+        return r if r.random() < 0.25 else None
+
+    def grooves(self):
+        """A minimum groove width on about a quarter of the boards, with cutouts, unplated holes and
+        slots about that wide between copper of two nets, and a creepage rule for them. Drawn from
+        a generator of its own after all the rest, so the other boards are what they were before.
+        The seeds of the nightly runs before this was added keep their boards too
+        (tools/parity_seeds.json)."""
+        r = self.groove_rng()
+        if r is None:
+            return
+        self.r = r      # the helpers draw from it: nothing else is generated after this
+        self.creepage = True
+        # hyperdrc says that creepage is not fully checked where a copper arc is near a round wall:
+        # a board has the one or the other.
+        self.round_grooves = r.random() < 0.7
+        if self.round_grooves or self.corner:
+            self.c.items[self.c.fixed:] = [i for i in self.c.items[self.c.fixed:] if "(gr_arc " not in i and not i.startswith("\t(arc ")]
+        g = r.choice(GROOVE_NM)
+        self.c.rules["min_groove_width"] = float(mm(g))
+        self.c.dru.append('(rule groove %s(constraint creepage (min %smm)))' % (
+            r.choice(["", "", '(condition "A.Net != B.Net") ']), mm(r.choice([800000, 1500000, 2500000]))))
+        for _ in range(r.randint(2, 5)):
+            self.m_groove(g)
+
+    def groove_size(self, g):
+        """A size for a groove: near the width that KiCad lets a path cross, or plainly not."""
+        passes = math.sqrt(g * g % 2 ** 32)     # KiCad compares with an int (kicad::groove_square)
+        near = int(passes) + self.pick([-9000, -2000, -600, 600, 2000, 9000])
+        return max(self.pick([near, near, near, 20000, g, 300000, 1000000]), 2000) // 2 * 2
+
+    def m_groove(self, g):
+        """One or two narrow openings, and copper of two nets on their two sides."""
+        cx, cy = self.cell()
+        stroke = '(stroke (width 0.05) (type default))'
+        x, edges = cx, 0
+        for _ in range(self.pick([1, 1, 2])):
+            s, half = self.groove_size(g), self.pick([300000, 700000, 1500000])
+            kind = self.pick(["rect", "circle", "stadium", "hole", "slot"]) if self.round_grooves else "rect"
+            y = cy + self.pick([0, 0, 137000, -412000])
+            # x after the first opening is its right edge plus the gap.
+            # Reserve the incoming half-width too (including a turned slot).
+            angle = self.pick([0, 0, 90, 33]) if kind in ("hole", "slot") else 0
+            radius = s // 2 if kind == "rect" else max(s // 2, 10000)
+            extent = radius + (round(half * math.sin(math.radians(angle))) if kind == "slot" else 0)
+            if edges:
+                x += extent
+            edges += 4 if kind == "stadium" else 1
+            if kind == "rect":
+                self.c.add('\t(gr_rect (start %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(x - s // 2), mm(y - half), mm(x + s // 2), mm(y + half), stroke, self.c.uuid()))
+            elif kind == "circle":
+                R = radius      # KiCad drops a circle that is smaller than its chord error
+                self.c.add('\t(gr_circle (center %s %s) (end %s %s) %s (fill no) (layer "Edge.Cuts") (uuid "%s"))' % (
+                    mm(x), mm(y), mm(x + R), mm(y), stroke, self.c.uuid()))
+            elif kind == "stadium":
+                R = radius
+                parts = ['(gr_line (start %s %s) (end %s %s)' % (mm(x + d * R), mm(y - d * half), mm(x + d * R), mm(y + d * half)) for d in (1, -1)]
+                parts += ['(gr_arc (start %s %s) (mid %s %s) (end %s %s)' % (
+                    mm(x - d * R), mm(y + d * half), mm(x), mm(y + d * (half + R)), mm(x + d * R), mm(y + d * half)) for d in (1, -1)]
+                # One item: a part of an outline is no outline, and the shrinker takes items out.
+                self.c.add("\n".join('\t%s %s (layer "Edge.Cuts") (uuid "%s"))' % (p, stroke, self.c.uuid()) for p in parts))
+            else:
+                s = max(s, 20000)
+                size = (s, s) if kind == "hole" else (s, s + 2 * half)
+                shape, drill = ("circle", mm(s)) if kind == "hole" else ("oval", "oval %s %s" % (mm(size[0]), mm(size[1])))
+                self.footprint("G%d" % len(self.c.items), (x, y), angle, False,
+                               [("", "np_thru_hole", shape, (0, 0), 0, self.pad_body(shape, size, "F", None, "np", drill))])
+            x += extent + self.pick([60000, 250000, 900000])
+        a, b = self.r.sample([n for n in self.netnames if n], 2)
+        layer = self.pick(["F.Cu", "F.Cu", "B.Cu"])
+        for net, side in ((a, -1), (b, 1)):
+            w = self.width()
+            edge = (cx if side < 0 else x) + side * (self.pick([150000, 400000, 900000]) + w / 2 + 500000 * (side < 0))
+            y = cy + self.pick([0, 0, 200000, -650000])
+            what = self.pick(["track", "track", "slant", "via", "pad"] + ([] if self.round_grooves or self.corner else ["arc", "arc"]))
+            # Of the edges too near a pad or a via KiCad tells one, the first of its index.
+            if what in ("via", "pad") and edges > 1:
+                edge += side * 900000
+            if what == "via":
+                self.via((edge + side * 200000, y), 450000, 200000, net)
+            elif what == "pad":
+                shape = self.pick(["rect", "circle", "roundrect", "oval"])
+                self.footprint("P%d" % len(self.c.items), (edge + side * 300000, y), self.pick([0, 0, 45, 201]), layer == "B.Cu",
+                               [("1", "smd", shape, (0, 0), 0, self.pad_body(shape, (500000, 500000 if shape == "circle" else 700000), layer[0], net))])
+            elif what == "arc":
+                R = 800000
+                self.arc((edge + side * R, y - R), (edge, y), (edge + side * R, y + R), w, layer, net)
+            else:
+                lean = 0 if what == "track" else self.r.randint(-300000, 300000)
+                self.track((edge, y - 500000), (edge + side * abs(lean), y + 500000), w, layer, net)
 
 
 class OutlineFaults:
@@ -2707,6 +2818,14 @@ def xy(p):
     return "%s %s" % (mm(p[0]), mm(p[1]))
 
 
+# Minimum groove widths (nm). KiCad compares squares in 32 bits (docs/USER_GUIDE.md), so a path
+# crosses 37551, 36678, 29865 and 37222 nm at most with the last four. A width for which its Linux
+# and macOS builds do not agree is not here: hyperdrc says that creepage is not fully checked then.
+GROOVE_NM = [20000, 46340, 100000, 200000, 500000, 2000000]
+# The seeds of the nightly runs before boards had a groove width.
+NO_GROOVES = range(100000000, 104100000)
+
+
 def fmt_angle(a):
     a = round(a, 3)
     return ("%g" % a) if a != int(a) else "%d" % int(a)
@@ -2797,6 +2916,8 @@ def write_corpus(folder, cli, runner=subprocess.run):
 # 104085100, two padless groups must agree at once. On glibc 2.39 a one-entry
 # cache with different mapping thresholds gave full matches. Also vary when
 # malloc releases heap space. Stop at the first full match.
+# Ubuntu 26.04 also needs the original allocator at some of the same
+# lengths (seed 0). Keep each distinct combination of length and settings.
 VARIANTS = [
     (1, {"tcache_count": 0, "mxfast": 0}),
     (2, {}),
@@ -2805,15 +2926,23 @@ VARIANTS = [
     (5, {"tcache_count": 1, "trim_threshold": 0}),
     (6, {}),
     (8, {"tcache_count": 1, "mmap_threshold": 16384}),
+    (8, {}),
+    (9, {}),
     (10, {"tcache_count": 1}),
     (12, {"tcache_count": 1, "mmap_threshold": 128}),
+    (12, {}),
     (15, {"tcache_count": 0}),
+    (17, {}),
     (21, {"tcache_count": 2}),
     (28, {}),
     (36, {"tcache_count": 1}),
+    (38, {}),
+    (40, {"tcache_count": 0, "mxfast": 0}),
     (45, {"tcache_count": 0, "mxfast": 0}),
     (49, {"tcache_count": 1, "mmap_threshold": 4096}),
+    (49, {"tcache_count": 2}),
     (60, {"tcache_count": 2}),
+    (62, {"tcache_count": 0, "mxfast": 0}),
     (80, {}),
     (110, {"tcache_count": 1}),
 ]
@@ -2879,7 +3008,7 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
         return {"status": "error", "error": "kicad: %s" % e, "signature": [["error", "kicad"]]}
     bench.fresh(hrep)
     # Creepage in KiCad's model, as bench.py compares it.
-    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", "--creepage-kicad", "--threads", "1"] + netlist,
+    p = runner([hyperdrc, "--input", board, "--report", hrep, "-q", "--all-track-errors", bench.creepage_model(board), "--threads", "1"] + netlist,
                capture_output=True, text=True)
     if p.returncode not in (0, 2, 3) or not os.path.exists(hrep):
         return {"status": "error", "error": "hyperdrc exit %s: %s" % (p.returncode, (p.stderr or "").strip()[-2000:]),
@@ -2996,8 +3125,7 @@ def kicad_variant(board, ours, cli, runner=subprocess.run, *, schematic=False):
             try:
                 copy = os.path.join(folder, os.path.basename(board))
                 given = ours if bench.exclude(os.path.splitext(copy)[0] + ".kicad_pro", ours) else None
-                bench.run_kicad(cli, copy, krep, functools.partial(runner, env=env),
-                                ("--schematic-parity",) if schematic else ())
+                bench.run_kicad(cli, copy, krep, runner, ("--schematic-parity",) if schematic else (), env=env)
                 kicad = bench.read_report(krep, kicad_board=board)
             except (OSError, RuntimeError, ValueError):
                 continue        # no answer from KiCad is not one that agrees

@@ -337,10 +337,9 @@ On 2026-12-30, an audit checked all 52 pull requests (#1 to #61) and all 3 issue
   pull request #60 (run `52515638958`, job `162472048041`, steps 13 and 20, 62 s and
   61 s). This change removes the duplicate `fuzz_courtyard` step in
   `.github/workflows/ci.yml`.
-- **Pull request #16 has two live creepage defects.** Unplated floating-pad copper
-  still joins front and back faces in `src/drc.cpp` (item 126). Material islands
-  nested inside another board's cutout still lose valid paths in
-  `src/creepage_board.cpp` and `src/drc.cpp` (item 127). The other two open threads
+- **The audit found two creepage defects from pull request #16 on `5f07aab`.**
+  Item 126 separates floating copper on the two faces of an unplated pad.
+  Item 127 restores paths on a board inside a cutout. The other two open threads
   from pull request #16 were already fixed (wall search cap in item 100, propagated
   nets in pull request #19).
 - **This change adds open issue #55 to the plan.** Item 128 tracks the seeded defect
@@ -467,7 +466,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
-| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | in progress |
+| 54 | `invalid_outline` and `text_on_edge_cuts` | agent, CI | `src/board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-30 |
 | 55 | `item_on_disabled_layer` | agent, CI | `src/board.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 56 | `unresolved_variable`, `generic_warning` and `generic_error` | agent, CI | `src/board.cpp`, `src/drc.cpp` | 11 | not started |
 | 57 | `assertion_failure` | agent, CI | `src/dru.cpp`, `src/drc.cpp` | none | done 2026-12-25 |
@@ -511,8 +510,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 95 | `footprint_scaled_with_pads` | agent, CI | `src/drc.cpp` | 88, 63 | not started |
 | 96 | The tools without the SWIG module | agent, CI | `tests/kicad/check_pads.py`, `tools/kicad_io_timing.py` | 88 | not started |
 | 97 | Clipper2 3.0.0 for the KiCad 11 baseline | agent, CI | `third_party`, `src/polyset.cpp` | 79, 88, 18, 20, 80 | not started |
-| 98 | The minimum groove width in KiCad's model | agent, CI | `src/project.cpp`, `src/kicad_creep.cpp`, `tests/kicad` | none | not started |
-| 99 | The groove width in the physical model | agent | `src/creepage.cpp`, `src/cli.cpp` | 98 | not started |
+| 98 | The minimum groove width in KiCad's model | agent, CI | `src/project.cpp`, `src/kicad_creep.cpp`, `tests/kicad` | none | done 2026-12-30 |
+| 99 | The groove width in the physical model | agent | `src/creepage.cpp`, `src/cli.cpp` | 98 | done 2026-12-30 |
 | 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
 | 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
@@ -534,13 +533,13 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 118 | Unit tests for the fixture scripts | agent | `tests/kicad`, `tests/python`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 119 | MSVC warnings as errors | agent, CI | `CMakeLists.txt`, `.github/workflows/ci.yml` | none | done 2026-12-25 |
 | 120 | A shrinker for real boards | agent | `tools/shrink_board.py` (new) | 116 | done 2026-12-25 |
-| 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
-| 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
+| 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | in progress |
+| 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | in progress |
 | 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 124 | Findings before and after an edit | agent | `tools/edit_diff.py` (new), `tests/python/test_edit_diff.py` (new), `tests/CMakeLists.txt`, `docs/CI.md` | 107, 108 | done 2026-12-30 |
 | 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | done 2026-12-30 |
-| 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | not started |
-| 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | not started |
+| 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | done 2026-12-30 |
+| 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | done 2026-12-30 |
 | 128 | Seeded defect check on a temporary copy of a private board | agent, CI | `tools/private_summary.py`, `.github/workflows/ci.yml`, `tests/python/test_tools.py` | 2 | in progress |
 
 Use one branch and pull request per group unless the order of work combines groups.
@@ -593,11 +592,13 @@ open requirement separately.
    PR #61 (`8eb73f2`) then closed items 84, 85 and 104.
 2. **Batch 4, PR #60 (merged at `5f07aab`, supersedes #42).** Added the Group L
    checks (54, 55, 57 to 60 and 62), kept the disabled-layer filters from #57
-   and checked all seven schematic types. Item 54 stays open for legacy
-   `Edge.Cuts` arcs. Item 63 stays open for scaled geometry after 88.
-3. **Batch 5, PR #34 then #52.** Test groove widths (98 and 99) with 100 and 101.
-   Extend physical coverage for 113. Record the cutout and speed tests under
-   121 and 122. Keep the CSV report (103) separate.
+   and checked all seven schematic types. Batch 5 completes item 54.
+   Item 63 stays open for scaled geometry after 88.
+3. **Batch 5, PR #68.** This change covers legacy `Edge.Cuts` arcs (54),
+   groove widths (98 and 99), unplated pads (126) and nested boards (127).
+   It extends physical coverage for 113. Items 121 and 122 still depend on 15.
+   It supersedes PRs #52 and #66 and items 98 and 99 of PR #34.
+   Keep PR #34 open until Car 5 adds the CSV report (103).
 4. **Batch 6, PR #40 then #51, with #45.** Check 16 after 4 to 6 and 9. Test
    the protocol (41) before the plugin (17). Check reach (42), connectivity (43),
    refills (45), the edit benchmark (51) and the C interface (109). Test the plugin
@@ -638,7 +639,7 @@ open requirement separately.
 4. Use the existing engine of 15 to prepare the graphics and text cases for 102
    after 10 and 12. Test both models. Check the physical paths against the
    references. Record time and peak memory. Close 15 after 4 and this proof.
-   Then close 102, 121, 122, 126 and 127 as their tests pass.
+   Then close 102, 121 and 122 as their tests pass.
 5. Test the CSV report (103) after 15. Test the cache (44, PR #54) after 15, 16,
    43 and 45. Compare fresh and cached reports after each edit. Check the one-track
    edit time in `mps-board` before you close 44.
@@ -680,7 +681,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 57 done, 25 in progress, 4 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 128. Ready now: 18, 80, 87, 98.
+128 items: 62 done, 26 in progress, 3 ready, 37 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 121, 122, 128. Ready now: 18, 80, 87.
 
 ```mermaid
 flowchart LR
@@ -765,7 +766,7 @@ flowchart LR
   subgraph gL ["L: Board and item checks"]
     i52["52 A scope map of all KiCad finding types"]:::done
     i53["53 track_angle and track_segment_length"]:::done
-    i54["54 invalid_outline and text_on_edge_cuts"]:::busy
+    i54["54 invalid_outline and text_on_edge_cuts"]:::done
     i55["55 item_on_disabled_layer"]:::done
     i56["56 unresolved_variable, generic_warning and..."]:::waiting
     i57["57 assertion_failure"]:::done
@@ -821,16 +822,16 @@ flowchart LR
     i97["97 Clipper2 3.0.0 for the KiCad 11 baseline"]:::waiting
   end
   subgraph gR ["R: Creepage, second round"]
-    i98["98 The minimum groove width in KiCad's model"]:::ready
-    i99["99 The groove width in the physical model"]:::waiting
+    i98["98 The minimum groove width in KiCad's model"]:::done
+    i99["99 The groove width in the physical model"]:::done
     i100["100 Creepage across a wall: the known limit"]:::done
     i101["101 Pin KiCad's reported slot cases"]:::done
     i102["102 Creepage with copper graphics and text"]:::waiting
     i103["103 A creepage table for a design review"]:::waiting
-    i121["121 Overlapping cutouts in creepage"]:::waiting
-    i122["122 Physical creepage speed near rounded edges..."]:::waiting
-    i126["126 Separate unplated floating-pad copper by face..."]:::waiting
-    i127["127 Preserve material islands nested inside..."]:::waiting
+    i121["121 Overlapping cutouts in creepage"]:::busy
+    i122["122 Physical creepage speed near rounded edges..."]:::busy
+    i126["126 Separate unplated floating-pad copper by face..."]:::done
+    i127["127 Preserve material islands nested inside..."]:::done
   end
   subgraph gS ["S: Reports and integration"]
     i104["104 DRC exclusions from the project file"]:::done
@@ -2249,7 +2250,7 @@ band, if that was the cause.
   the item with the lowest address (`CN_CONNECTIVITY_ALGO::SearchClusters`), and the net selects
   the rule. KiCad gave the two answers for one unchanged file for seeds 103941488 and 103946669,
   and for seed 125, one of the 200 fixed seeds. The three folder names that the harness tried were
-  not sufficient. It now tries up to 18 folder lengths and varies five glibc allocator settings.
+  not sufficient. It now tries up to 26 combinations of 23 folder lengths and five glibc allocator settings.
   A seed is set aside only when a full report from KiCad is equal to HyperDRC's report on the
   original file. HyperDRC does not run again: a change in its own answer must stay a mismatch.
   No ignore entry was added. A board without a pad in the group cannot hold a constant answer,
@@ -2423,13 +2424,17 @@ list to 145 seeds. All 145 matched KiCad 10.0.9 on Linux x86-64. Of these,
 144 matched on the first run. For seed 104063752, KiCad gave the same result
 as HyperDRC when the harness repeated the KiCad check on the same file.
 The next 12 entries cover seed 5319 and the 11 failures of the 30 December
-nightly run. The list now has 157 seeds. For seed 104085100, a repeat in a
+nightly run. The list now has 157 seeds. For the original seed 104085100, a repeat in a
 folder with a two-character name gave the same connectivity report as HyperDRC.
 The choice of net for two touching tracks without a pad depends on heap
 order. On Ubuntu 24.04 with glibc 2.39, KiCad gave both answers on copies
 of this board. The harness now also varies the thresholds for mapping
 allocations and releasing heap space. It accepts a repeat only if the
 full KiCad result matches the original HyperDRC report.
+That board had two independent groups of touching tracks without pads.
+To keep the single group in seed 103941488, `m_joint` keeps the first
+joint with two different non-empty nets on each board. At later such
+joints it gives the second track no net. The random draws stay the same.
 Item 24 still requires three consecutive successful scheduled runs.
 
 #### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)
@@ -2537,9 +2542,28 @@ The chords are 300,009 nm away. See `graphic_tie_edges`.
 
 The `ring_pad_search` board tests the integer ring collision in the net-tie
 cache, the net-zero pad exclusion and the separate search entries for
-a drill, a rounded pad's inner rectangle and its strokes. The `pad_chords`
+a drill, a rounded pad's inner rectangle and its strokes. It also keeps
+the filled circle from seed 104085100. At T132 the gap to pad 1 is
+0.467852 mm, below the 0.5 mm clearance. The `pad_chords`
 board tests the search limit for a large graphic arc, including a drill
 whose pad reaches the search box.
+
+**Regression tests for items 26 and 27.** On Ubuntu, KiCad 10.0.9 and
+`0ad9d2df` agreed on 3,555 of the first 3,600 seeds. KiCad gave different
+answers on repeated runs for 74 of these seeds. Of the remaining 45 seeds,
+37 showed errors in the checker. One more seed (335) gave different KiCad
+answers. Seven checks stayed incomplete because an arc was near a curved
+edge or a hole (item 15).
+
+The `seed_gate_shapes` board tests the rounded corner of an outline, the
+bounds of arcs in custom pads and the bounds of rounded rectangles on
+copper. It also tests a turned rectangle that has no height. The
+`net_tie_collisions` board tests the order of parts at equal distances and
+the collision points for arcs and rings. It also tests a polygon that
+crosses itself. The generator still selects exact limits. On 2026-12-30,
+seed 4975 matched KiCad 10.0.9 with the disabled-layer fixes. Keep item 26
+open until item 24 is complete. Item 27 depends on item 26. Both items
+still need the full test of seeds 0 to 3,599 on the combined branch.
 
 #### 27. KiCad's integer ties: turned polygons (in progress)
 
@@ -3116,7 +3140,7 @@ to `src/kicad_arc.cpp`.
   large (0.5), the circle goes past the chamfer. HyperDRC then has copper there that KiCad does
   not have. This is in the clearance checks. The angle check uses KiCad's polygon.
 
-#### 54. `invalid_outline` and `text_on_edge_cuts` (in progress)
+#### 54. `invalid_outline` and `text_on_edge_cuts` (done 2026-12-30)
 
 **Why:** HyperDRC writes a note when it skips an outline graphic. KiCad gives a finding when the
 outline is not closed. All edge checks are in doubt on such a board.
@@ -3134,13 +3158,17 @@ self-crossing outline.
 
 **Done when:** 0 missed and 0 extra for the two types.
 
-**Legacy follow-up (pre-KiCad-6 `Edge.Cuts` arcs).** Pre-KiCad-6 `(angle ...)` arcs without
-`(mid ...)` on `Edge.Cuts` are read into `Board::outline` for `invalid_outline`, while
-edge-clearance and custom-rule checks skip them in `Loader::add_outline` (`src/board.cpp`)
-and fail closed (`complete: false`, exit 3 when no findings are reported; 12 missed KiCad
-findings on the temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu`
-`rule_arc_legacy` fixture). Reading pre-KiCad-6 `Edge.Cuts` arcs into edge checks stays a
-separate legacy follow-up.
+**Legacy arcs on Edge.Cuts.** HyperDRC reads board and footprint
+arcs that specify a centre, a start point and a signed angle. The outline, edge
+clearance and custom rule checks use these arcs. The `legacy_edge_arc_probe`
+fixture checks the four outline errors and eight assertion failures that the
+earlier reader missed. The `legacy_edge_chords` fixture checks the two short
+arcs for self-intersections. The `outline_old` fixture has three closed contours
+and four copper clearance errors. The `legacy_edge_arcs` fixture also tests angles
+of more than two turns, a zero radius and the clearance rule for a small ring.
+An arc with zero radius cannot enclose a board surface.
+The `legacy_edge_off_axis` board tests a diagonal arc. If the rounded
+midpoint is on the chord, the marker search uses the chord.
 
 #### 55. `item_on_disabled_layer` (done 2026-12-25)
 
@@ -3959,12 +3987,10 @@ not have it. KiCad 11 has `kicad-cli api-server`.
 Item 15 stays open for the MPS board in the physical model. These items add what the
 reassessment of 2026-12-22 found.
 
-#### 98. The minimum groove width in KiCad's model
+#### 98. The minimum groove width in KiCad's model (done 2026-12-30)
 
-**Why:** KiCad 10.0.8 has a board setting for the minimum groove width (`m_MinGrooveWidth`,
-default 0; `include/board_design_settings.h` and `pcbnew/drc/drc_creepage_utils.cpp` at the tag,
-read on 2026-12-22). A path can go across a groove that is narrower. HyperDRC does not read the
-setting. On a board that sets it, the two programs can disagree, and no fixture shows that.
+**Why.** KiCad 10.0.9 can use the minimum groove width from the project.
+The default width is zero. A path can cross a groove that is narrower than the limit.
 
 **Do:**
 - First: read the setting. If it is not 0, write the note "creepage not fully checked" and give
@@ -3980,7 +4006,28 @@ setting. On a board that sets it, the two programs can disagree, and no fixture 
 
 **Done when:** The fixture matches KiCad, and 5,000 seeds give no creepage difference.
 
-#### 99. The groove width in the physical model
+**Result.** The standard KiCad model ignores the width. The groove model uses
+a separate graph. The comparison enables `EnableCreepageSlot` in a temporary
+KiCad configuration for a project with a positive width.
+The 5,000-seed test for PR #34 used KiCad 10.0.9. Of these boards, 1,265
+had a groove width. No creepage difference repeated. KiCad gave different
+answers on 12 boards. Another 12 had clearance severity differences.
+That test preceded the integer geometry changes in PR #30. See item 24
+for the severity fix. The generator now includes the groove cases.
+
+On 2026-12-30, all 12 fixtures with a positive groove width matched
+KiCad 10.0.9 in two tests. The first test used the groove option in both
+programs. The second test used the default KiCad setting and
+`--creepage-kicad`. The 200 fixed seeds and all 138 saved seeds matched.
+KiCad gave more than one answer for seeds 89, 119 and 145.
+
+Seed 5053 exposed an extra creepage finding. Both KiCad models now use
+the whole padstack to decide whether an unplated pad extends its net's
+box. The pad can still supply a path endpoint. The fixture
+`creep_groove_padstack` tests a circle 1 nm below, at and 1 nm above the
+drill width. All 138 findings on seed 5053 matched KiCad 10.0.9.
+
+#### 99. The groove width in the physical model (done 2026-12-30)
 
 **Why.** A path along a narrow groove can exceed the length that IEC 60664-1
 permits. Lee confirmed the three widths and the V-groove rule on 2026-12-24.
@@ -3998,6 +4045,12 @@ permits. Lee confirmed the three widths and the V-groove rule on 2026-12-24.
 **Tests:** Analytic cases: a slot narrower than N, equal to N and wider than N.
 
 **Done when:** The cases are exact to 1 nm, and `USER_GUIDE.md` gives the rule and its source.
+
+**Result.** The physical model uses the project width unless the user sets
+a width or a pollution degree. Tests check the path length to 1 nm at the
+three widths. They include the link across the tip of a V-groove and
+angles on each side of 80 degrees. The user guide gives the source and
+the limits of the model.
 
 #### 100. Creepage across a wall: the known limit (done 2026-12-25)
 
@@ -4553,10 +4606,14 @@ and `npth_via_clearance`. The limit stayed at 2,963. Compared with the
 251-board baseline, `board.cpp` and `graphic.cpp` each had one more unrun
 line, and `drc.cpp` and `kicad_marker.cpp` each had one fewer.
 
+**Batch 5 on 2026-12-30.** On Ubuntu 26.04 x86-64 with GCC 13.4.0, the
+291 fixtures and 13 demos left 2,740 of 28,174 source lines untested.
+The limit from `5f07aab` stays at 2,742. The physical tests use a width
+of 250 µm on `creep_slot` and `creep_notch`. They also use pollution
+degree 2 on `creep_slot`. These tests count only for coverage.
+
 **Remaining work.** Keep the report, severity and schematic comparisons.
-In Batch 5, test a width of 250 µm on
-`creep_slot` and `creep_notch`. Also test pollution degree 2 on `creep_slot`.
-Keep these runs in Batch 6. Exclude the counters from unit tests of the APIs.
+Keep the physical tests in Batch 6. Exclude the counters from unit tests of the APIs.
 Verify the job summary and the measured limit after each batch.
 
 - *The number.* On `ba539fc`, the 13 demo boards and 57 test boards did not run 1,406 of 8,026
@@ -4900,7 +4957,7 @@ temporary-copy cleanup and privacy-safe summary output.
 **Done when:** The seeded test runs in CI on the private board, fails when either
 tool misses a seeded defect, publishes counts only and cleans up all temporary copies.
 
-#### 121. Overlapping cutouts in creepage
+#### 121. Overlapping cutouts in creepage (in progress)
 
 **Why:** Cutouts and NPTH slots that overlap each other or intersect the board outline are not
 merged into a single barrier polygon before building the creepage surface.
@@ -4915,7 +4972,15 @@ merged into a single barrier polygon before building the creepage surface.
 **Done when:** Overlapping cutouts agree with KiCad in `--creepage-kicad` and produce valid
 shortest surface paths in the physical model.
 
-#### 122. Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes
+**Progress.** The physical model joins overlapping polygon cutouts. It
+keeps islands separate and limits wall crossings to continuous sections.
+It tests the sweeps of curved walls. Two arcs on opposite sides of the
+same circle do not touch. Each island in a union has its own drills.
+The KiCad models keep the original cutouts. The `creep_overlap_cutouts`
+fixture tests the result. If a cutout touches the outer edge, the check
+is incomplete. Item 15 is open.
+
+#### 122. Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes (in progress)
 
 **Why:** Physical creepage expands rounded board edges and filled `Edge.Cuts` shapes into many
 short chord vertices, which increases visibility-graph construction cost on boards with curved
@@ -4930,52 +4995,41 @@ edges.
 
 **Done when:** Physical creepage is faster on rounded-edge boards with identical findings.
 
-#### 126. Separate unplated floating-pad copper by face in physical creepage
+**Progress.** The physical model uses circular arcs for rounded edges.
+Tests compare the shortest paths with a search that keeps all boundary
+vertices and tangents. The `filled_edge_cuts` board tests the clearance
+to filled rectangles, circles and polygons. See `BENCHMARKS.md` for the
+measurements. Item 15 is open.
 
-**Why:** An unresolved review finding on pull request #16 (`src/drc.cpp`) remains
-live on `5f07aab`. In `creep_sheets`, floating copper groups every piece by item
-identity (`ref_key`). For a no-net `NPTH` pad with front and back copper larger
-than its drill, this joins both outer faces into one conductor across an unplated
-hole. A physical creepage path then changes face through the pad for free instead
-of crossing a board or hole wall.
+#### 126. Separate unplated floating-pad copper by face in physical creepage (done 2026-12-30)
 
-**Do:**
-- Separate floating copper pieces of unplated (`NPTH`) items by outer face when
-  building `s.floats` in `src/drc.cpp` and assigning `float_id`.
-- Keep plated items grouped across faces as one conductor.
-- Check determinism across thread counts and verify KiCad-model runs stay unchanged.
+On `5f07aab`, the physical model joined both faces of a floating pad across
+an unplated hole. The checker now uses the item and the board layer to group
+the copper of a floating `NPTH` pad. A plated through-hole pad still connects
+the two faces.
 
-**Tests:** Unit tests in `tests/test_drc_creepage.cpp` with a 3 mm `NPTH` pad
-(1 mm drill) on both faces and two `SMD` pads 0.25 mm away on opposite faces on a
-1.6 mm board, plus a plated `PTH` control pad that still bridges both faces.
+The test in `tests/test_drc_creepage.cpp` uses a 3 mm pad with a 1 mm drill.
+Each surface-mount pad is 0.25 mm from the floating pad. The path across
+the unplated hole includes the 1.6 mm wall and measures 2.1 mm. The plated
+control and the path on one face each measure 0.5 mm. KiCad 10.0.9 measures
+0.25 mm from the front pad to the floating copper on `creep_floating_npth`.
 
-**Done when:** The unplated floating pad no longer joins opposite faces in physical
-creepage, the plated control still bridges both faces, and all tests pass.
+#### 127. Preserve material islands nested inside cutouts in creepage (done 2026-12-30)
 
-#### 127. Preserve material islands nested inside cutouts in creepage
+On `5f07aab`, the cutout of a panel blocked paths on the board inside it.
+The physical model and the standard KiCad model now assign copper and
+unplated drills to the innermost board. Each cutout belongs to the
+enclosing outline one level above it. With a positive groove width,
+the KiCad groove model subtracts unplated drills from the whole panel.
 
-**Why:** An unresolved review finding on pull request #16 (`src/drc.cpp`) remains
-live on `5f07aab`. On a panel with a separate board nested inside another board's
-cutout (three nested `Edge.Cuts` loops), `outline_around` picks the first enclosing
-outline instead of the innermost one, and every network receives all `body.holes`.
-The enclosing cutout then blocks all paths on the inner material island in both
-creepage models.
+The `creep_nested_panel` fixture has three nested squares with corners at
+(0, 0) and (100, 100), (10, 10) and (90, 90), and (20, 20) and (80, 80) mm.
+Both models and KiCad 10.0.9 report a 4 mm path between the pads on the
+inner board. The unit tests also cover both loop orders, holes on separate
+boards and a 50 nm gap between a round cutout and a circular board.
 
-**Do:**
-- Build the containment tree of closed `Edge.Cuts` loops in `src/creepage_board.cpp`.
-- Attach each cutout only to its owning material region, not to islands nested inside
-  that cutout.
-- Assign each copper piece to its innermost enclosing board outline in `src/drc.cpp`.
-- Confirm KiCad 10.0.9 behaviour on nested `Edge.Cuts` loops and pin it in
-  `tests/kicad`.
-
-**Tests:** Unit tests in `tests/test_drc_creepage.cpp` with three nested loops
-`(0, 0)-(100, 100)`, `(10, 10)-(90, 90)` and `(20, 20)-(80, 80)` mm and two pads
-on the inner island, plus a KiCad 10.0.9 parity fixture.
-
-**Done when:** Both creepage models report the expected findings on nested material
-islands and match KiCad 10.0.9 with zero missed, zero extra and zero severity
-differences.
+See the [measurements and comparison](BENCHMARKS.md#physical-creepage-on-panels-and-unplated-pads-2026-12-30)
+for both items.
 
 #### 123. Bare hole and circle inside axis-aligned rectangular pad (done 2026-12-25)
 
@@ -5020,11 +5074,7 @@ Added on 2026-12-22:
 - For `lfarrand/hyperroute`: item 109 gives a C interface, so the router can call the checker
   in one process.
 - For `lfarrand/mps-switching-cell`: look at the minimum groove width in the board setup.
-  HyperDRC does not use that setting until item 98 lands.
-- Separate legacy follow-up: pre-KiCad-6 `(angle ...)` arcs without `(mid ...)` on `Edge.Cuts`
-  are skipped by `Loader::add_outline` (`src/board.cpp`; 12 missed KiCad findings on the
-  temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu` `rule_arc_legacy` fixture)
-  and fail closed with `complete: false` (exit 3 when no findings are reported).
+  The physical model and `--creepage-kicad-groove` use that setting (items 98 and 99).
 
 Added on 2026-12-30 (from the historic pull-request audit):
 

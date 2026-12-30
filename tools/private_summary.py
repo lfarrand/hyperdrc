@@ -205,6 +205,11 @@ def run_private(cmd, **kwargs):
     kwargs.update(capture_output=True, text=True)
     # Do not pass repository credentials to either process. Keep diagnostics private.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP") if k in os.environ}
+    # The groove comparison supplies a temporary KiCad configuration.
+    # Keep only its location from the caller's environment.
+    supplied = kwargs.pop("env", None)
+    if supplied is not None and "KICAD_CONFIG_HOME" in supplied:
+        env["KICAD_CONFIG_HOME"] = supplied["KICAD_CONFIG_HOME"]
     proc = subprocess.run(cmd, timeout=300, env=env, **kwargs)
     # With findings, even an incomplete HyperDRC run returns 2. Its KiCad
     # report has no completeness flag, so reject diagnostics on stderr.
@@ -225,7 +230,7 @@ def reports(board, schematic, row=None):
         if row is None or row["kind"] in SHARED:
             path = Path(folder) / "hyperdrc.json"
             proc = run_private(["build/hyperdrc", "--input", str(copy), "--report", str(path), "-q",
-                                *bench.KICAD_REPORT_OPTIONS])
+                                *bench.kicad_report_options(copy)])
             report = bench.read_report(path, kicad_board=copy)
             if proc.returncode != (2 if any(report[k] for k in bench.KICAD_LISTS) else 0):
                 raise RuntimeError("incomplete HyperDRC run")

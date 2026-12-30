@@ -1,0 +1,2 @@
+(version 1)
+(rule wide (condition "A.Type == 'Graphic' && A.Position_X == 70mm") (constraint edge_clearance (min 1mm)))

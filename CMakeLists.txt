@@ -80,6 +80,7 @@ add_library(hd_core ${hd_core_type}
   src/creepage_board.cpp
   src/kicad_arc.cpp
   src/kicad_creep.cpp
+  src/kicad_groove.cpp
   src/kicad_shapes.cpp
   src/outline.cpp
   src/drc.cpp

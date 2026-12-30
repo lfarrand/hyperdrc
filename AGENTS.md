@@ -224,8 +224,8 @@ edit. This file holds the standing rules. What to build next is in
   fills; in its model other nets' tracks block paths (their centre lines may not be crossed
   or touched, except by the way round a hole they run through: `tests/kicad/creep_hole_track`)
   while other copper is ignored; a later matching rule with only a maximum leaves an earlier
-  minimum standing. The physical model (the default) crosses other copper for free and is
-  never longer.
+  minimum standing. The physical model (the default) crosses other copper for free. At the
+  minimum groove width, KiCad can cross a straight slot and the physical path goes around it.
 - `--creepage-kicad` joins copper the way KiCad 10.0.9 does, not by the surface distance:
   through KiCad's own candidate connections between its shapes, and from them to round holes
   and corners of the board's edge (`src/kicad_creep.cpp`, a step-for-step port of the
@@ -248,6 +248,12 @@ edit. This file holds the standing rules. What to build next is in
   If neither gives a path, there is no missing connection for that pair.
   For an arc against a track, KiCad 10.0.9 keeps the shortest path by value
   (`creep_arc_ends`). Item 25 lists the limits for backdrilled copper.
+- A minimum groove width has its own graph (`src/kicad_groove.cpp`, `--creepage-kicad-groove`).
+  KiCad uses the width only with `EnableCreepageSlot=1` in its `kicad_advanced` file. For a project
+  with a width above 0, `bench.run_kicad` gives KiCad a temporary configuration folder with that
+  line. Do not write to the user's KiCad configuration. In a fixture or the generator, use only a
+  width for which the Linux and macOS programs of KiCad agree (`GROOVE_NM` in
+  `tools/parity_fuzz.py`).
 - In the physical creepage model the gap between two nets bounds nothing, because a path
   crosses other copper for free: never drop a pair, or leave copper out of a network, by how
   far the two ends are from each other. What bounds a path is the chain of conductors it can

@@ -268,10 +268,26 @@ ShapeArc ShapeArc::through(P start, P mid, P end, std::int64_t width) {
     return with_centre(a);
 }
 
-ShapeArc ShapeArc::about(P centre, P start, double angle, std::int64_t width) {
+static ShapeArc arc_points(P centre, P start, double angle, std::int64_t width) {
     const Vec c = vec(centre), from = vec(start) - c;
     const Vec mid = rotate_exact(from, -angle / 2.0) + c, end = rotate_exact(from, -angle) + c;
-    return through(start, {kiround(mid.x), kiround(mid.y)}, {kiround(end.x), kiround(end.y)}, width);
+    return {start, {kiround(mid.x), kiround(mid.y)}, {kiround(end.x), kiround(end.y)}, {}, 0, width};
+}
+
+ShapeArc ShapeArc::about(P centre, P start, double angle, std::int64_t width) {
+    return with_centre(arc_points(centre, start, angle, width));
+}
+
+Box arc_box(P centre, P start, double angle, std::int64_t width) {
+    const ShapeArc a = arc_points(centre, start, angle, width);
+    // SHAPE_ARC::update_values skips the quadrant points at INT_MAX / 2.
+    // The rounded points alone give the box. Keep the range checks for distances.
+    const Vec d = vec(start) - vec(arc_centre(start, a.mid, a.end));
+    if (std::sqrt(dot(d, d)) < std::numeric_limits<std::int32_t>::max() / 2.0) return with_centre(a).box();
+    Box b;
+    for (P p : {start, a.mid, a.end}) b.add(p);
+    if (width) b.inflate((width + 1) / 2 + 1);
+    return b;
 }
 
 double ShapeArc::start_angle() const { return normalized(angle_of(vec(start - centre))); }
@@ -708,6 +724,16 @@ Part Part::of_arc(const ShapeArc& arc) {
     p.kind = Kind::Arc;
     p.arc = arc;
     return p;
+}
+
+Part Part::outline_arc(P centre, P start, double angle, std::int64_t width) {
+    const ShapeArc a = arc_points(centre, start, angle, width);
+    // The marker search can visit every graphic, including a chord traced by
+    // OutlineTest::add_open. Fitting a circle to its rounded points gives a
+    // spurious distant centre. Keep full circles (equal ends) as arcs.
+    if (a.start != a.end && kicad_int::intersects(a.start, a.end, a.mid, a.mid))
+        return segment(a.start, a.end, width);
+    return of_arc(with_centre(a));
 }
 
 Part Part::polygon(const Chain& c) {

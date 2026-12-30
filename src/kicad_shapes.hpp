@@ -75,6 +75,9 @@ struct ShapeArc {  // SHAPE_ARC
     Box box() const;
 };
 
+// The effective arc box for an outline marker, including arcs with a very large radius.
+Box arc_box(P centre, P start, double angle, std::int64_t width);
+
 // CalcArcCenter( VECTOR2I ): the rounded centre of the circle through three points.
 P arc_centre(P start, P mid, P end);
 // IsStraightArc: KiCad reads such an arc as the segment start-end.
@@ -142,6 +145,7 @@ struct Part {
     static Part segment(P a, P b, std::int64_t width);
     static Part circle(P c, std::int64_t r);
     static Part of_arc(const ShapeArc& arc);
+    static Part outline_arc(P centre, P start, double angle, std::int64_t width);
     static Part polygon(const Chain& c);
     Box box() const;
 };

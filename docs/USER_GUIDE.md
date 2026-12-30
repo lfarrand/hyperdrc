@@ -590,9 +590,15 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   For a radius of about 1.074 m or more, KiCad can use two chords against a segment.
   HyperDRC uses these chords too. For polygon arcs, it uses KiCad's polygon segments.
   For Bezier curves on Edge.Cuts, it uses the project setting `max_error`.
-  An outline arc in the format before KiCad 6 makes the check incomplete.
-  A rounded rectangle on Edge.Cuts also makes the check incomplete if it has a fill
+  HyperDRC reads arcs on Edge.Cuts in the format before KiCad 6. These arcs
+  specify a centre, a start point and a signed angle.
+  A rounded rectangle on Edge.Cuts makes the check incomplete if it has a fill
   or if its footprint angle is not a multiple of 90 degrees.
+  If the selected model uses a positive groove width, a rounded rectangle also makes
+  the creepage check incomplete.
+- For copper clearance to Edge.Cuts, KiCad and HyperDRC use the full area of
+  solid rectangles and polygons. They use the full disc for solid and hatched
+  circles. The fill does not change the creepage path.
 - Boards in the formats of KiCad 6 to 10 are read. In a file older than KiCad 6, HyperDRC does not
   read some arcs, zone fills, layer names and the rules in the board file. The notes give each, and
   `complete` is false. Make a copy, upgrade it with `kicad-cli pcb upgrade` and check the copy.
@@ -630,7 +636,7 @@ KiCad) that a path no longer than the largest creepage any rule asks for could j
 reports a `creepage` finding when the shortest path is shorter than the rule that applies to
 it. There are no default creepage values: only custom rules set them.
 
-It measures one of two ways:
+Choose one of the following models.
 
 - **Physical (the default).** The two outer faces are one surface joined over the board
   edge and down the walls of slots, cutouts and unplated holes, each the board's thickness
@@ -655,6 +661,78 @@ It measures one of two ways:
   distance to the nearest nm. For two track ends, it keeps the fractional part.
   HyperDRC uses the same calculations in this model. `tools/bench.py` uses
   this model for comparison with KiCad.
+- **KiCad's model with a minimum groove width (`--creepage-kicad-groove`).** A project can have a
+  minimum groove width (`min_groove_width` in the `.kicad_pro` file, 0 to 25 mm, default 0). KiCad
+  10.0.9 reads the value, but uses it only when the line `EnableCreepageSlot=1` is in its
+  `kicad_advanced` file. This option gives the result of KiCad with that line. A path then goes
+  straight across a slot, a cutout or the gap between two boards of a panel that is narrow enough.
+  The width that it crosses counts in the distance, and the middle of the step must be on the board.
+  At a round wall, a path that is longer than the width leaves the wall one chord of that width
+  before the end. A width of 0 gives the same result as `--creepage-kicad`.
+
+KiCad compares the square of a groove with the square of the setting in a number of 32 bits. Thus
+the limit is not the setting, and it is never more than 65.5 µm:
+
+| Setting | A path crosses a groove of up to |
+|---|---|
+| up to 0.046 mm | the setting |
+| 0.1 mm | 37.551 µm |
+| 0.2 mm | 36.678 µm |
+| 0.5 mm | 29.865 µm |
+| 2 mm | 37.222 µm |
+
+For some settings (for example 0.05, 0.25, 0.3, 1 and 1.5 mm), that number is negative in KiCad for
+Linux and positive in KiCad for macOS. When the two programs get different distances for a pair of
+nets, HyperDRC uses the shorter one. It then says "creepage not fully checked".
+
+What each model does when the project has a minimum groove width above 0 and a creepage rule:
+
+| Option | Result |
+|---|---|
+| `--creepage-kicad-groove` | The width is used. The run says "creepage not fully checked" where the two KiCad programs do not agree, where the board outline is not closed, and where a rectangle on Edge.Cuts has round corners. |
+| `--creepage-kicad` | The width is not used, as in KiCad without the line in `kicad_advanced`. A note says so. |
+| neither (the physical model) | The project width applies unless you set a width or a pollution degree. |
+
+A run that says "creepage not fully checked" exits 3 when it finds nothing.
+
+**Groove width in the physical model.** The source is the creepage measurement rule in
+IEC 60664-1. Lee confirmed the widths and the V-groove rule on 2026-12-24.
+The project sets the minimum width X. If the project has no value, X is zero.
+Use one of these options to change X for one run.
+
+| Option | X |
+|---|---|
+| `--creepage-groove-um N` | N micrometres, rounded to the nearest nanometre. Zero disables the rule. |
+| `--pollution-degree 1` | 0.25 mm |
+| `--pollution-degree 2` | 1.0 mm |
+| `--pollution-degree 3` | 1.5 mm |
+
+These options require the physical model. They do not set the required creepage distance.
+Set that distance in the custom rules.
+
+- A path can cross a slot or hole if its width is less than X. At X or more, the path
+  goes around it. The full length of an oblique crossing counts. For a positive X,
+  the physical model uses the full drill diameter or slot width, including an
+  odd number of nanometres.
+- At a V-groove whose included angle is less than 80 degrees, an insulating link of
+  length X replaces as much of the contour at the tip as possible. If the mouth is
+  narrower than or equal to X, the path crosses the mouth. The link itself counts.
+  Corners of 80 degrees or more are not bridged.
+- A triangular cutout narrower than X in perpendicular width is bridged across. For a
+  wider triangular cutout, HyperDRC bridges every corner with an included angle less
+  than 80 degrees, or reports an incomplete check if two corner links overlap on a side.
+- The link applies on each face. The real walls still connect the two faces.
+- The check includes round holes, oval slots, rectangular cutouts, straight U-slots
+  whose mouth and bottom are perpendicular to the walls, and V-shaped notches. For
+  skewed parallelograms, non-perpendicular U-slots, other curved profiles, complex
+  notches or cutouts that it cannot measure, round corners on an Edge.Cuts rectangle,
+  or an open outline, HyperDRC reports an incomplete check. A slot drawn with
+  two arcs and two sides must have equal semicircular ends and tangent sides.
+  For a Bezier edge, both control points must lie on the straight segment
+  between the ends. Otherwise the physical groove check is incomplete.
+  If centre rounding hides a different end shape, or the angle of a notch
+  cannot be distinguished from 80 degrees, the check is incomplete. The
+  creepage summary reports `incomplete (groove width)` for these cases.
 
 Either way the rule is KiCad's: with no conditional creepage rule, each pair of nets gets the
 value for two plain tracks of those nets; with one, the value for the two items the path
@@ -687,16 +765,23 @@ Known differences from KiCad, by design or KiCad's:
   KiCad's candidates against its outer circle and end caps. If neither
   gives a path, the check is complete for this pair. Use the physical
   model for the surface distance.
-- Where two cutouts in Edge.Cuts overlap, HyperDRC can follow the wall of one through the
-  other. The distance is then too short in the two models, and a finding can be false.
+- A path cannot follow a wall through another cutout. The physical model joins
+  overlapping polygonal cutouts. If their combined boundary encloses an island
+  of board material, HyperDRC checks the island as a separate surface. A path
+  can change faces at its rim. On a two-sided board, a curved wall that overlaps another
+  cutout near copper can also make the physical check incomplete.
+- A cutout that crosses or touches the outer outline makes the creepage check
+  incomplete in all models.
+- An unplated pad whose hole takes all of its copper is copper with no net in KiCad's creepage check.
+  `--creepage-kicad` and `--creepage-kicad-groove` do the same. The physical model does not.
 - A path round an unplated hole may cross the centre line of a track that runs through the
   hole, in KiCad and so in KiCad's model here.
-- Curved board edges, and arc tracks in the physical model, are measured through chords, at
-  most 0.1 µm from the true curve and always on the side that shortens a path (the board
-  grows, copper grows).
-- On a panel with several board outlines, both models search a pair on every board that
-  holds copper of both nets, each bounded by its own outline (copper outside every outline
-  is searched unbounded).
+- The physical model uses circular arcs for rounded board edges and cutouts.
+  It uses chords for copper arcs. The chords increase the copper by at most
+  0.1 µm. This can make a path shorter.
+- On a panel, each board has its own search if it has copper of both nets.
+  Copper outside all outlines has a search without a boundary. With a positive
+  minimum groove width, `--creepage-kicad-groove` searches the panel as a whole.
 
 ## 5b. Assertions
 

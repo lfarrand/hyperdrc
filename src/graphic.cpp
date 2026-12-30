@@ -610,15 +610,11 @@ void place_graphic(GraphicGeom& g, Vec at, double angle) {
         // stay in footprint coordinates, and GetCornerRadius keeps its value.
         g.poly_start = g.pts[0];
         g.poly_end = g.pts[1];
-        const Vec a = g.pts[0], b = g.pts[1];
-        if (a.x == b.x || a.y == b.y) {
-            g.pts = same(a, b) ? std::vector<Vec>{a} : std::vector<Vec>{a, b};
-            g.outline_arcs.clear();
-        } else {
-            auto outline = rect_chain(a, b, g.corner_radius, kDefaultMaxError);
-            g.pts = std::move(outline.points);
-            g.outline_arcs = std::move(outline.arcs);
-        }
+        // ROUNDRECT::TransformToPolygon gives an empty chain if either side
+        // is zero. A stroke on that chain adds no copper (seed_gate_shapes).
+        auto outline = rect_chain(g.pts[0], g.pts[1], g.corner_radius, kDefaultMaxError);
+        g.pts = std::move(outline.points);
+        g.outline_arcs = std::move(outline.arcs);
         g.shape = GraphicShape::Poly;
     }
     for (auto& arc : g.outline_arcs) arc.mid = place(arc.mid, g.arc_end_uncertain);

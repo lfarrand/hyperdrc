@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <iomanip>
 #include <memory>
 #include <random>
 #include <regex>
@@ -238,14 +239,27 @@ TEST_CASE("cli checks long clearance patterns or reports an incomplete check", "
     clearance(check("AA[1..2]", R"(A\101[1..2])"));
 }
 
-TEST_CASE("cli marks a pre-KiCad-6 Edge.Cuts arc incomplete and exits 3", "[cli][outline]") {
+TEST_CASE("cli checks a pre-KiCad-6 Edge.Cuts arc cleanly and reports edge clearance", "[cli][outline]") {
     Pcb pcb(false);
     pcb.raw("(gr_arc (start 20 20) (end 30 20) (angle 360) (stroke (width 0.05) (type solid)) (layer \"Edge.Cuts\") (uuid \"1\"))");
-    const auto in = write_board("legacy_edge_arc_probe.kicad_pcb", pcb.str());
-    const Run r = run({"--input", in.string(), "--report", "-"});
-    CHECK(r.rc == kExitIncomplete);
-    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
-    CHECK_THAT(r.out, ContainsSubstring("outline arc in the pre-KiCad-6 format (no mid point) skipped"));
+    const auto in = write_board("legacy_edge_arc_clean.kicad_pcb", pcb.str());
+    const Run clean = run({"--input", in.string(), "--report", "-"});
+    CHECK(clean.rc == kExitClean);
+    CHECK_THAT(clean.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(clean.out, !ContainsSubstring("pre-KiCad-6"));
+
+    // Add a track near the arc and a custom assertion on the legacy arc item.
+    pcb.segment(29.7, 19, 29.7, 21, 0.2, "F.Cu", "N1");
+    const auto hit_in = write_board("legacy_edge_arc_hit.kicad_pcb", pcb.str());
+    hd::test::write_tmp("legacy_edge_arc_hit.kicad_dru",
+                        "(version 1)\n"
+                        "(rule \"arc\" (condition \"A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Radius == 10mm\")"
+                        " (constraint assertion \"A.Position_X == 21mm\"))\n");
+    const Run hit = run({"--input", hit_in.string(), "--edge-clearance-um", "500", "--report", "-"});
+    CHECK(hit.rc == kExitViolations);
+    CHECK_THAT(hit.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(hit.out, ContainsSubstring("\"type\": \"copper_edge_clearance\""));
+    CHECK_THAT(hit.out, ContainsSubstring("\"type\": \"assertion_failure\""));
 }
 
 TEST_CASE("cli net class options feed the rules", "[cli]") {
@@ -845,6 +859,176 @@ TEST_CASE("cli: a closed loop of four graphics has one net-tie outline", "[cli]"
     CHECK(r.err.find("net-tie pad groups not fully checked") == std::string::npos);
     in = hd::test::write_tmp("net_tie_box.kicad_pcb", board("\"\""));  // no net tie
     CHECK(run({"--input", in.string(), "-v"}).rc == 0);
+}
+
+TEST_CASE("cli: groove paths and incomplete creepage searches on the compared boards", "[cli][groove]") {
+    auto check = [](const char* name, bool groove, const char* warning = nullptr) {
+        CAPTURE(name);
+        const auto board = fs::path(HD_TEST_KICAD) / (std::string(name) + ".kicad_pcb");
+        const Run r = run({"--input", board.string(), groove ? "--creepage-kicad-groove" : "--creepage-kicad", "--report", "-"});
+        CHECK(r.rc == kExitViolations);
+        if (warning) {
+            CHECK_THAT(r.out, ContainsSubstring("\"units\": \"mm\",\n  \"complete\": false"));
+            CHECK_THAT(r.out, ContainsSubstring(std::string("creepage not fully checked: ") + warning));
+        } else {
+            CHECK_THAT(r.out, ContainsSubstring("\"units\": \"mm\",\n  \"complete\": true"));
+            CHECK_THAT(r.out, !ContainsSubstring("creepage not fully checked"));
+        }
+        return r.out;
+    };
+    CHECK_THAT(check("creep_groove_arcs", true), ContainsSubstring("\"creepage\": 6"));
+    const auto walls = check("creep_groove_walls", true);
+    CHECK_THAT(walls, ContainsSubstring("\"actual\": 6.1754"));
+    CHECK_THAT(walls, ContainsSubstring("\"actual\": 7.7613"));  // The nearer side of P4 wins.
+    // A direct finding still takes precedence over the incomplete search in the exit code.
+    CHECK_THAT(check("creep_groove_guard", true, "1 arc(s) within reach of a curved board edge or hole"), ContainsSubstring("\"actual\": 1.800000"));
+    CHECK_THAT(check("creep_groove_open", true, "the board outline is not closed"), ContainsSubstring("\"actual\": 1.000000"));
+    CHECK_THAT(check("creep_groove_round", true, "the groove width check does not support rectangles with round corners"), ContainsSubstring("\"actual\": 1.000000"));
+    CHECK_THAT(check("creep_arc_hole", false), ContainsSubstring("\"actual\": 1.800000"));
+    CHECK_THAT(check("creep_outline_overlap", false, "1 board outline or cutout overlap(s) cannot be modelled fully"), ContainsSubstring("\"actual\": 1.000000"));
+    CHECK_THAT(check("creep_panel_outside", false), ContainsSubstring("\"actual\": 1.000000"));
+    CHECK_THAT(check("creep_copper_text", false, "1 graphics or text item(s) on copper layers are not in the creepage search"), ContainsSubstring("\"actual\": 1.000000"));
+}
+
+TEST_CASE("cli: a minimum groove width in the project", "[cli][groove]") {
+    // A 30 um cutout between two tracks 2.4 mm apart: 2.2 mm straight across it, 2.94 round its end.
+    auto write = [](const char* mm, const char* outline = "") {
+        Pcb p(false);
+        p.edge_rect(0, 0, 40, 30).raw("(gr_rect (start 10.985 10) (end 11.015 14) (layer \"Edge.Cuts\"))").raw(outline);
+        p.segment(10, 11, 10, 13, 0.2, "F.Cu", "A").segment(12.4, 11, 12.4, 13, 0.2, "F.Cu", "B");
+        hd::test::write_tmp("narrow.kicad_pro", std::string(R"({"board": {"design_settings": {
+            "rule_severities": {"track_dangling": "ignore"}, "rules": {"min_groove_width": )") + mm + "}}}}");
+        return hd::test::write_tmp("narrow.kicad_pcb", p.str());
+    };
+    auto rule = [](const char* mm) { hd::test::write_tmp("narrow.kicad_dru", std::string("(version 1)\n(rule c (constraint creepage (min ") + mm + "mm)))\n"); };
+    rule("2.5");
+    auto in = write("0.1");
+    // The flag chooses KiCad's model and uses the width.
+    Run r = run({"--input", in.string(), "-v", "--creepage-kicad-groove"});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.out, ContainsSubstring("creepage: 2.200 mm < 2.500 mm"));
+    CHECK_THAT(r.err, !ContainsSubstring("groove"));
+    // KiCad's model without it: as KiCad is delivered, which does not use the width.
+    r = run({"--input", in.string(), "-v", "--creepage-kicad"});
+    CHECK(r.rc == kExitClean);
+    CHECK_THAT(r.err, ContainsSubstring("the project's minimum groove width is not used"));
+    // The physical model uses the project width, including an explicit zero override.
+    r = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.err, !ContainsSubstring("creepage not fully checked"));
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": true"));
+    CHECK(run({"--input", in.string(), "--creepage-groove-um", "0"}).rc == kExitClean);
+    CHECK(run({"--input", in.string(), "--creepage-groove-um", "30"}).rc == kExitClean);
+    CHECK(run({"--input", in.string(), "--creepage-groove-um", "30.001"}).rc == kExitViolations);
+    // The 30 um gap at equality is open to KiCad's path, but closed to the physical path.
+    // A partial check without a finding exits with kExitIncomplete. Check both neighbours.
+    for (const auto& [width, kicad, physical] : {
+             std::tuple{"0.029999", kExitIncomplete, kExitIncomplete},
+             std::tuple{"0.030000", kExitViolations, kExitIncomplete},
+             std::tuple{"0.030001", kExitViolations, kExitViolations}}) {
+        CAPTURE(width);
+        in = write(width);
+        CHECK(run({"--input", in.string(), "--only", "creepage", "--creepage-kicad-groove"}).rc == kicad);
+        CHECK(run({"--input", in.string(), "--only", "creepage"}).rc == physical);
+    }
+    // A width for which KiCad's programs do not agree: the shorter distance, and a note.
+    in = write("0.05");
+    r = run({"--input", in.string(), "-v", "--creepage-kicad-groove", "--report", "-"});
+    CHECK(r.rc == kExitViolations);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: for 1 pair(s) of nets KiCad's Linux and macOS programs"));
+    r = run({"--input", in.string(), "--skip", "creepage", "--creepage-kicad-groove", "-v"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.err, !ContainsSubstring("groove"));
+    // An outline for which the width is not used.
+    rule("1.5");
+    in = write("0.1", "(gr_line (start 50 0) (end 60 0) (layer \"Edge.Cuts\"))");
+    r = run({"--input", in.string(), "-v", "--creepage-kicad-groove", "--report", "-"});
+    CHECK(r.rc == kExitViolations);  // invalid_outline is reported alongside the incomplete creepage check
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: the board outline is not closed"));
+    CHECK(run({"--input", in.string(), "--skip", "invalid_outline", "--creepage-kicad-groove"}).rc == kExitIncomplete);
+    CHECK(run({"--input", in.string(), "--skip", "invalid_outline"}).rc == kExitIncomplete);
+    // No note without a width, without a creepage rule, or with creepage off.
+    in = write("0");
+    CHECK(run({"--input", in.string(), "--creepage-kicad-groove"}).rc == kExitClean);
+    CHECK_THAT(run({"--input", in.string(), "-v"}).err, !ContainsSubstring("groove"));
+    in = write("0.1");
+    hd::test::write_tmp("narrow.kicad_dru", "(version 1)\n(rule c (constraint clearance (min 0.1mm)))\n");
+    CHECK_THAT(run({"--input", in.string(), "-v"}).err, !ContainsSubstring("groove"));
+    const auto help = run({"--help"}).out;
+    CHECK_THAT(help, ContainsSubstring("--creepage-kicad-groove"));
+    CHECK_THAT(help, ContainsSubstring("KiCad squares the width in 32 bits."));
+}
+
+TEST_CASE("cli: IEC 60664-1 pollution degrees set the exact threshold", "[cli][groove]") {
+    hd::test::write_tmp("degree.kicad_pro", hd::test::kIgnoreDanglingProject);
+    hd::test::write_tmp("degree.kicad_dru", "(version 1)\n(rule c (constraint creepage (min 4.5mm)))\n");
+    for (const auto& [degree, width] : {std::pair{"1", 250000}, {"2", 1000000}, {"3", 1500000}}) {
+        for (int delta : {-1, 0, 1}) {
+            CAPTURE(degree, delta);
+            Pcb p(false);
+            p.edge_rect(0, 0, 30, 30);
+            std::ostringstream slot;
+            slot << "(gr_rect (start 10 5) (end " << std::fixed << std::setprecision(6)
+                 << 10 + (width + delta) / 1e6 << " 19) (layer \"Edge.Cuts\"))";
+            p.raw(slot.str());
+            p.segment(8, 11, 8, 13, 0.2, "F.Cu", "A").segment(12.5, 11, 12.5, 13, 0.2, "F.Cu", "B");
+            const auto in = hd::test::write_tmp("degree.kicad_pcb", p.str());
+            const Run r = run({"--input", in.string(), "--pollution-degree", degree});
+            CHECK(r.rc == (delta < 0 ? kExitViolations : kExitClean));
+            if (delta < 0) CHECK_THAT(r.out, ContainsSubstring("creepage: 4.300 mm < 4.500 mm"));
+        }
+    }
+}
+
+TEST_CASE("cli: reject ambiguous or invalid physical groove settings", "[cli][groove]") {
+    const std::string width = "--creepage-groove-um", degree = "--pollution-degree";
+    for (const auto& flag : {width, degree}) {
+        CHECK_THAT(run({"--help"}).out, ContainsSubstring(flag));
+        CHECK(run({"--input", "x", flag}).rc == kExitUsage);
+        for (const char* bad : {"-1", "nan", "inf", "1mm", "1000001", ""})
+            CHECK(run({"--input", "x", flag, bad}).rc == kExitUsage);
+        for (const auto& other : {width, degree})
+            CHECK(run({"--input", "x", flag, "1", other, "2"}).rc == kExitUsage);
+        for (const char* mode : {"--no-creepage", "--creepage-kicad", "--creepage-kicad-groove"}) {
+            CHECK(run({"--input", "x", mode, flag, "1"}).rc == kExitUsage);
+            CHECK(run({"--input", "x", flag, "1", mode}).rc == kExitUsage);
+        }
+    }
+    for (const char* bad : {"0", "4", "2.0", "1.5", "01"})
+        CHECK(run({"--input", "x", degree, bad}).rc == kExitUsage);
+}
+
+TEST_CASE("cli: overlapping curved walls cannot give a clean two-sided check", "[cli][creepage]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 40, 40);
+    p.raw(R"((gr_circle (center 18 20) (end 22 20) (layer "Edge.Cuts"))
+             (gr_circle (center 22 20) (end 26 20) (layer "Edge.Cuts")))");
+    p.segment(12, 19, 12, 21, 0.2, "F.Cu", "A").segment(28, 19, 28, 21, 0.2, "B.Cu", "B");
+    const auto in = hd::test::write_tmp("curved_walls.kicad_pcb", p.str());
+    hd::test::write_tmp("curved_walls.kicad_pro", hd::test::kIgnoreDanglingProject);
+    hd::test::write_tmp("curved_walls.kicad_dru", "(version 1) (rule cr (constraint creepage (min 16mm)))");
+    const Run r = run({"--input", in.string(), "--skip", "invalid_outline", "-v", "--report", "-"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.err, ContainsSubstring("board outline or cutout overlap"));
+}
+
+TEST_CASE("cli: malformed board outlines fail closed in creepage", "[cli][creepage]") {
+    hd::test::Pcb p(false);
+    p.edge_rect(0, 0, 40, 40);
+    p.edge_rect(15, -5, 25, 25);  // crosses the outer outline
+    p.segment(8, 10, 8, 12, 0.5, "F.Cu", "A").segment(32, 10, 32, 12, 0.5, "F.Cu", "B");
+    auto in = hd::test::write_tmp("creep_malformed.kicad_pcb", p.str());
+    hd::test::write_tmp("creep_malformed.kicad_pro", hd::test::kIgnoreDanglingProject);
+    hd::test::write_tmp("creep_malformed.kicad_dru", "(version 1)\n(rule cr (constraint creepage (min 10mm)))\n");
+    Run r = run({"--input", in.string(), "-v", "--report", "-"});
+    CHECK(r.rc == kExitViolations);  // invalid_outline is reported alongside the incomplete creepage check
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked:"));
+    CHECK_THAT(r.err, ContainsSubstring("board outline or cutout overlap"));
+    CHECK(run({"--input", in.string(), "--skip", "invalid_outline"}).rc == kExitIncomplete);
 }
 
 TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphics or text", "[cli][review]") {

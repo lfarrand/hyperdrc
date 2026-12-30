@@ -326,7 +326,7 @@ TEST_CASE("missing outline marker bounds text boxes, tables, and interior dimens
     CHECK_FALSE(res_out.outline_not_checked.empty());
 }
 
-TEST_CASE("rotated zero-height stroked fp_rect produces complete copper geometry", "[checks][graphic]") {
+TEST_CASE("a rotated zero-height fp_rect leaves the copper check complete", "[checks][graphic]") {
     Pcb p;
     p.raw(R"((gr_rect (start 0 0) (end 80 60) (stroke (width 0.05)) (fill no) (layer "Edge.Cuts")))");
     p.raw(R"((footprint "fuzz:T" (layer "F.Cu") (at 45 5 30)
@@ -336,8 +336,11 @@ TEST_CASE("rotated zero-height stroked fp_rect produces complete copper geometry
         (pad "2" thru_hole rect (at 0.1 0 30) (size 0.7 0.7) (drill 0.25) (layers "*.Cu" "*.Mask"))))");
     const Board b = read_board(p.str());
     CHECK(b.unread_copper == 0);
-    CHECK(b.graphics.size() == 1);
-    CHECK_FALSE(b.graphics[0].copper.parts.empty());
+    CHECK(b.graphics.empty());
+    CHECK(b.net_tie_copper.empty());
+    REQUIRE(b.footprints.size() == 1);
+    CHECK_FALSE(b.footprints[0].tie_unread);
+    CHECK(b.items_not_checked == 0);
 }
 TEST_CASE("the checker refuses a board that was read without what a check needs", "[checks]") {
     DrcOptions o;
