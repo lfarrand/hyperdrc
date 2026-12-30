@@ -140,7 +140,9 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
 - **R. Creepage, second round** (98 to 103, 121, 122, 126 and 127): KiCad's minimum groove
   width, the known limit at walls (item 100, done), KiCad's reported slot cases (item 101,
   done), creepage with copper graphics and text, a creepage table for a design review,
-  overlapping cutouts, rounded-edge speed, unplated floating pads and nested material islands.
+  overlapping cutouts and speed at rounded edges. Item 126 separates floating copper
+  on the two faces of an unplated pad. Item 127 restores paths on boards inside cutouts.
+  Both items are complete.
 - **S. Reports and integration** (104 to 111 and 124): KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli` options and exit codes, project
   DRC exclusions (item 104, done; see the

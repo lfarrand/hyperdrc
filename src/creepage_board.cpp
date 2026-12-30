@@ -221,12 +221,19 @@ CreepBody creep_body(const Board& b, double max_error) {
         body.outline_depth.push_back(depth[i]);
     }
     body.holes.resize(body.outlines.size() + 1);
-    auto holes_at = [&](Vec p) -> auto& {
-        return body.holes[body.outlines.size() == 1 ? 0 : outline_around(body, p)];
-    };
     for (std::size_t i = 0; i < loops.size(); ++i) {
         if (depth[i] % 2 == 0) continue;
-        auto& holes = holes_at(probe(i));
+        // The outer chords of a nested island can extend over the probe.
+        // Only an outline one level above this cutout can own it.
+        const Vec p = probe(i);
+        std::size_t owner = body.outlines.size();
+        for (std::size_t k = 0; k < body.outlines.size(); ++k) {
+            if (body.outline_depth[k] + 1 == depth[i] && inside(body.outlines[k], p)) {
+                owner = k;
+                break;
+            }
+        }
+        auto& holes = body.holes[owner];
         if (loops[i].circle) {
             holes.push_back({loops[i].c, loops[i].c, loops[i].r, {}, creep::kicad::cutout_polygon(loops[i].c, loops[i].r, max_error), max_error});
         } else {
@@ -236,6 +243,9 @@ CreepBody creep_body(const Board& b, double max_error) {
             holes.back().beziers = std::move(loops[i].beziers);
         }
     }
+    auto holes_at = [&](Vec p) -> auto& {
+        return body.holes[body.outlines.size() == 1 ? 0 : outline_around(body, p)];
+    };
     for (const Pad& p : b.pads)
         if (p.attr == PadAttr::NPTH && p.has_hole())
             holes_at(p.hole.a).push_back({p.hole.a, p.hole.b, p.hole.radius, {}, creep::kicad::hole_polygon(p.hole.a, p.hole.b, p.hole.radius, max_error), max_error});

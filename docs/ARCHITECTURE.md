@@ -1370,12 +1370,13 @@ the network uses the largest creepage of all the rules. This limit determines
 which connections KiCad makes.
 
 On a panel, each closed loop at an even depth encloses board material.
-Each loop at an odd depth is a cutout. Both models assign each copper
-piece, cutout and unplated drill to the innermost board that contains it.
-Thus a board inside a cutout has its own network and the enclosing cutout
-cannot block its paths. See `creep_nested_panel`. Each network searches
-only pairs with copper from both nets on that board. The search outside
-all panel outlines has no outer boundary.
+Each loop at an odd depth is a cutout. A cutout belongs to the enclosing
+outline one level above it. The chords of a board inside the cutout can
+extend across the cutout boundary by up to 100 nm. The depth check keeps
+that cutout off the inner board. Both models assign copper and unplated
+drills to the innermost board that contains them. See `creep_nested_panel`.
+Each network searches only pairs with copper from both nets on that board.
+The search outside all panel outlines has no outer boundary.
 
 The witness items are the pieces at each end of the path on the applicable
 face. For equal distances, the lowest UUID wins. The checker resolves the

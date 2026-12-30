@@ -723,6 +723,23 @@ TEST_CASE("creepage: a board inside a panel cutout has its own surface", "[creep
     }
 }
 
+TEST_CASE("creepage: chords of an island cannot take its enclosing cutout", "[creepage][drc][review]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 100, 100);
+    // The first arc starts at the left of the cutout. The island ends
+    // 50 nm inside it, but the polygon of the island extends past that point.
+    p.raw(R"((gr_arc (start 40 50) (mid 50 40) (end 60 50) (layer "Edge.Cuts"))
+             (gr_arc (start 60 50) (mid 50 60) (end 40 50) (layer "Edge.Cuts"))
+             (gr_circle (center 50 50) (end 59.99995 50) (layer "Edge.Cuts")))");
+    const auto body = creep_body(read_board(p.str()), 1000);
+    REQUIRE(body.outlines.size() == 2);
+    const auto outer = outline_around(body, {5 * MM, 5 * MM});
+    const auto island = outline_around(body, {50 * MM, 50 * MM});
+    REQUIRE(outline_around(body, {40 * MM, 50 * MM}) == island);
+    CHECK(body.holes[outer].size() == 1);
+    CHECK(body.holes[island].empty());
+}
+
 TEST_CASE("creepage: each board owns its cutouts and unplated drills", "[creepage][drc][review]") {
     Pcb p(false);
     // The centre of the round cutout is on a second board, which has its own slot.

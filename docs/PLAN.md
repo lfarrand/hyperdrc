@@ -337,10 +337,9 @@ On 2026-12-30, an audit checked all 52 pull requests (#1 to #61) and all 3 issue
   pull request #60 (run `52515638958`, job `162472048041`, steps 13 and 20, 62 s and
   61 s). This change removes the duplicate `fuzz_courtyard` step in
   `.github/workflows/ci.yml`.
-- **Pull request #16 has two live creepage defects.** Unplated floating-pad copper
-  still joins front and back faces in `src/drc.cpp` (item 126). Material islands
-  nested inside another board's cutout still lose valid paths in
-  `src/creepage_board.cpp` and `src/drc.cpp` (item 127). The other two open threads
+- **The audit found two creepage defects from pull request #16 on `5f07aab`.**
+  Item 126 separates floating copper on the two faces of an unplated pad.
+  Item 127 restores paths on a board inside a cutout. The other two open threads
   from pull request #16 were already fixed (wall search cap in item 100, propagated
   nets in pull request #19).
 - **This change adds open issue #55 to the plan.** Item 128 tracks the seeded defect
@@ -539,8 +538,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
 | 124 | Findings before and after an edit | agent | `tools/edit_diff.py` (new), `tests/python/test_edit_diff.py` (new), `tests/CMakeLists.txt`, `docs/CI.md` | 107, 108 | not started |
 | 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | not started |
-| 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | not started |
-| 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | not started |
+| 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | done 2026-12-30 |
+| 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | done 2026-12-30 |
 | 128 | Seeded defect check on a temporary copy of a private board | agent, CI | `tools/private_summary.py`, `.github/workflows/ci.yml`, `tests/python/test_tools.py` | 2 | not started |
 
 Use one branch and pull request per group unless the order of work combines groups.
@@ -638,7 +637,7 @@ open requirement separately.
 4. Use the existing engine of 15 to prepare the graphics and text cases for 102
    after 10 and 12. Test both models. Check the physical paths against the
    references. Record time and peak memory. Close 15 after 4 and this proof.
-   Then close 102, 121, 122, 126 and 127 as their tests pass.
+   Then close 102, 121 and 122 as their tests pass.
 5. Test the CSV report (103) after 15. Test the cache (44, PR #54) after 15, 16,
    43 and 45. Compare fresh and cached reports after each edit. Check the one-track
    edit time in `mps-board` before you close 44.
@@ -680,7 +679,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 55 done, 24 in progress, 7 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
+128 items: 57 done, 24 in progress, 7 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
 
 ```mermaid
 flowchart LR
@@ -829,8 +828,8 @@ flowchart LR
     i103["103 A creepage table for a design review"]:::waiting
     i121["121 Overlapping cutouts in creepage"]:::waiting
     i122["122 Physical creepage speed near rounded edges..."]:::waiting
-    i126["126 Separate unplated floating-pad copper by face..."]:::waiting
-    i127["127 Preserve material islands nested inside..."]:::waiting
+    i126["126 Separate unplated floating-pad copper by face..."]:::done
+    i127["127 Preserve material islands nested inside..."]:::done
   end
   subgraph gS ["S: Reports and integration"]
     i104["104 DRC exclusions from the project file"]:::done
@@ -4856,52 +4855,33 @@ edges.
 
 **Done when:** Physical creepage is faster on rounded-edge boards with identical findings.
 
-#### 126. Separate unplated floating-pad copper by face in physical creepage
+#### 126. Separate unplated floating-pad copper by face in physical creepage (done 2026-12-30)
 
-**Why:** An unresolved review finding on pull request #16 (`src/drc.cpp`) remains
-live on `5f07aab`. In `creep_sheets`, floating copper groups every piece by item
-identity (`ref_key`). For a no-net `NPTH` pad with front and back copper larger
-than its drill, this joins both outer faces into one conductor across an unplated
-hole. A physical creepage path then changes face through the pad for free instead
-of crossing a board or hole wall.
+On `5f07aab`, the physical model joined both faces of a floating pad across
+an unplated hole. The checker now uses the item and the board layer to group
+the copper of a floating `NPTH` pad. A plated through-hole pad still connects
+the two faces.
 
-**Do:**
-- Separate floating copper pieces of unplated (`NPTH`) items by outer face when
-  building `s.floats` in `src/drc.cpp` and assigning `float_id`.
-- Keep plated items grouped across faces as one conductor.
-- Check determinism across thread counts and verify KiCad-model runs stay unchanged.
+The test in `tests/test_drc_creepage.cpp` uses a 3 mm pad with a 1 mm drill.
+Each surface-mount pad is 0.25 mm from the floating pad. The path across
+the unplated hole includes the 1.6 mm wall and measures 2.1 mm. The plated
+control and the path on one face each measure 0.5 mm. KiCad 10.0.9 measures
+0.25 mm from the front pad to the floating copper on `creep_floating_npth`.
 
-**Tests:** Unit tests in `tests/test_drc_creepage.cpp` with a 3 mm `NPTH` pad
-(1 mm drill) on both faces and two `SMD` pads 0.25 mm away on opposite faces on a
-1.6 mm board, plus a plated `PTH` control pad that still bridges both faces.
+#### 127. Preserve material islands nested inside cutouts in creepage (done 2026-12-30)
 
-**Done when:** The unplated floating pad no longer joins opposite faces in physical
-creepage, the plated control still bridges both faces, and all tests pass.
+On `5f07aab`, the cutout of a panel blocked paths on the board inside it.
+Both models now assign copper and unplated drills to the innermost board.
+Each cutout belongs to the enclosing outline one level above it.
 
-#### 127. Preserve material islands nested inside cutouts in creepage
+The `creep_nested_panel` fixture has three nested squares with corners at
+(0, 0) and (100, 100), (10, 10) and (90, 90), and (20, 20) and (80, 80) mm.
+Both models and KiCad 10.0.9 report a 4 mm path between the pads on the
+inner board. The unit tests also cover both loop orders, holes on separate
+boards and a 50 nm gap between a round cutout and a circular board.
 
-**Why:** An unresolved review finding on pull request #16 (`src/drc.cpp`) remains
-live on `5f07aab`. On a panel with a separate board nested inside another board's
-cutout (three nested `Edge.Cuts` loops), `outline_around` picks the first enclosing
-outline instead of the innermost one, and every network receives all `body.holes`.
-The enclosing cutout then blocks all paths on the inner material island in both
-creepage models.
-
-**Do:**
-- Build the containment tree of closed `Edge.Cuts` loops in `src/creepage_board.cpp`.
-- Attach each cutout only to its owning material region, not to islands nested inside
-  that cutout.
-- Assign each copper piece to its innermost enclosing board outline in `src/drc.cpp`.
-- Confirm KiCad 10.0.9 behaviour on nested `Edge.Cuts` loops and pin it in
-  `tests/kicad`.
-
-**Tests:** Unit tests in `tests/test_drc_creepage.cpp` with three nested loops
-`(0, 0)-(100, 100)`, `(10, 10)-(90, 90)` and `(20, 20)-(80, 80)` mm and two pads
-on the inner island, plus a KiCad 10.0.9 parity fixture.
-
-**Done when:** Both creepage models report the expected findings on nested material
-islands and match KiCad 10.0.9 with zero missed, zero extra and zero severity
-differences.
+See the [measurements and comparison](BENCHMARKS.md#physical-creepage-on-panels-and-unplated-pads-2026-12-30)
+for both items.
 
 #### 123. Bare hole and circle inside axis-aligned rectangular pad (done 2026-12-25)
 

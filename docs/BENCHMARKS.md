@@ -2,7 +2,7 @@
 
 ## Physical creepage on panels and unplated pads, 2026-12-30
 
-We compared the Release build for items 126 and 127 with `5f07aab` on
+We compared the first build for items 126 and 127 (`617a53f`) with `5f07aab` on
 macOS arm64. Each of 12 runs used one thread on the 55 existing fixtures
 with a creepage rule. We alternated the order of the two builds. The median
 of the total time for the physical creepage stage increased from 327.25 ms
@@ -21,6 +21,13 @@ more findings outside the comparison. With macOS KiCad, both builds had
 two misses and 17 extra findings on `vme-wren` and five `zone_query`
 fixtures. The KiCad-model reports from both builds were identical on
 all 311 existing boards after removal of the run time and thread count.
+
+After review, we limited each cutout to its direct parent. In 12 runs on
+all 57 fixtures with a creepage rule, the median total time for physical
+creepage changed from 326.36 ms to 325.67 ms (0.21% less). Both Release
+builds used one thread. Both models gave the same reports as `617a53f` on
+313 boards at one and eight threads, after removal of the run time and
+thread count. The new unit test covers a 50 nm gap that these boards lack.
 
 ## Batch 4 review fixes, 2026-12-29
 
