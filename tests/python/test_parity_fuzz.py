@@ -1500,6 +1500,7 @@ class CorpusTests(Tmp):
         runs = re.findall(r"^ +(?:- run: )?build/fuzz/(fuzz_\w+) .*?-max_total_time=[1-9]", job, re.M)
         self.assertFalse(targets.difference(" ".join(builds).split()), "missing CI build targets")
         self.assertFalse(targets.difference(runs), "missing timed CI runs")
+        self.assertEqual(len(runs), len(set(runs)), "duplicate timed CI fuzz runs")
 
     def test_kicad_fills_the_zone(self):
         out = os.path.join(self.tmp, "corpus")

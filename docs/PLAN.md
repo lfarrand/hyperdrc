@@ -1,4 +1,4 @@
-# HyperDRC: the plan (items 1 to 123)
+# HyperDRC: the plan (items 1 to 128)
 
 Use section 4 for the status on `main` and the order of work. Section 5 gives the tests
 for each item. A check can be in the scope map before its item passes all the tests.
@@ -6,7 +6,9 @@ for each item. A check can be in the scope map before its item passes all the te
 The first plan covered items 1 to 20 on 2026-11-18 (`d1eb284`). The revision of
 2026-12-22 added items 21 to 120 (`e46b1e7`). Sections 1 and 7 record the evidence
 available at those dates. The revision of 2026-12-27 covers all 123 items after
-pull request #57 (`271cac2c`).
+pull request #57 (`271cac2c`). The review of 2026-12-29 adds items 124 and 125
+after pull request #58 (`e53e08c`). The audit of 2026-12-30 closes item 13 and
+adds items 126 to 128 after pull request #60 (`5f07aab`).
 
 **Keeping this file current:** the pull request that completes an item does three things.
 
@@ -312,6 +314,43 @@ Lee gave the priorities on 2026-12-22: "Completeness, Speed and edit loop". Lee 
   time at the end of group B and one time at the end of group J. Item 29 then records each
   commit.
 
+### 1.12 What the Backplane review adds on 2026-12-29
+
+The [source review and five board runs](research/backplane/README.md) suggest two
+follow-ups. Backplane tells the caller what disappeared after an edit. Item 107 tells
+us which findings are new, but a known warning can become an error. Item 124 compares
+both sides without changing what the baseline counts.
+
+The experimental KiCad Blood editor tests its DRC on KiCad's own regression boards.
+Item 116 samples other designers' boards. Item 125 uses the same comparison tools on
+a separate selection from the KiCad 10.0.9 tag. The five local runs were HyperDRC
+only. KiCad's test code changes some settings in memory, so compare both programs
+on the same saved files.
+
+### 1.13 What the historic pull-request audit adds on 2026-12-30
+
+On 2026-12-30, an audit checked all 52 pull requests (#1 to #61) and all 3 issues
+(#20, #22 and #55) against `origin/main` (`5f07aab`).
+
+- **Item 13 is complete.** The CI `fuzz` job built and ran `fuzz_courtyard` cleanly
+  on pull request #61 (run `52487902122`, job `162378424913`, step 12, 61 s) and
+  pull request #60 (run `52515638958`, job `162472048041`, steps 13 and 20, 62 s and
+  61 s). This change removes the duplicate `fuzz_courtyard` step in
+  `.github/workflows/ci.yml`.
+- **Pull request #16 has two live creepage defects.** Unplated floating-pad copper
+  still joins front and back faces in `src/drc.cpp` (item 126). Material islands
+  nested inside another board's cutout still lose valid paths in
+  `src/creepage_board.cpp` and `src/drc.cpp` (item 127). The other two open threads
+  from pull request #16 were already fixed (wall search cap in item 100, propagated
+  nets in pull request #19).
+- **This change adds open issue #55 to the plan.** Item 128 tracks the seeded defect
+  test on a temporary copy of a private board.
+- **Pull request #42 is superseded.** All 128 files, 125 C++ tests, 35 Python tests,
+  13 fixtures and 16 finding types from pull request #42 landed in pull request #60
+  (`5f07aab`).
+- **Issue #22 has four uncatalogued seeds.** Seeds `104075323`, `104078339`,
+  `104082728` and `104084936` stay tracked under item 24.
+
 ## 2. Rules for the implementer
 
 The standing rules (gates, how work is done, the report format, traps) are in
@@ -363,6 +402,12 @@ The comparison used KiCad 10.0.9, 183 fixture boards and 13 demo boards. CI also
 200 fixed seeds and 107 saved seeds. The `mps-board` comparison is for information only.
 A successful job does not prove that an item met its acceptance criteria.
 
+**Updates through 2026-12-30.** Batch 3 (PR #58, `e53e08c`), plan reconciliation
+(PR #59), main hygiene and closures (PR #61, `8eb73f2`) and Batch 4 (PR #60,
+`5f07aab`) merged into `main`. All 13 CI jobs passed on PR #60 with 270 public boards
+and KiCad 10.0.9. The `mps-board` creepage step still exited 1 (`continue-on-error`),
+so item 15 stays open.
+
 *Where*: **agent** means buildable and testable with CMake and Python alone; **CI** means the
 proof needs KiCad, which the `kicad-compare` job provides; **Lee's machine** means it needs
 KiCad's editor; **needs Lee** means that Lee must decide or do one step of the item.
@@ -381,7 +426,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | in progress |
 | 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp` | 10, 79 | in progress |
 | 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
-| 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | in progress |
+| 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | done 2026-12-30 |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14, 4 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
@@ -492,6 +537,11 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 121 | Overlapping cutouts in creepage | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
 | 122 | Physical creepage speed near rounded edges and filled `Edge.Cuts` shapes | agent | `src/creepage_board.cpp`, `src/creepage.cpp` | 15 | not started |
 | 123 | Bare hole and circle inside axis-aligned rectangular pad | agent | `src/pad.cpp`, `src/core_shape.hpp`, `src/drc.cpp` | none | done 2026-12-25 |
+| 124 | Findings before and after an edit | agent | `tools/edit_diff.py` (new), `tests/python/test_edit_diff.py` (new), `tests/CMakeLists.txt`, `docs/CI.md` | 107, 108 | not started |
+| 125 | KiCad's own DRC regression boards | agent, CI | `tools/kicad_qa.json` (new), `tools/corpus.py`, `tests/python/test_corpus.py`, `.github/workflows/corpus-weekly.yml` | 116 | not started |
+| 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | not started |
+| 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | not started |
+| 128 | Seeded defect check on a temporary copy of a private board | agent, CI | `tools/private_summary.py`, `.github/workflows/ci.yml`, `tests/python/test_tools.py` | 2 | not started |
 
 Use one branch and pull request per group unless the order of work combines groups.
 
@@ -514,9 +564,9 @@ Use one branch and pull request per group unless the order of work combines grou
 | O | 79 to 83 | Polygon sets |
 | P | 84 to 86 | Item kinds of KiCad 9 and 10 |
 | Q | 87 to 97 | KiCad 11 |
-| R | 98 to 103, 121, 122 | Creepage, second round |
-| S | 104 to 111 | Reports and integration |
-| T | 112 to 120 | Test depth |
+| R | 98 to 103, 121, 122, 126, 127 | Creepage, second round |
+| S | 104 to 111, 124 | Reports and integration |
+| T | 112 to 120, 125, 128 | Test depth |
 
 ### Order of work
 
@@ -527,9 +577,9 @@ dependency is open. Keep the item open until its dependencies and tests pass.
 
 **After Batch 2.** Keep the checks from PRs #35, #47, #31 and #37. Check
 the private comparison counts for 7 before closing 8 and 9 in order.
-Confirm the courtyard fuzzer ran in CI for 13. Check the evidence for
-graphics (10) and routing (64 and 72 to 78). Keep 11 and 69 open for the
-text work.
+Item 13 is complete after `fuzz_courtyard` passed in CI on PRs #60 and #61.
+Check the evidence for graphics (10) and routing (64 and 72 to 78). Keep 11
+and 69 open for the text work.
 
 **Earlier results.** Items 6, 30 to 33 and 39 used the code from 4 or 5. Their
 results stand while the measurements for 4 and 5 remain open. The results for
@@ -537,13 +587,14 @@ results stand while the measurements for 4 and 5 remain open. The results for
 differs from the range for 27. Keep these completion dates and verify each
 open requirement separately.
 
-1. **Batch 3, PR #58.** Combine #29, #41 and #43. Check rule fields, classes and
-   area functions (66 to 68). Test wall paths and slots (100 and 101). Test exclusions
-   with each report format (104 to 108) before the hook and CI recipe (110).
-2. **Batch 4, PR #42.** Add the Group L checks (54, 55, 57 to 60 and 62).
-   Keep the disabled-layer filters from #57 when you add the finding for item 55.
-   Check all seven schematic types. The check for unit scale in KiCad 10.0.9 can
-   go here. Keep 63 open for scaled geometry after 88.
+1. **Batch 3, PR #58 (merged at `e53e08c`).** Combined #29, #41 and #43.
+   Added rule fields, classes, area functions (66 to 68), wall paths, slots
+   (100 and 101) and report formats, baselines and CI (104 to 108 and 110).
+   PR #61 (`8eb73f2`) then closed items 84, 85 and 104.
+2. **Batch 4, PR #60 (merged at `5f07aab`, supersedes #42).** Added the Group L
+   checks (54, 55, 57 to 60 and 62), kept the disabled-layer filters from #57
+   and checked all seven schematic types. Item 54 stays open for legacy
+   `Edge.Cuts` arcs. Item 63 stays open for scaled geometry after 88.
 3. **Batch 5, PR #34 then #52.** Test groove widths (98 and 99) with 100 and 101.
    Extend physical coverage for 113. Record the cutout and speed tests under
    121 and 122. Keep the CSV report (103) separate.
@@ -587,10 +638,15 @@ open requirement separately.
 4. Use the existing engine of 15 to prepare the graphics and text cases for 102
    after 10 and 12. Test both models. Check the physical paths against the
    references. Record time and peak memory. Close 15 after 4 and this proof.
-   Then close 102, 121 and 122 as their tests pass.
+   Then close 102, 121, 122, 126 and 127 as their tests pass.
 5. Test the CSV report (103) after 15. Test the cache (44, PR #54) after 15, 16,
    43 and 45. Compare fresh and cached reports after each edit. Check the one-track
    edit time in `mps-board` before you close 44.
+6. The Backplane follow-ups can run independently of each other. Compare saved
+   revisions (124) with the CLI of items 107 and 108. Run the KiCad regression
+   boards (125) beside the weekly corpus of item 116. Neither blocks Batches 5 to 8.
+7. The private seeded-defect check (128) runs independently of Batches 5 to 8.
+   Publish only privacy-safe counts and remove temporary board copies after each run.
 
 **Lee's actions and external requirements**
 
@@ -624,7 +680,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 54 done, 25 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98.
+128 items: 55 done, 24 in progress, 7 ready, 42 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98, 124, 125, 128.
 
 ```mermaid
 flowchart LR
@@ -653,7 +709,7 @@ flowchart LR
     i12["12 Copper text geometry"]:::waiting
   end
   subgraph gE ["E: Courtyards"]
-    i13["13 Courtyard checks"]:::busy
+    i13["13 Courtyard checks"]:::done
   end
   subgraph gF ["F: Creepage"]
     i14["14 Creepage engine"]:::done
@@ -773,6 +829,8 @@ flowchart LR
     i103["103 A creepage table for a design review"]:::waiting
     i121["121 Overlapping cutouts in creepage"]:::waiting
     i122["122 Physical creepage speed near rounded edges..."]:::waiting
+    i126["126 Separate unplated floating-pad copper by face..."]:::waiting
+    i127["127 Preserve material islands nested inside..."]:::waiting
   end
   subgraph gS ["S: Reports and integration"]
     i104["104 DRC exclusions from the project file"]:::done
@@ -783,6 +841,7 @@ flowchart LR
     i109["109 A C interface for callers in one process"]:::waiting
     i110["110 A pre-commit hook and a CI recipe"]:::done
     i111["111 Release v0.2.0"]:::waiting
+    i124["124 Findings before and after an edit"]:::ready
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::done
@@ -794,6 +853,8 @@ flowchart LR
     i118["118 Unit tests for the fixture scripts"]:::done
     i119["119 MSVC warnings as errors"]:::done
     i120["120 A shrinker for real boards"]:::done
+    i125["125 KiCad's own DRC regression boards"]:::ready
+    i128["128 Seeded defect check on a temporary copy of a..."]:::ready
   end
   i1 --> i2
   i2 --> i3
@@ -915,6 +976,12 @@ flowchart LR
   i116 --> i120
   i15 --> i121
   i15 --> i122
+  i107 --> i124
+  i108 --> i124
+  i116 --> i125
+  i15 --> i126
+  i15 --> i127
+  i2 --> i128
 ```
 
 <!-- plan-graph:end -->
@@ -1491,7 +1558,7 @@ named in `ROADMAP.md`.
 
 ### Group E: courtyards
 
-#### 13. Courtyard checks (in progress)
+#### 13. Courtyard checks (done 2026-12-30)
 
 **Review on 2026-12-27.** PR #57 added the five types. The comparison passed
 in run 52145053580. The CI fuzz job omitted `fuzz_courtyard`.
@@ -1501,7 +1568,12 @@ includes all five types, the `courtyard_clearance` rules in `courtyards`
 and the triangulation cases in `thin_courtyards` and `thin_courtyards_multi`
 from PR #58. The workflow now builds and runs `fuzz_courtyard`. The same
 command completed 8,380 runs locally in 61 seconds under ASan and UBSan.
-Confirm that the timed run completes in Actions before closing item 13.
+
+**Review on 2026-12-30.** Verified `fuzz_courtyard` in CI job logs on pull
+request #61 (run `52487902122`, job `162378424913`, step 12, 61 s) and pull
+request #60 (run `52515638958`, job `162472048041`, steps 13 and 20, 62 s and
+61 s). All five types match KiCad 10.0.9 with zero missed and zero extra
+findings. Item 13 is complete.
 
 **Why:** 51 findings on 6 boards, and `areas.cpp` already builds courtyards from their
 graphics.
@@ -2304,7 +2376,11 @@ check the creepage witness and the parent bounding box. Seeds 104072257 and
 
 The scheduled run on 2026-12-25 failed (51762982426). The runs on 2026-12-26
 and 2026-12-27 passed (51925173787 and 52087655532). That gives two consecutive
-passes. Check the next scheduled result and the issue #22 records before closure.
+passes. The scheduled runs on 2026-12-28 (52274466377, six seeds) and 2026-12-29
+(52496140878, three seeds) then reported new failures in issue #22. Five of those
+nine seeds are already in `tools/parity_seeds.json`. Confirm and add the remaining
+four (`104075323`, `104078339`, `104082728` and `104084936`), then require three
+consecutive scheduled passes before closure.
 
 The nightly workflow now has one concurrency group for each pull request, because a
 push to one pull request cancelled the run of a different one. The pull request job checks the list
@@ -4283,6 +4359,38 @@ The tests run the hook and the example commands on fixture boards. CI must still
 
 **Done when:** The workflow publishes v0.2.0 from a commit with a green `ci` run.
 
+#### 124. Findings before and after an edit
+
+**Why:** A fix can remove one finding and add another elsewhere without changing the
+total. A warning can become an error on the same items. Item 107 can mark it known.
+
+**Do:**
+- Add a read-only Python tool for two saved revisions of a board. Run the same
+  HyperDRC binary with identical options on both, each with its own project and rule
+  files. Take full JSON reports, with no severity filter, limit or baseline.
+- Use item 107's identities and pair findings one for one, even across a change of
+  exclusion. Show added and disappeared findings and the before and after values
+  for changes of severity, exclusion, rule, measured value or limit.
+  Pair exact matches first. Keep unmatched duplicates. Include the whole board.
+  Say "disappeared" even if the item was deleted or the rule changed.
+- Give a stable JSON order and refer back to each report by finding index. If an
+  identity is missing or a pairing is ambiguous, list the affected findings as
+  unpaired. Fail the comparison on uncertainty, a failed run, an incomplete or
+  truncated report, or a difference in checked types. Never report a fix from a
+  missing result. Keep both reports and their exit codes. A successful comparison
+  means the reports could be compared. It says nothing about whether the board passes.
+
+**Tests:** Compare identical revisions, a move, a deletion with a new finding elsewhere,
+two joints on the same items, reversed UUID order, a missing UUID, a missing tuning
+profile, a smaller gap and a warning promoted to an error. Add and remove an exclusion. Test a
+failed process, malformed JSON, unequal scope and `complete: false` even with
+violations. Repeat at one and eight threads.
+
+**Done when:** Every finding on either side is accounted for exactly once, including
+unchanged pairs. The tests give byte-identical comparisons across thread counts.
+`docs/CI.md` shows an edit with equal counts and different findings and keeps the
+ordinary DRC run as the gate.
+
 ### Group T: test depth
 
 Items 112 and 114 to 120 are complete on `271cac2c`. Check item 113 after each
@@ -4658,6 +4766,66 @@ and `noncopper_keepout`.
 
 **Done when:** The tool shrinks one difference from item 116 to a fixture board.
 
+#### 125. KiCad's own DRC regression boards
+
+**Why:** KiCad keeps small boards for bugs that a demo or an open-hardware design
+may never exercise. Some tests change the board after loading it. Their expected
+counts alone cannot tell us what the CLI reports on the file.
+
+**Do:**
+- Give item 116's runner a separate manifest pinned to the source commit of KiCad
+  10.0.9. Start with the five [reviewed boards](research/backplane/README.md).
+  Record each path, licence, reason, relevant check and expected project and rule
+  files. Fetch them at run time. Keep the 37 open-hardware boards separate.
+- Run both checkers on the same saved input with `tools/bench.py`. Record the
+  in-scope findings by type, the types outside scope and counts at KiCad's limits.
+  A board with no finding of its intended type gives no positive evidence for that
+  type. Item 57 landed in pull request #60 (`5f07aab`), so check the assertion case
+  now and revisit the mask case when item 20 lands.
+- Run weekly and on changes to this manifest or runner. Include the results in the
+  existing weekly issue without letting a clean run of one set close the other's
+  failures. Shrink differences and add regression fixtures under `tests/kicad`.
+
+**Tests:** Offline tests reject an unpinned revision, duplicate board, missing
+required file, failed download, empty selection and incomplete report. Test a board
+with no project, a capped type and a mismatch in only one set. Compare the arc
+clearance and keepout findings with live KiCad in CI.
+
+**Done when:** All five boards run, the arc and keepout cases each exercise their
+intended type, and the weekly run has zero missed, extra or wrong-severity findings
+in scope. The summary distinguishes an unchecked type from a checked type with zero
+findings and identifies every count that is a lower bound.
+
+#### 128. Seeded defect check on a temporary copy of a private board
+
+**Why:** Issue #55 notes that zero findings on a clean private board cannot prove
+that HyperDRC and KiCad catch real defects on that design. A seeded test on a
+temporary copy confirms defect detection without exposing private data.
+
+**Do:**
+- Run HyperDRC and KiCad 10.0.9 on a clean copy of the private board with the same
+  fast rules. Keep each clean report as the baseline for that tool.
+- Use the board project's defect table to build a temporary copy for each test case.
+  Run the preparation step with no access to repository credentials. Start with two
+  clearance violations between nets and one track below minimum width. Record each
+  defect position, expected rule and expected finding type for each tool.
+- Run both tools on each temporary copy and compare each report with that tool's
+  clean baseline. Require each tool to report at least one new finding within 1 mm
+  of each seeded defect with the expected rule and finding type.
+- Compare all other in-scope deltas between the two tools (rule, type, position and
+  count). Exclude expected KiCad connectivity findings from added vias (dangling via
+  and unconnected item). Keep open-connection and schematic-field cases KiCad-only.
+- Fail the check on any missed defect, tool error, missing report or timeout.
+  Publish only summary counts, keep all board data and reports private, and remove
+  temporary copies after the run. Keep the clean comparison as a separate check.
+
+**Tests:** Unit tests in `tests/python/test_tools.py` for defect injection parsing,
+baseline delta matching within 1 mm, missed-defect failure, side-effect filtering,
+temporary-copy cleanup and privacy-safe summary output.
+
+**Done when:** The seeded test runs in CI on the private board, fails when either
+tool misses a seeded defect, publishes counts only and cleans up all temporary copies.
+
 #### 121. Overlapping cutouts in creepage
 
 **Why:** Cutouts and NPTH slots that overlap each other or intersect the board outline are not
@@ -4687,6 +4855,53 @@ edges.
 **Tests:** Unit tests comparing pruned and unpruned physical creepage distances, plus benchmarks.
 
 **Done when:** Physical creepage is faster on rounded-edge boards with identical findings.
+
+#### 126. Separate unplated floating-pad copper by face in physical creepage
+
+**Why:** An unresolved review finding on pull request #16 (`src/drc.cpp`) remains
+live on `5f07aab`. In `creep_sheets`, floating copper groups every piece by item
+identity (`ref_key`). For a no-net `NPTH` pad with front and back copper larger
+than its drill, this joins both outer faces into one conductor across an unplated
+hole. A physical creepage path then changes face through the pad for free instead
+of crossing a board or hole wall.
+
+**Do:**
+- Separate floating copper pieces of unplated (`NPTH`) items by outer face when
+  building `s.floats` in `src/drc.cpp` and assigning `float_id`.
+- Keep plated items grouped across faces as one conductor.
+- Check determinism across thread counts and verify KiCad-model runs stay unchanged.
+
+**Tests:** Unit tests in `tests/test_drc_creepage.cpp` with a 3 mm `NPTH` pad
+(1 mm drill) on both faces and two `SMD` pads 0.25 mm away on opposite faces on a
+1.6 mm board, plus a plated `PTH` control pad that still bridges both faces.
+
+**Done when:** The unplated floating pad no longer joins opposite faces in physical
+creepage, the plated control still bridges both faces, and all tests pass.
+
+#### 127. Preserve material islands nested inside cutouts in creepage
+
+**Why:** An unresolved review finding on pull request #16 (`src/drc.cpp`) remains
+live on `5f07aab`. On a panel with a separate board nested inside another board's
+cutout (three nested `Edge.Cuts` loops), `outline_around` picks the first enclosing
+outline instead of the innermost one, and every network receives all `body.holes`.
+The enclosing cutout then blocks all paths on the inner material island in both
+creepage models.
+
+**Do:**
+- Build the containment tree of closed `Edge.Cuts` loops in `src/creepage_board.cpp`.
+- Attach each cutout only to its owning material region, not to islands nested inside
+  that cutout.
+- Assign each copper piece to its innermost enclosing board outline in `src/drc.cpp`.
+- Confirm KiCad 10.0.9 behaviour on nested `Edge.Cuts` loops and pin it in
+  `tests/kicad`.
+
+**Tests:** Unit tests in `tests/test_drc_creepage.cpp` with three nested loops
+`(0, 0)-(100, 100)`, `(10, 10)-(90, 90)` and `(20, 20)-(80, 80)` mm and two pads
+on the inner island, plus a KiCad 10.0.9 parity fixture.
+
+**Done when:** Both creepage models report the expected findings on nested material
+islands and match KiCad 10.0.9 with zero missed, zero extra and zero severity
+differences.
 
 #### 123. Bare hole and circle inside axis-aligned rectangular pad (done 2026-12-25)
 
@@ -4737,6 +4952,15 @@ Added on 2026-12-22:
   temporary `legacy_edge_arc_probe` board, distinct from the `F.Cu` `rule_arc_legacy` fixture)
   and fail closed with `complete: false` (exit 3 when no findings are reported).
 
+Added on 2026-12-30 (from the historic pull-request audit):
+
+- Odd-nanometre `SHAPE_SEGMENT` half-width rounding (pull request #19, `src/core_shape.hpp`):
+  `kicad-cli` matched HyperDRC's truncated half-width on the tested 0.200001 mm track case.
+  Revisit only if a parity seed shows a deterministic mismatch.
+- MSVC 19.52 `/O2` miscompilation workarounds (pull request #10, `src/polygon.cpp`, and pull
+  request #49): keep the `_MSC_VER >= 1952` guards until a newer MSVC toolset passes without
+  them, and submit a minimal reproducer to Microsoft if a newer toolset still fails.
+
 ## 7. What this plan rests on, and what was not checked
 
 - Checked on 2026-11-18 from a fresh clone of `main` at `d1eb284`: a Release build with GCC;
@@ -4785,3 +5009,14 @@ Added on 2026-12-22, for items 21 to 120:
 - The dates in group Q come from KiCad's tags. The release date of KiCad 11.0.0 is not known.
 - The 100 new items are a plan, not a promise. An item that a measurement shows to be useless
   is closed with that measurement, and its row says so.
+
+Added on 2026-12-30, for the historic pull-request audit and items 13 and 124 to 128:
+
+- Checked on 2026-12-30 on `origin/main` (`5f07aab`): all 52 pull requests (#1 to #61) and
+  all 3 issues (#20, #22 and #55) via GitHub API, CI job step logs for PR #60 (`162472048041`)
+  and PR #61 (`162378424913`), full file/test/fixture parity between PR #42 and `origin/main`,
+  a macOS arm64 Release build and `ctest`, and Python tests for the plan graph, docs, KiCad
+  types and fuzz workflow checks.
+- Not run locally: live KiCad 10.0.9 comparisons (`kicad-compare`), `mps-board`, cross-platform
+  Windows and Linux builds, sanitizers, libFuzzer and line-coverage jobs. CI runs them on this
+  pull request.

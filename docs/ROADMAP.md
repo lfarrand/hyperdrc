@@ -48,7 +48,7 @@ Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 
 ## Next
 
-The working plan is [PLAN.md](PLAN.md): 123 numbered items with what to do, the tests and
+The working plan is [PLAN.md](PLAN.md): 128 numbered items with what to do, the tests and
 what counts as done for each, kept current by the pull request that completes an item. It
 replaces the ten-item list that stood here. Its section 4 gives the order of work and a
 dependency graph of the items; the letters below are names, not the order.
@@ -78,15 +78,15 @@ Items 1 to 20 (planned 2026-11-18):
   HyperDRC checks text height, mirroring and stroke thickness. Item 11 remains
   open for outline fonts when KiCad regenerates the glyphs. Copper text
   geometry awaits item 11.
-- **E. Courtyards** (13, in progress). All five courtyard types and the
-  `courtyard_clearance` custom rule matched KiCad on the public boards.
-  The new `fuzz_courtyard` step still needs a successful run in CI.
+- **E. Courtyards** (13, done). All five courtyard types and the
+  `courtyard_clearance` custom rule matched KiCad 10.0.9 on the public boards,
+  and `fuzz_courtyard` passed in CI on pull requests #60 and #61.
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
   solder mask bridges.
 
-See [the plan](PLAN.md) for the status of items 21 to 123.
+See [the plan](PLAN.md) for the status of items 21 to 128.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-28 the list had
@@ -137,17 +137,23 @@ See [the plan](PLAN.md) for the status of items 21 to 123.
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
-- **R. Creepage, second round** (98 to 103, 121 and 122): KiCad's minimum groove width, the known limit at
-  walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper graphics and text, a creepage table for a design review.
-- **S. Reports and integration** (104 to 111): KiCad's report formats,
-  SARIF, a baseline of known findings, `kicad-cli` options and exit codes, and the
-  [pre-commit hook and CI example](CI.md) are available. Support for KiCad's DRC
-  exclusions is partial. See the [limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad).
-  A C interface and release v0.2.0 are planned.
-- **T. Test depth** (112 to 120): tests by transformation, code that no compared board runs,
+- **R. Creepage, second round** (98 to 103, 121, 122, 126 and 127): KiCad's minimum groove
+  width, the known limit at walls (item 100, done), KiCad's reported slot cases (item 101,
+  done), creepage with copper graphics and text, a creepage table for a design review,
+  overlapping cutouts, rounded-edge speed, unplated floating pads and nested material islands.
+- **S. Reports and integration** (104 to 111 and 124): KiCad's report formats,
+  SARIF, a baseline of known findings, `kicad-cli` options and exit codes, project
+  DRC exclusions (item 104, done; see the
+  [remaining limits](USER_GUIDE.md#4a-findings-that-you-excluded-in-kicad)) and the
+  [pre-commit hook and CI example](CI.md) are available.
+  A C interface, release v0.2.0 and a comparison of findings before and after an edit
+  are planned.
+- **T. Test depth** (112 to 120, 125 and 128): tests by transformation, code that no compared board runs,
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC
   warnings as errors, and a shrinker for real boards (`tools/shrink_board.py`).
+  Item 125 adds a separate sample of KiCad's own regression boards, and item 128 adds a
+  seeded defect check on a temporary copy of a private board.
 
 ## KiCad's finding types
 
