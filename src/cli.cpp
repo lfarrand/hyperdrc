@@ -48,7 +48,7 @@ namespace hd {
 
 namespace {
 
-const char* kUsage = R"(hyperdrc 0.1.0 - HyperDRC: high-performance design rule checking for KiCad
+const char* kUsage = "hyperdrc " HD_VERSION R"( - HyperDRC: high-performance design rule checking for KiCad
 
 Usage:
   hyperdrc --input board.kicad_pcb [--report report.json] [options]

@@ -14,6 +14,8 @@ import types
 import unittest
 from unittest import mock
 
+from macho_fixtures import ARM, X64, fake_macho, invalid_images, universal
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PLUGIN = os.path.join(ROOT, "kicad_plugin")
 sys.path.insert(0, PLUGIN)
@@ -189,6 +191,13 @@ class PluginTests(unittest.TestCase):
         p.register()
         return action, p
 
+    def test_registration_failure_reports_the_error(self):
+        action = load_action(with_kicad=True)
+        with mock.patch.object(action.HyperDrcAction, "register", side_effect=RuntimeError("editor busy")), \
+                mock.patch("sys.stderr") as stderr:
+            importlib.reload(sys.modules["hyperdrc"])
+        self.assertIn("plugin not loaded: editor busy", str(stderr.write.call_args_list))
+
     def test_defaults_and_missing_binary(self):
         messages = []
         action, p = self.plugin(messages)
@@ -303,6 +312,212 @@ class PluginTests(unittest.TestCase):
         self.assertIn("3 violations (clearance: 1, track_dangling: 2)", text)
         self.assertIn("Not checked yet: 1 zones (not filled)", text)
         self.assertEqual(style, 1 | 4)
+
+
+class HostBinaryLookupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        from hyperdrc import findings
+        self.findings = findings
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _write(self, rel, data):
+        p = os.path.join(self.tmp, *rel.split("/"))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
+        os.chmod(p, 0o755)
+        return os.path.abspath(p)
+
+    def test_universal_binary_lookup(self):
+        f = self.findings
+        for wide in (False, True):
+            for endian in ("<", ">"):
+                image = universal(endian=endian, wide=wide)
+                path = self._write("bin/hyperdrc", image)
+                for machine in ("arm64", "x86_64"):
+                    self.assertEqual(f.find_checker({}, here=self.tmp, which=lambda _: None,
+                                                    sys_platform="darwin", machine=machine), path)
+                self.assertFalse(f.binary_matches_host(path, "linux", "x86_64"))
+                self.assertFalse(f.binary_matches_host(path, "darwin", "ppc"))
+                for prefix in (image[:7], image[:27], image[:-1]):
+                    self.assertFalse(f.binary_matches_host(self._write("short", prefix), "darwin", "x86_64"))
+        intel = self._write("intel", universal((X64,)))
+        self.assertTrue(f.binary_matches_host(intel, "darwin", "x86_64"))
+        self.assertFalse(f.binary_matches_host(intel, "darwin", "arm64"))
+        self.assertEqual(f.find_checker({}, here=os.path.join(self.tmp, "empty"), which=lambda _: intel,
+                                        sys_platform="darwin", machine="x86_64"), intel)
+        for label, image in invalid_images():
+            self.assertFalse(f.binary_matches_host(self._write("bad", image), "darwin", "arm64"), label)
+
+    def test_macho_stream_short_reads(self):
+        platforms = self.findings.macho_platforms
+        image = universal()
+        for limit in (8, 4096, 4128, 4168, 4208, 8192):
+            def read(offset, length):
+                return image[offset:min(limit, offset + length)]
+
+            self.assertFalse(platforms(image[:8], read, len(image)), limit)
+        self.assertFalse(platforms(image[:8], file_size=len(image)))
+        self.assertFalse(platforms(image[:8], mock.Mock(side_effect=OSError), len(image)))
+        self.assertEqual(platforms(universal((0x01000012, ARM))), {"macos-arm64"})
+
+    def test_host_platform_dir_and_pcm_lookup(self):
+        import struct
+        f = self.findings
+        self.assertEqual(f.host_platform_dir("win32", "AMD64"), "windows-x86_64")
+        self.assertEqual(f.host_platform_dir("linux", "x86_64"), "linux-x86_64")
+        self.assertEqual(f.host_platform_dir("darwin", "arm64"), "macos-arm64")
+        self.assertEqual(f.host_platform_dir("darwin", "x86_64"), "macos-x86_64")
+        self.assertIsNone(f.host_platform_dir("linux", "aarch64"))
+        self.assertIsNone(f.host_platform_dir("freebsd14", "amd64"))
+
+        pe_off = 0x80
+        pe = bytearray(pe_off + 32)
+        pe[0:2] = b"MZ"
+        struct.pack_into("<I", pe, 0x3C, pe_off)
+        pe[pe_off:pe_off + 4] = b"PE\0\0"
+        struct.pack_into("<H", pe, pe_off + 4, 0x8664)
+        struct.pack_into("<H", pe, pe_off + 22, 0x0022)
+        struct.pack_into("<H", pe, pe_off + 24, 0x020B)
+        # Invalid native headers must not fall through as wrappers on other hosts.
+        for invalid in (pe[:pe_off], pe[:pe_off + 4] + bytes(32)):
+            path = self._write("invalid.exe", invalid)
+            self.assertFalse(f.binary_matches_host(path, "win32", "AMD64"))
+            self.assertFalse(f.binary_matches_host(path, "darwin", "arm64"))
+
+        def make_elf(e_type=3, has_interp=True, has_soname=False, has_pie_flag=False,
+                     dyn_offset=None, has_exec_load=True, load_filesz=64,
+                     interp=b"/lib64/ld-linux-x86-64.so.2\0"):
+            phdrs = []
+            dyn_entries = []
+            if has_soname:
+                dyn_entries.append((14, 1))
+            if has_pie_flag:
+                dyn_entries.append((0x6FFFFFFB, 0x08000000))
+            if dyn_entries:
+                dyn_entries.append((0, 0))
+            dyn_bytes = b"".join(struct.pack("<QQ", t, v) for t, v in dyn_entries)
+            n_ph = (1 if has_exec_load else 0) + (1 if has_interp else 0) + (1 if dyn_bytes else 0)
+            cursor = 64 + n_ph * 56
+            if has_exec_load:
+                phdrs.append(struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, load_filesz, load_filesz, 4096))
+            if has_interp:
+                phdrs.append(struct.pack("<IIQQQQQQ", 3, 4, cursor, cursor, cursor, len(interp), len(interp), 1))
+                cursor += len(interp)
+            d_off = cursor if dyn_offset is None else dyn_offset
+            if dyn_bytes:
+                phdrs.append(struct.pack("<IIQQQQQQ", 2, 6, d_off, d_off, d_off, len(dyn_bytes), len(dyn_bytes), 8))
+            ehdr = bytearray(64)
+            ehdr[0:4] = b"\x7fELF"
+            ehdr[4], ehdr[5], ehdr[6] = 2, 1, 1
+            struct.pack_into("<HH", ehdr, 16, e_type, 62)
+            struct.pack_into("<Q", ehdr, 32, 64 if n_ph else 0)
+            struct.pack_into("<HH", ehdr, 54, 56, n_ph)
+            buf = bytearray(ehdr)
+            for ph in phdrs:
+                buf.extend(ph)
+            if has_interp:
+                buf.extend(interp)
+            if dyn_bytes:
+                if len(buf) < d_off:
+                    buf.extend(b"\0" * (d_off - len(buf)))
+                buf.extend(dyn_bytes)
+            return bytes(buf)
+
+        elf = make_elf(e_type=3, has_interp=True)
+        arm = fake_macho(ARM)
+        x64 = fake_macho(X64)
+        p_win = self._write("bin/windows-x86_64/hyperdrc.exe", bytes(pe))
+        p_lin = self._write("bin/linux-x86_64/hyperdrc", elf)
+        p_arm = self._write("bin/macos-arm64/hyperdrc", arm)
+        p_x64 = self._write("bin/macos-x86_64/hyperdrc", x64)
+
+        self.assertEqual(f.find_checker({}, here=self.tmp, which=lambda _: None, sys_platform="win32", machine="AMD64"), p_win)
+        self.assertEqual(f.find_checker({}, here=self.tmp, which=lambda _: None, sys_platform="linux", machine="x86_64"), p_lin)
+        self.assertEqual(f.find_checker({}, here=self.tmp, which=lambda _: None, sys_platform="darwin", machine="arm64"), p_arm)
+        self.assertEqual(f.find_checker({}, here=self.tmp, which=lambda _: None, sys_platform="darwin", machine="x86_64"), p_x64)
+        # ET_EXEC, static PIE (DF_1_PIE past 4 KiB), extended section numbering, and 1170 phdrs accepted;
+        # 1171 phdrs, e_phentsize != 56, and PN_XNUM (0xFFFF) rejected per Linux fs/binfmt_elf.c.
+        p_exec = self._write("elf_exec", make_elf(e_type=2, has_interp=False))
+        p_spie = self._write("elf_spie", make_elf(e_type=3, has_interp=False, has_pie_flag=True, dyn_offset=8192))
+        self.assertTrue(f.binary_matches_host(p_exec, sys_platform="linux", machine="x86_64"))
+        self.assertTrue(f.binary_matches_host(p_spie, sys_platform="linux", machine="x86_64"))
+        ext_buf = bytearray(elf)
+        struct.pack_into("<Q", ext_buf, 40, len(ext_buf))
+        struct.pack_into("<HH", ext_buf, 58, 64, 0)
+        sh0 = bytearray(64)
+        struct.pack_into("<Q", sh0, 32, 3)
+        ext_buf.extend(sh0 + b"\0" * 128)
+        self.assertTrue(f.binary_matches_host(self._write("elf_ext_ok", bytes(ext_buf)), sys_platform="linux", machine="x86_64"))
+        self.assertFalse(f.binary_matches_host(self._write("elf_ext_short", bytes(ext_buf[:-1])), sys_platform="linux", machine="x86_64"))
+
+        def make_ph_exec(count, phentsize=56):
+            ehdr = bytearray(64)
+            ehdr[0:4] = b"\x7fELF"
+            ehdr[4], ehdr[5], ehdr[6] = 2, 1, 1
+            struct.pack_into("<HH", ehdr, 16, 2, 62)
+            struct.pack_into("<Q", ehdr, 32, 64)
+            struct.pack_into("<HH", ehdr, 54, phentsize, count)
+            ph0 = struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, 64, 64, 4096) + b"\0" * max(0, phentsize - 56)
+            return bytes(ehdr) + ph0 + b"\0" * (phentsize * (count - 1))
+
+        self.assertTrue(f.binary_matches_host(self._write("elf_ph1170", make_ph_exec(1170)), sys_platform="linux", machine="x86_64"))
+        self.assertFalse(f.binary_matches_host(self._write("elf_ph1171", make_ph_exec(1171)), sys_platform="linux", machine="x86_64"))
+        self.assertFalse(f.binary_matches_host(self._write("elf_ph64", make_ph_exec(2, phentsize=64)), sys_platform="linux", machine="x86_64"))
+        pn_buf = bytearray(elf)
+        struct.pack_into("<Q", pn_buf, 40, len(pn_buf))
+        struct.pack_into("<H", pn_buf, 56, 0xFFFF)
+        struct.pack_into("<HH", pn_buf, 58, 64, 1)
+        sh0_pn = bytearray(64)
+        struct.pack_into("<I", sh0_pn, 44, 2)
+        pn_buf.extend(sh0_pn)
+        self.assertFalse(f.binary_matches_host(self._write("elf_pn_xnum", bytes(pn_buf)), sys_platform="linux", machine="x86_64"))
+        # ELF shared libraries (libz.so.1, stripped .so, libc.so.6), truncated/unterminated
+        # PT_DYNAMIC, non-NUL/truncated PT_INTERP, missing exec PT_LOAD, and truncated ET_EXEC are rejected!
+        libc_full = make_elf(e_type=3, has_interp=True, has_soname=True, dyn_offset=8192)
+        no_dt_null = make_elf(e_type=3, has_interp=True, has_pie_flag=True)[:-16] + struct.pack("<QQ", 5, 0)
+        for name, data in (
+            ("libz.so.1", make_elf(e_type=3, has_interp=False, has_soname=True, dyn_offset=8192)),
+            ("stripped.so", make_elf(e_type=3, has_interp=False, has_soname=False, has_pie_flag=False)),
+            ("libc.so.6", libc_full),
+            ("libc_short", libc_full[:4096]),
+            ("no_dt_null", no_dt_null),
+            ("no_interp_nul", elf[:-1] + b"X"),
+            ("short_interp", elf[:-1]),
+            ("no_exec_load", make_elf(e_type=2, has_interp=False, has_exec_load=False)),
+            ("short_exec", make_elf(e_type=2, has_interp=False, load_filesz=8192)),
+        ):
+            so_path = self._write(name, data)
+            self.assertFalse(f.binary_matches_host(so_path, sys_platform="linux", machine="x86_64"), name)
+            self.assertIsNone(f.find_checker({"HYPERDRC": so_path}, here=os.path.join(self.tmp, "empty"),
+                                             which=lambda _: None, sys_platform="linux", machine="x86_64"), name)
+        # Unsupported host must not pick any bundled platform binary.
+        self.assertIsNone(f.find_checker({}, here=self.tmp, which=lambda _: None, sys_platform="linux", machine="aarch64"))
+        self.assertIsNone(f.find_checker({}, here=self.tmp, which=lambda _: None, sys_platform="freebsd14", machine="amd64"))
+
+        # Wrong-arch binary in bin/ or HYPERDRC or PATH is rejected!
+        wrong = self._write("wrong/bin/hyperdrc", x64)
+        self.assertFalse(f.binary_matches_host(wrong, sys_platform="darwin", machine="arm64"))
+        self.assertIsNone(f.find_checker({}, here=os.path.join(self.tmp, "wrong"), which=lambda _: None,
+                                         sys_platform="darwin", machine="arm64"))
+        self.assertIsNone(f.find_checker({"HYPERDRC": wrong}, here=os.path.join(self.tmp, "empty"), which=lambda _: None,
+                                         sys_platform="darwin", machine="arm64"))
+        self.assertIsNone(f.find_checker({}, here=os.path.join(self.tmp, "empty"), which=lambda _: wrong,
+                                         sys_platform="darwin", machine="arm64"))
+        # Non-executable native formats (corrupt PE, 32-bit ELF, Mach-O object/fat) are rejected.
+        bad_pe = self._write("bad_pe.exe", b"MZ\0\0")
+        bad_elf = self._write("bad_elf", b"\x7fELF\x01\x01\x01" + b"\0" * 20)
+        bad_macho = self._write("bad_macho", b"\xca\xfe\xba\xbe" + b"\0" * 20)
+        self.assertFalse(f.binary_matches_host(bad_pe, sys_platform="win32", machine="AMD64"))
+        self.assertFalse(f.binary_matches_host(bad_elf, sys_platform="linux", machine="x86_64"))
+        self.assertFalse(f.binary_matches_host(bad_macho, sys_platform="darwin", machine="arm64"))
+        # Empty or missing files fail binary_matches_host safely.
+        empty_bin = self._write("empty_bin", b"")
+        self.assertFalse(f.binary_matches_host(empty_bin, sys_platform="darwin", machine="arm64"))
+        self.assertFalse(f.binary_matches_host(os.path.join(self.tmp, "nope"), sys_platform="darwin", machine="arm64"))
 
 
 if __name__ == "__main__":

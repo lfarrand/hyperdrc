@@ -51,7 +51,7 @@ TEST_CASE("report describes every item kind and counts by type", "[report]") {
     std::ostringstream js;
     write_json(js, b, rules, r, "board \"x\".kicad_pcb");
     std::string j = js.str();
-    CHECK_THAT(j, ContainsSubstring("\"hyperdrc_version\": \"0.1.0\""));
+    CHECK_THAT(j, ContainsSubstring(std::string("\"hyperdrc_version\": \"") + kVersion + "\""));
     CHECK_THAT(j, ContainsSubstring("\"source\": \"board \\\"x\\\".kicad_pcb\""));
     CHECK_THAT(j, ContainsSubstring("\"file_version\": \"20241229\""));
     CHECK_THAT(j, ContainsSubstring("\"clearance\": 0.200000"));

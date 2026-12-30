@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
-project(hyperdrc VERSION 0.1.0 DESCRIPTION "HyperDRC: high-performance design rule checking for KiCad" LANGUAGES CXX)
+project(hyperdrc VERSION 0.2.0 DESCRIPTION "HyperDRC: high-performance design rule checking for KiCad" LANGUAGES CXX)
+
+# A candidate can have a suffix such as -rc1. PCM stores the numeric part.
+if(DEFINED HD_RELEASE_TAG)
+  string(REGEX REPLACE "^v?([0-9]+[.][0-9]+[.][0-9]+)(-[A-Za-z0-9._-]+)?$" "\\1" hd_version "${HD_RELEASE_TAG}")
+  if(NOT hd_version STREQUAL PROJECT_VERSION)
+    message(FATAL_ERROR "Release tag ${HD_RELEASE_TAG} does not match checker ${PROJECT_VERSION}")
+  endif()
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -88,6 +96,7 @@ add_library(hd_core ${hd_core_type}
   src/kicad_report.cpp
   src/cli.cpp
 )
+target_compile_definitions(hd_core PUBLIC HD_VERSION="${PROJECT_VERSION}")
 target_include_directories(hd_core PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(hd_core PUBLIC Threads::Threads PRIVATE hd_clipper2)

@@ -11,10 +11,21 @@ KiCad (see [What it doesn't check yet](#what-it-doesnt-check-yet)).
 ## 1. Get it
 
 Download a release zip for your platform, or build it (see the [README](../README.md#build)).
-The release has two zips: `hyperdrc-<version>-<os>.zip` with the command-line binary, and
-`hyperdrc-kicad-plugin-<version>-<os>.zip` with the KiCad plugin and the binary inside it.
+The v0.2.0 candidate has three types of ZIP file.
+
+- `hyperdrc-<version>-<platform>.zip` contains the command-line checker.
+- `hyperdrc-kicad-plugin-<version>-<platform>.zip` contains the SWIG plugin and the checker for one platform.
+- `hyperdrc-pcm-<version>.zip` contains the SWIG plugin and all four executables.
+  The package supports Windows x86-64, Linux x86-64, macOS arm64 and macOS x86-64.
 
 ## 2. Check a board from the PCB editor
+
+For the PCM package, compare the SHA-256 checksum with the value in the adjacent `.sha256` file.
+Open the Plugin and Content Manager in KiCad. Select **Install from File**.
+Select the PCM ZIP file. The plugin selects the checker for your computer.
+The `HYPERDRC` environment variable takes precedence over this selection.
+
+For the plugin ZIP for one platform, use these steps.
 
 1. Unzip the plugin zip into KiCad's scripting plugins folder (in KiCad: **Tools > External
    Plugins > Open Plugin Directory**), so that you have `.../plugins/hyperdrc/action.py` and
@@ -709,7 +720,7 @@ HyperDRC leaves it untouched and reports a write error.
 
 ```json
 {
-  "hyperdrc_version": "0.1.0",
+  "hyperdrc_version": "0.2.0",
   "source": "board.kicad_pcb",
   "file_version": "20241229",
   "units": "mm",

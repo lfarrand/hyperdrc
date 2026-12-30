@@ -418,7 +418,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 47 | The plugin as an IPC plugin | agent, Lee's machine | `kicad_plugin/hyperdrc`, `README.md` | 46 | not started |
 | 48 | Findings as markers in the editor | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47 | not started |
 | 49 | Checks in the background | agent, Lee's machine | `kicad_plugin/hyperdrc` | 47, 16 | not started |
-| 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` (new) | 47 | not started |
+| 50 | A PCM package with the binaries | agent, CI | `.github/workflows/release.yml`, `tools/check_pcm.py` | 47 | in progress |
 | 51 | A benchmark of the edit loop | agent | `tools/edit_bench.py` (new), `docs/BENCHMARKS.md` | 16 | not started |
 | 52 | A scope map of all KiCad finding types | agent, CI | `tools/kicad_types.json` (new), `tools/bench.py`, `docs/ROADMAP.md` | none | done 2026-12-27 |
 | 53 | `track_angle` and `track_segment_length` | agent, CI | `src/dru.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-27 |
@@ -479,7 +479,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 108 | The options and exit codes of `kicad-cli` | agent, CI | `src/cli.cpp`, `src/drc.cpp`, `src/report.cpp`, `README.md` | none | done 2026-12-25 |
 | 109 | A C interface for callers in one process | agent | `include/hd/capi.h` (new), `src/capi.cpp` (new), `CMakeLists.txt` | 16 | not started |
 | 110 | A `pre-commit` hook and a CI recipe | agent | `.pre-commit-hooks.yaml` (new), `docs/CI.md` (new) | 106, 108 | done 2026-12-25 |
-| 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` (new) | 24, 50 | not started |
+| 111 | Release v0.2.0 | needs Lee | `.github/workflows/release.yml`, `tools/check_release_zip.py` | 24, 50 | in progress |
 | 112 | Tests by transformation | agent | `tools/metamorphic.py`, `tests/python`, `tests/CMakeLists.txt`, `src/drc.cpp` | none | done 2026-12-25 |
 | 113 | Code that no compared board runs | agent, CI | `.github/workflows/ci.yml`, `tools/compared_coverage.py` (new), `src/dru.cpp`, `src/rules.cpp`, `src/project.cpp`, `tests/kicad` | none | in progress |
 | 114 | The same report on each platform | CI | `.github/workflows/ci.yml`, `tools/platform_reports.py` (new) | none | done 2026-12-25 |
@@ -554,7 +554,7 @@ open requirement separately.
 5. **Batch 7, PR #49.** Test width, zone intersections and copper slivers (18 and
    80). Prepare the curve converter (83) with item 79. Compare reports after edits.
    Run Callgrind again on the combined code. Item 83 still needs the mask check (20).
-6. **Batch 8, PR #39.** Prepare the Plugin and Content Manager (PCM) package and
+6. **Batch 8 (replaces PR #39).** Prepare the Plugin and Content Manager (PCM) package and
    release candidate (50 and 111). Test all four binaries. Preparation alone
    does not complete either item.
 
@@ -624,7 +624,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-123 items: 54 done, 25 in progress, 4 ready, 40 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113. Ready now: 18, 80, 87, 98.
+123 items: 54 done, 27 in progress, 4 ready, 38 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 13, 15, 24, 26, 27, 34, 50, 54, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 111, 113. Ready now: 18, 80, 87, 98.
 
 ```mermaid
 flowchart LR
@@ -703,7 +703,7 @@ flowchart LR
     i47["47 The plugin as an IPC plugin"]:::waiting
     i48["48 Findings as markers in the editor"]:::waiting
     i49["49 Checks in the background"]:::waiting
-    i50["50 A PCM package with the binaries"]:::waiting
+    i50["50 A PCM package with the binaries"]:::busy
     i51["51 A benchmark of the edit loop"]:::waiting
   end
   subgraph gL ["L: Board and item checks"]
@@ -782,7 +782,7 @@ flowchart LR
     i108["108 The options and exit codes of kicad-cli"]:::done
     i109["109 A C interface for callers in one process"]:::waiting
     i110["110 A pre-commit hook and a CI recipe"]:::done
-    i111["111 Release v0.2.0"]:::waiting
+    i111["111 Release v0.2.0"]:::busy
   end
   subgraph gT ["T: Test depth"]
     i112["112 Tests by transformation"]:::done
@@ -2864,7 +2864,11 @@ an old result discarded.
 **Done when:** With the option on, an edit in KiCad's editor updates the list with no action
 from the user.
 
-#### 50. A PCM package with the binaries
+#### 50. A PCM package with the binaries (in progress)
+
+Preparation is complete. The release workflow makes one SWIG package with four
+executables and a SHA-256 checksum. Keep this item open until the three systems
+pass the archive checks and Lee verifies item 47 and submits the package to KiCad.
 
 **Why:** The user copies the plugin and the binary by hand now. KiCad's Plugin and Content
 Manager (PCM) installs a ZIP file with `metadata.json`, `plugins/` and `resources/icon.png`.
@@ -4268,7 +4272,12 @@ mode of item 16 keeps a board in memory, but a caller in the same process needs 
 The [CI guide](CI.md) gives the three tiers and a GitHub Actions workflow.
 The tests run the hook and the example commands on fixture boards. CI must still pass.
 
-#### 111. Release v0.2.0
+#### 111. Release v0.2.0 (in progress)
+
+Preparation is complete. See the [release notes](RELEASE_NOTES_v0.2.0.md).
+Run the candidate workflow on the selected commit. After items 24 and 50,
+Lee can push the `v0.2.0` tag if CI and the candidate checks pass.
+Keep this item open until the workflow publishes the release.
 
 **Why:** The last release is v0.1. Lee pushes the release tags.
 

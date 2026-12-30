@@ -209,8 +209,13 @@ Copy (or symlink) `kicad_plugin/hyperdrc` into KiCad's scripting plugins folder 
 `hyperdrc` binary in the plugin's `bin/` folder (or on the PATH, or set `HYPERDRC` to its
 path). In the PCB editor, use **Tools > External Plugins > HyperDRC** or its toolbar button.
 It checks a temporary copy of the board as it is in the editor (unsaved edits included)
-with the project settings and the saved `.kicad_dru` rules. It lists the findings. The release zips package the plugin with
-the binary inside.
+with the project settings and the saved `.kicad_dru` rules. It lists the findings.
+
+The v0.2.0 candidate includes a plugin ZIP for each platform. The KiCad Plugin and
+Content Manager (PCM) package contains all four executables. The SWIG plugin checks
+`HYPERDRC` first. It then selects the executable for the host from `bin/<platform>/`
+before it checks `bin/`, the local build and `PATH`. See the
+[installation instructions](docs/USER_GUIDE.md#1-get-it).
 
 ## Compare with KiCad's DRC
 
@@ -246,7 +251,9 @@ before each run, so a failed checker can never leave an old report standing in. 
 fails when the installed KiCad is not the release `tests/kicad/expect.json` holds the answers
 of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exactly what
 `make_boards.py` writes. Releases are built only from a commit `ci` passed
-(`tools/release_gate.py`).
+(`tools/release_gate.py`). The release workflow checks the CLI and plugin archives
+with `tools/check_release_zip.py`. It uses `tools/check_pcm.py` to make and check
+the PCM archive and its SHA-256 checksum. See the [v0.2.0 release notes](docs/RELEASE_NOTES_v0.2.0.md).
 
 `tools/parity_fuzz.py` adds randomised parity: it generates small boards from a seed (2 to 6
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
