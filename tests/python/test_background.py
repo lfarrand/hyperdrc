@@ -681,7 +681,7 @@ class ActionBackgroundToggleTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.board = os.path.join(self.tmp, "b.kicad_pcb")
-        Path(self.board).write_text(BOARD_BAD, encoding="utf-8")
+        Path(self.board).write_bytes(BOARD_BAD.encode())
 
     def tearDown(self):
         test_plugin.load_action()

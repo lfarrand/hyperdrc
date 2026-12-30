@@ -540,7 +540,15 @@ class RecordPathTests(Case):
         for path in (sidecar, os.path.join(os.path.dirname(sidecar), ".", os.path.basename(sidecar))):
             self.assertIn("cannot overwrite", self.reject("--out", path))
         self.assertIn("cannot overwrite", self.reject("--profiles", os.path.join(sidecar, "nested")))
-        self.assertIn("cannot overwrite", self.reject("--profiles", os.path.join(sidecar, "..", "nested")))
+        # Windows resolves ".." before makedirs can create the missing sidecar.
+        parent = Path(sidecar) / ".."
+        profiles = str(parent / "nested")
+        if parent.is_dir():
+            rc, _, err = self.main(*self.args, "--profiles", profiles)
+            self.assertEqual(rc, 0, err)
+            self.assertTrue((Path(sidecar).parent / "nested" / "video.callgrind").is_file())
+        else:
+            self.assertIn("cannot overwrite", self.reject("--profiles", profiles))
         self.assertFalse(os.path.lexists(sidecar))
         self.assertFalse(os.path.exists(self.prof))
 
