@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Lee Farrand
-"""Open-hardware KiCad board corpus runner and weekly issue reporter (docs/PLAN.md, item 116).
+"""Compare saved boards with KiCad and report weekly differences (plan items 116 and 125).
 
-Fetches pinned open-hardware KiCad boards listed in tools/corpus.json (not committed to this
-repository), checks each board with hyperdrc and kicad-cli via tools/bench.py, writes JSON and
-Markdown summaries, and keeps one GitHub issue open while any board differs or fails.
+Use tools/corpus.json for open hardware or tools/kicad_qa.json for KiCad regression boards.
+Both checkers read the same saved board through tools/bench.py. Report both sets in one issue.
 
   python3 tools/corpus.py fetch --cache corpus-cache
   python3 tools/corpus.py run --hyperdrc build/hyperdrc --cache corpus-cache --jobs 4 \\
       --out corpus-out --json corpus.json --markdown corpus.md
-  python3 tools/corpus.py issue --summary corpus.json --repo lfarrand/hyperdrc --run-url URL
+  python3 tools/corpus.py run --manifest tools/kicad_qa.json --hyperdrc build/hyperdrc --json qa.json
+  python3 tools/corpus.py issue --summary corpus.json --qa-summary qa.json --repo lfarrand/hyperdrc
 """
 import argparse
+from collections import Counter
 import concurrent.futures
+import http.client
 from datetime import datetime, timezone
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,9 +31,11 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench  # noqa: E402
 import kicad_version  # noqa: E402
+import kicad_types  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MANIFEST = os.path.join(HERE, "corpus.json")
+QA_MANIFEST = os.path.join(HERE, "kicad_qa.json")
 ISSUE_LABEL = "corpus-weekly"
 ISSUE_MARKER = "<!-- hyperdrc corpus-weekly -->"
 
@@ -48,11 +51,23 @@ def load_manifest(path=DEFAULT_MANIFEST):
         data = json.load(f)
     if not isinstance(data, dict) or not isinstance(data.get("boards"), list) or not data["boards"]:
         raise ValueError("manifest needs a nonempty 'boards' list")
+    qa = "kicad_version" in data
+    if qa:
+        if data["kicad_version"] != kicad_version.recorded():
+            raise ValueError("QA boards must use the recorded KiCad release")
+        types = kicad_types.load()["types"]
     seen_names, seen_targets, out = set(), set(), []
     for i, entry in enumerate(data["boards"], 1):
         if not isinstance(entry, dict):
             raise ValueError("board %d must be an object" % i)
-        for key in ("name", "repo", "commit", "path", "license"):
+        if qa:
+            entry = dict(entry, repo=data.get("repo"), commit=data.get("commit"), license=data.get("license"))
+            if not isinstance(entry.get("check"), str) or entry["check"] not in types:
+                raise ValueError("board %d needs a known KiCad check" % i)
+            for key in ("project", "rules", "require_finding"):
+                if type(entry.get(key)) is not bool:
+                    raise ValueError("board %d needs a boolean %s" % (i, key))
+        for key in ("name", "repo", "commit", "path", "license") + (("why",) if qa else ()):
             if not isinstance(entry.get(key), str) or not entry[key].strip():
                 raise ValueError("board %d missing non-empty string %r" % (i, key))
         name, repo, commit, relpath = entry["name"], entry["repo"], entry["commit"], entry["path"]
@@ -62,7 +77,7 @@ def load_manifest(path=DEFAULT_MANIFEST):
             raise ValueError("duplicate board name %r" % (name,))
         if not REPO_RE.match(repo):
             raise ValueError("board %r needs a GitHub HTTPS repo URL: %r" % (name, repo))
-        if not SHA_RE.match(commit):
+        if not SHA_RE.fullmatch(commit):
             raise ValueError("board %r needs a 40-char lowercase commit SHA: %r" % (name, commit))
         if relpath.startswith("/") or "\\" in relpath or ".." in relpath.split("/") or not relpath.endswith(".kicad_pcb"):
             raise ValueError("board %r needs a relative .kicad_pcb path: %r" % (name, relpath))
@@ -95,10 +110,12 @@ def download_file(url, dest, opener=urllib.request.urlopen, optional=False, time
         with opener(req, timeout=timeout) as resp:
             data = resp.read()
     except urllib.error.HTTPError as e:
+        e.close()
         if optional and e.code == 404:
-            e.close()
             return False
         raise
+    if not data:
+        raise ValueError("empty download from %s" % url)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".dl-", dir=os.path.dirname(dest))
     try:
@@ -118,16 +135,48 @@ def fetch_board(entry, cache_dir, opener=urllib.request.urlopen):
     folder = os.path.join(cache_dir, entry["name"], entry["commit"])
     filename = os.path.basename(entry["path"])
     pcb_dest = os.path.join(folder, filename)
-    if os.path.isfile(pcb_dest):
+    cached = os.path.isfile(pcb_dest) and os.path.getsize(pcb_dest) > 0
+    stem_remote = os.path.splitext(entry["path"])[0]
+    stem_local = os.path.splitext(pcb_dest)[0]
+    # QA specifies the exact files. Check the cache too. The open boards can have either file.
+    for key, ext in (("project", ".kicad_pro"), ("rules", ".kicad_dru")):
+        dest = stem_local + ext
+        required = entry.get(key)
+        if required is False:
+            if os.path.exists(dest):
+                raise ValueError("unexpected cached file %s" % dest)
+            continue
+        if cached and (required is None or (os.path.isfile(dest) and os.path.getsize(dest))):
+            continue
+        download_file(raw_url(entry["repo"], entry["commit"], stem_remote + ext), dest,
+                      opener=opener, optional=required is None)
+    if cached:
         return pcb_dest
-    stem_remote = entry["path"][:-len(".kicad_pcb")]
-    stem_local = pcb_dest[:-len(".kicad_pcb")]
-    # Download optional sidecars before the .kicad_pcb file so pcb_dest exists only when complete.
-    for ext in (".kicad_pro", ".kicad_dru"):
-        download_file(raw_url(entry["repo"], entry["commit"], stem_remote + ext), stem_local + ext,
-                      opener=opener, optional=True)
     download_file(raw_url(entry["repo"], entry["commit"], entry["path"]), pcb_dest, opener=opener)
     return pcb_dest
+
+
+def qa_findings(report, result, check):
+    """Count the saved KiCad findings. The limit applies before the split by scope."""
+    counts = Counter(v["type"] for key in bench.KICAD_LISTS for v in report[key])
+    outside = result["ledger"]["by_type"]
+    compared = result["compare"]
+    ignored = set()
+    for item in report["ignored_checks"]:
+        if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+            raise ValueError("invalid ignored check in the KiCad report")
+        ignored.add(item["key"])
+    findings = {}
+    for kind in sorted(set(counts) | set(compared["by_type"]) | {check}):
+        checked = kind in bench.TYPES and kind not in ignored
+        other = sum(outside.get(kind, {}).values())
+        findings[kind] = {
+            "in_scope": counts[kind] - other if checked else None,
+            "outside_scope": other,
+            "lower_bound": kind in compared["capped_types"],
+            "reported": counts[kind],
+        }
+    return findings
 
 
 def check_one(entry, hyperdrc, cli, cache_dir, out_dir, runner=subprocess.run, opener=urllib.request.urlopen):
@@ -139,11 +188,13 @@ def check_one(entry, hyperdrc, cli, cache_dir, out_dir, runner=subprocess.run, o
         "path": entry["path"],
         "license": entry["license"],
     }
+    if "check" in entry:
+        row["check"] = entry["check"]
     if "format" in entry:
         row["format"] = entry["format"]
     try:
         pcb = fetch_board(entry, cache_dir, opener=opener)
-    except (OSError, urllib.error.URLError, ValueError) as e:
+    except (OSError, http.client.HTTPException, ValueError) as e:
         row.update(status="error", error="fetch: %s" % e)
         return row
     board_out = os.path.join(out_dir, entry["name"])
@@ -151,11 +202,14 @@ def check_one(entry, hyperdrc, cli, cache_dir, out_dir, runner=subprocess.run, o
     try:
         res = bench.bench_board(pcb, hyperdrc, board_out, cli=cli, runner=runner,
                                 no_creepage=bool(entry.get("no_creepage", False)))
+        prefix = os.path.join(board_out, os.path.splitext(os.path.basename(pcb))[0])
+        ours = bench.read_report(prefix + ".hyperdrc.json")
+        if "check" in entry:
+            report = bench.read_report(prefix + ".kicad.json", kicad_board=pcb)
+            row["findings"] = qa_findings(report, res, entry["check"])
     except (OSError, RuntimeError, ValueError) as e:
         row.update(status="error", error=str(e))
         return row
-    hrep = os.path.join(board_out, os.path.splitext(os.path.basename(pcb))[0] + ".hyperdrc.json")
-    ours = bench.read_report(hrep)
     cmp = res["compare"]
     row.update(
         hyperdrc_s=round(res["hyperdrc_s"], 3),
@@ -168,6 +222,8 @@ def check_one(entry, hyperdrc, cli, cache_dir, out_dir, runner=subprocess.run, o
         row["status"] = "mismatch"
     elif not row["complete"]:
         row["status"] = "incomplete"
+    elif entry.get("require_finding") and not row["findings"][entry["check"]]["in_scope"]:
+        row["status"] = "no evidence"
     else:
         row["status"] = "ok"
     return row
@@ -176,6 +232,8 @@ def check_one(entry, hyperdrc, cli, cache_dir, out_dir, runner=subprocess.run, o
 def run_corpus(entries, hyperdrc, cli, cache_dir, out_dir, jobs=1, runner=subprocess.run,
                opener=urllib.request.urlopen, clock=time.monotonic):
     """Run all selected corpus entries (optionally in parallel). Returns the summary dict."""
+    if not entries:
+        raise ValueError("no boards selected")
     os.makedirs(out_dir, exist_ok=True)
     started = datetime.now(timezone.utc).date().isoformat()
     t0 = clock()
@@ -187,8 +245,12 @@ def run_corpus(entries, hyperdrc, cli, cache_dir, out_dir, jobs=1, runner=subpro
     counts = {}
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
-    failures = [r for r in rows if r["status"] in ("mismatch", "error")]
+    qa = "check" in entries[0]
+    # Item 116 compares only the checks in scope. QA requires a complete run.
+    accepted = {"ok"} if qa else {"ok", "incomplete"}
+    failures = [r for r in rows if r["status"] not in accepted]
     return {
+        "set": "KiCad QA" if qa else "Open hardware",
         "date": started,
         "kicad_version": kicad_version.recorded(),
         "boards_total": len(rows),
@@ -202,8 +264,10 @@ def run_corpus(entries, hyperdrc, cli, cache_dir, out_dir, jobs=1, runner=subpro
 def summary_markdown(summary, run_url=None):
     """Render the corpus summary as Markdown."""
     lines = [
-        "Open-hardware corpus parity against KiCad %s: %d boards in %s s." % (
-            summary.get("kicad_version", ""), summary["boards_total"], summary["seconds"]),
+        "## %s" % summary["set"],
+        "",
+        "KiCad %s compared %d boards in %s s." % (
+            summary["kicad_version"], summary["boards_total"], summary["seconds"]),
         "",
         "| Outcome | Boards |",
         "|---|---:|",
@@ -228,11 +292,41 @@ def summary_markdown(summary, run_url=None):
             r.get("hyperdrc_s", "-"),
             r.get("kicad_s", "-"),
         ))
+    if summary["set"] == "KiCad QA":
+        lines += [
+            "",
+            "KiCad findings by type. The ≥ sign marks a lower bound.",
+            "A check with zero findings gives no positive evidence.",
+            "",
+            "| Board | Intended check | In scope | Outside scope | Total at KiCad limit |",
+            "|---|---|---|---|---|",
+        ]
+        for row in summary["rows"]:
+            if "findings" not in row:
+                continue
+            inside, outside, limits = [], [], []
+            for kind, counts in row["findings"].items():
+                label = "`%s` " % kind
+                bound = "≥" if counts["lower_bound"] else ""
+                if bound:
+                    limits.append(label + bound + str(counts["reported"]))
+                n = counts["in_scope"]
+                if n is not None:
+                    inside.append(label + bound + str(n))
+                elif kind == row["check"]:
+                    inside.append(label + "unchecked")
+                if counts["outside_scope"]:
+                    outside.append(label + bound + str(counts["outside_scope"]))
+            lines.append("| %s | `%s` | %s | %s | %s |" % (
+                row["name"], row["check"], ", ".join(inside), ", ".join(outside) or "—",
+                ", ".join(limits) or "—"))
     if summary["failures"]:
         lines += ["", "### Failures", ""]
         for f in summary["failures"]:
             if f["status"] == "error":
                 lines.append("- **%s**: error — %s" % (f["name"], f.get("error", "")))
+            elif f["status"] != "mismatch":
+                lines.append("- **%s** (%s) — %s" % (f["name"], f["check"], f["status"]))
             else:
                 c = f["compare"]
                 lines.append("- **%s**: missed=%d, extra=%d, severity_diff=%d (%s @ `%s`)" % (
@@ -269,13 +363,13 @@ def find_issue(repo, api):
     return None
 
 
-def report_issue(summary, repo, api, run_url=None):
-    """Open the one corpus-weekly issue, or update the open one when failures exist.
-    Does nothing when summary has no failures. Returns ('none'|'opened'|'updated', number)."""
-    if not summary.get("failures"):
+def report_issue(summary, qa, repo, api, run_url=None):
+    """Publish one result for both sets. A clean run leaves the issue for review."""
+    failures = len(summary["failures"]) + len(qa["failures"])
+    if not failures:
         return "none", None
-    body = ISSUE_MARKER + "\n" + summary_markdown(summary, run_url)
-    title = "Open-hardware corpus: %d board(s) differ from KiCad" % len(summary["failures"])
+    body = "\n\n".join((ISSUE_MARKER, summary_markdown(summary), summary_markdown(qa, run_url)))
+    title = "Weekly KiCad comparison failed on %d board(s)" % failures
     n = find_issue(repo, api)
     if n is not None:
         api("PATCH", "/repos/%s/issues/%d" % (repo, n), {"title": title, "body": body})
@@ -284,7 +378,7 @@ def report_issue(summary, repo, api, run_url=None):
         made = api("POST", "/repos/%s/issues" % repo, {"title": title, "body": body, "labels": [ISSUE_LABEL]})
         n, action = made["number"], "opened"
     comment = "Weekly run (%s): %d failure(s) out of %d boards." % (
-        summary.get("date", ""), len(summary["failures"]), summary["boards_total"])
+        summary["date"], failures, summary["boards_total"] + qa["boards_total"])
     if run_url:
         comment += "\n\nRun: %s" % run_url
     api("POST", "/repos/%s/issues/%d/comments" % (repo, n), {"body": comment})
@@ -327,8 +421,9 @@ def main(argv=None, runner=subprocess.run, opener=urllib.request.urlopen, api=No
     r.add_argument("--markdown", help="write summary Markdown here")
     r.add_argument("--no-version-check", action="store_true")
 
-    i = sub.add_parser("issue", help="open or update the corpus-weekly issue from a summary")
-    i.add_argument("--summary", required=True)
+    i = sub.add_parser("issue", help="report both complete board sets in the corpus-weekly issue")
+    i.add_argument("--summary", required=True, help="open hardware results")
+    i.add_argument("--qa-summary", required=True, help="KiCad QA results")
     i.add_argument("--repo", required=True)
     i.add_argument("--run-url")
 
@@ -347,13 +442,19 @@ def main(argv=None, runner=subprocess.run, opener=urllib.request.urlopen, api=No
     if a.cmd == "issue":
         with open(a.summary, encoding="utf-8") as fp:
             summary = json.load(fp)
+        with open(a.qa_summary, encoding="utf-8") as fp:
+            qa = json.load(fp)
+        for result, manifest in ((summary, DEFAULT_MANIFEST), (qa, QA_MANIFEST)):
+            if sorted(r["name"] for r in result["rows"]) != sorted(e["name"] for e in load_manifest(manifest)):
+                print("corpus: incomplete result for %s" % manifest, file=sys.stderr)
+                return 2
         if api is None:
             token = os.environ.get("GITHUB_TOKEN")
             if not token:
                 print("GITHUB_TOKEN is not set", file=sys.stderr)
                 return 1
             api = github_api(token, opener=opener)
-        action, number = report_issue(summary, a.repo, api, a.run_url)
+        action, number = report_issue(summary, qa, a.repo, api, a.run_url)
         print("issue: %s%s" % (action, " #%d" % number if number else ""))
         return 0
 

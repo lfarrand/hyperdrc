@@ -1441,9 +1441,9 @@
       }
     },
     "rule_properties": {
-      "why": "Each rule selects a different item. The rules test the property values, null overrides, parent footprint lookup, a footprint component class, pin type names, layer patterns, absent via protection in a KiCad 9 file and the default keepout flags of a copper pour.",
+      "why": "Each rule selects a different item. The rules test the property values, null overrides, parent footprint lookup, component class membership and the full class name, pin type names, layer patterns, absent via protection in a KiCad 9 file and the default keepout flags of a copper pour.",
       "kicad": {
-        "items_not_allowed/error": 76,
+        "items_not_allowed/error": 77,
         "track_width/error": 14,
         "via_diameter/error": 16,
         "text_height/warning": 12,
@@ -2020,6 +2020,12 @@
         "footprint_type_mismatch/warning": 5,
         "padstack/warning": 1,
         "nonmirrored_text_on_back_layer/warning": 2
+      }
+    },
+    "class_assertions": {
+      "why": "Only assertion expressions use the classes. R1 has red and blue. The full name is blue,red. It fails the tests for green membership and the full name red. The pad inherits the full name. KiCad reads the class of R2 as a distance.",
+      "kicad": {
+        "assertion_failure/error": 2
       }
     },
     "assertions": {

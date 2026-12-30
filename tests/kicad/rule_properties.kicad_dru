@@ -117,3 +117,4 @@
 (rule "Knockout" (condition "A.Layer == 'B.SilkS' && A.Position_X == 55mm && A.Knockout") (constraint text_height (min 1.2mm)))
 (rule "Keep_Upright" (condition "A.Layer == 'B.SilkS' && A.Position_X == 60mm && !A.Keep_Upright") (constraint text_height (min 1.2mm)))
 (rule "ComponentClass" (condition "A.Reference == 'CLASS' && A.ComponentClass == 'sensor'") (constraint disallow footprint))
+(rule "Component_Class" (condition "A.Reference == 'FULL' && A.Component_Class == 'input,sensor'") (constraint disallow footprint))

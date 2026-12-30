@@ -152,8 +152,8 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
   the same report on each platform, older file formats, a second corpus of 37 open-hardware
   boards (`tools/corpus.json`, `tools/corpus.py`, `corpus-weekly.yml`), reader fuzzing, MSVC
   warnings as errors, and a shrinker for real boards (`tools/shrink_board.py`).
-  Item 125 adds a separate sample of KiCad's own regression boards, and item 128 adds a
-  seeded defect check on a temporary copy of a private board.
+  The weekly job also compares five KiCad regression boards (`tools/kicad_qa.json`, item 125).
+  Item 128 adds a seeded defect check on a temporary copy of a private board.
 
 ## KiCad's finding types
 

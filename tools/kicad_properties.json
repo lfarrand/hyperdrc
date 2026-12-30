@@ -55,7 +55,7 @@
     {"class": "EDA_TEXT", "name": "Visible", "type": "bool", "status": "answered"},
     {"class": "EDA_TEXT", "name": "Width", "type": "int", "status": "answered"},
     {"class": "FOOTPRINT", "name": "Clearance Override", "type": "std::optional<int>", "status": "answered"},
-    {"class": "FOOTPRINT", "name": "Component Class", "type": "wxString", "status": "not answered", "cause": "The reader does not resolve component classes (plan item 67)."},
+    {"class": "FOOTPRINT", "name": "Component Class", "type": "wxString", "status": "answered"},
     {"class": "FOOTPRINT", "name": "Do not Populate", "type": "bool", "status": "answered"},
     {"class": "FOOTPRINT", "name": "Exclude From Bill of Materials", "type": "bool", "status": "answered"},
     {"class": "FOOTPRINT", "name": "Exclude From Position Files", "type": "bool", "status": "answered"},

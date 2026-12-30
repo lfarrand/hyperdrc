@@ -436,8 +436,16 @@ TEST_CASE("component classes in conditions", "[dru]") {
     CHECK_FALSE(compile_condition("A.Reference == 'x'").uses_component_class);
     CHECK_THAT(compile_condition("A.hasComponentClass('')").error, ContainsSubstring("missing component class name"));
     CHECK_THAT(compile_condition("A.hasComponentClass()").error, ContainsSubstring("missing component class name"));
-    // the property with KiCad's display name is another one
-    CHECK(compile_condition("A.Component_Class == 'x'").unsupported.size() == 1);
+    // Component_Class gives the full name of the footprint class.
+    CHECK(eval("A.Component_Class == 'analog,power'", two));
+    CHECK(eval("A.Component_Class == 'ANALOG,*'", two));
+    CHECK_FALSE(eval("A.Component_Class == 'power'", two));
+    CHECK(eval("A.Component_Class != 'power'", two));
+    CHECK(eval("A.Component_Class == 'one'", one));
+    CHECK(eval("A.Component_Class == ''", none));
+    CHECK_FALSE(eval("A.Component_Class != ''", t));
+    CHECK(eval("A.Component_Class == B.Component_Class", two, &two));
+    CHECK(compile_condition("A.Component_Class == 'x'").uses_component_class);
 }
 
 TEST_CASE("component class assignments", "[dru]") {
@@ -1405,7 +1413,7 @@ TEST_CASE("Each property rule selects its own target", "[dru][properties]") {
     r.custom = std::make_shared<RuleFile>(parse_rule_file(property_file("tests/kicad/rule_properties.kicad_dru"),
                                                           {{"F.Cu"}, {"B.Cu"}}, r.class_assignments.get(), b.disabled_layers, b.tech_layers));
     REQUIRE(custom_rules_complete(r));
-    REQUIRE(r.custom->rules.size() == 118);
+    REQUIRE(r.custom->rules.size() == 119);
     const auto result = run_drc(b, r);
     std::map<int, int> count;
     for (const auto& v : result.violations) ++count[v.rule];

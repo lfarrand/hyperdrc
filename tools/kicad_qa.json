@@ -1,0 +1,53 @@
+{
+  "kicad_version": "10.0.9",
+  "repo": "https://github.com/KiCad/kicad-source-mirror",
+  "commit": "dbb37d93a26b6d60541c95be4c5ef2bf992c1ab3",
+  "license": "GPL-3.0-or-later",
+  "boards": [
+    {
+      "name": "drc_arc_arc_edge_clearance",
+      "path": "qa/data/pcbnew/drc_arc_arc_edge_clearance/drc_arc_arc_edge_clearance.kicad_pcb",
+      "project": true,
+      "rules": false,
+      "check": "copper_edge_clearance",
+      "require_finding": true,
+      "why": "Measure the clearance between a track arc and a curved cutout."
+    },
+    {
+      "name": "keepout_disallow",
+      "path": "qa/data/pcbnew/keepout_disallow/keepout_disallow.kicad_pcb",
+      "project": true,
+      "rules": false,
+      "check": "items_not_allowed",
+      "require_finding": true,
+      "why": "Count keepout violations separately from the dangling track."
+    },
+    {
+      "name": "component_classes_drc",
+      "path": "qa/data/pcbnew/component_classes_drc.kicad_pcb",
+      "project": true,
+      "rules": true,
+      "check": "assertion_failure",
+      "require_finding": false,
+      "why": "Check the five component class assertions after item 57."
+    },
+    {
+      "name": "drc_skew",
+      "path": "qa/data/pcbnew/drc_skew/drc_skew.kicad_pcb",
+      "project": true,
+      "rules": true,
+      "check": "skew_out_of_range",
+      "require_finding": false,
+      "why": "Check the skew rule on the saved board."
+    },
+    {
+      "name": "net_tie_drc",
+      "path": "qa/data/pcbnew/net_tie_drc.kicad_pcb",
+      "project": false,
+      "rules": false,
+      "check": "solder_mask_bridge",
+      "require_finding": false,
+      "why": "Check a net tie without a project file. Check the solder mask again after item 20."
+    }
+  ]
+}
