@@ -2046,17 +2046,23 @@ def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run, *, metr
 
 def run_kicad(cli, board, report, runner=subprocess.run, extra=(), env=None):
     """kicad-cli's DRC of `board` into `report`; `extra` adds options (tools/parity_fuzz.py passes
-    --refill-zones --save-board), `env` replaces the environment. For a board with a minimum groove
-    width KiCad gets a configuration folder of its own with EnableCreepageSlot on (groove_width);
-    the user's own KiCad configuration is not read or changed."""
+    --refill-zones --save-board), `env` replaces the environment. Use a temporary configuration
+    for zone fills and for boards with a minimum groove width. Keep the user's settings intact."""
     fresh(report)
     original = sheet_tree(board) if "--schematic-parity" in extra else None
-    config = tempfile.mkdtemp(prefix="hyperdrc-kicad-") if groove_width(board) else None
+    settings = []
+    if groove_width(board):
+        settings.append("EnableCreepageSlot=1\n")
+    if "--refill-zones" in extra:
+        # KiCad 10.0.9 zone workers can replace the same component class while
+        # another worker reads it (seed 104093288). Use one worker for the fill.
+        settings.append("MaximumThreads=1\n")
+    config = tempfile.mkdtemp(prefix="hyperdrc-kicad-") if settings else None
     try:
         if config:
             os.mkdir(os.path.join(config, "10.0"))
             with open(os.path.join(config, "10.0", "kicad_advanced"), "w", encoding="utf-8") as f:
-                f.write("EnableCreepageSlot=1\n")
+                f.writelines(settings)
             env = dict(os.environ if env is None else env, KICAD_CONFIG_HOME=config)
         t0 = time.perf_counter()
         p = runner([cli, "pcb", "drc", "--format", "json", "--units", "mm", "--severity-all", "--all-track-errors"]

@@ -820,6 +820,11 @@
     "cause": "The clearance plus the corner radius exceeds the gap between the arc ends. KiCad tests a disc against the pad strokes and reports a short. See arc_roundrect_tie."
   },
   {
+    "seed": 104093288,
+    "date": "2026-12-31",
+    "cause": "KiCad 10.0.9 can crash when two zone workers update the same component class. Use one worker to fill the zones."
+  },
+  {
     "seed": 104093687,
     "date": "2026-12-31",
     "cause": "KiCad cuts the holes in the pad outline before it rotates D58 by 332 degrees. No sliver remains. See sliver_pad_holes."

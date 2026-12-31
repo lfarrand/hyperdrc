@@ -319,8 +319,10 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
 board and footprint text, rule areas, net classes and custom rules), with geometry placed at
 the rules' thresholds, and
-compares both checkers' findings the same way. KiCad fills the pours and saves the board first;
-then the two checkers read the saved file. `kicad-compare` runs 200 fixed seeds and then the seeds in
+compares both checkers' findings the same way. KiCad fills the pours and saves the board first.
+The fuzzer uses one KiCad worker for this step because concurrent updates to the component
+class cache can crash KiCad 10.0.9. Both checkers then read the saved file.
+`kicad-compare` runs 200 fixed seeds and then the seeds in
 `tools/parity_seeds.json`. It fails if a check is incomplete or a finding or its severity differs. If KiCad gives different
 answers for the same file, one must match the original HyperDRC report. The
 `parity-nightly` workflow runs 5,000 new seeds a night and opens (or

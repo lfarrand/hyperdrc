@@ -2775,7 +2775,7 @@ list to 145 seeds. All 145 matched KiCad 10.0.9 on Linux x86-64. Of these,
 144 matched on the first run. For seed 104063752, KiCad gave the same result
 as HyperDRC when the harness repeated the KiCad check on the same file.
 The next 12 entries cover seed 5319 and the 11 failures of the 30 December
-nightly run. The list now has 157 seeds. For the original seed 104085100, a repeat in a
+nightly run. The list then had 157 seeds. For the original seed 104085100, a repeat in a
 folder with a two-character name gave the same connectivity report as HyperDRC.
 The choice of net for two touching tracks without a pad depends on heap
 order. On Ubuntu 24.04 with glibc 2.39, KiCad gave both answers on copies
@@ -2786,6 +2786,14 @@ That board had two independent groups of touching tracks without pads.
 To keep the single group in seed 103941488, `m_joint` keeps the first
 joint with two different non-empty nets on each board. At later such
 joints it gives the second track no net. The random draws stay the same.
+
+**31 December 2026.** Seed 104093288 brought the list to 168 seeds.
+KiCad 10.0.9 crashed in `GetConstituentClass` during the zone fill.
+The zones on In1.Cu and In2.Cu each apply a clearance rule that calls
+`hasComponentClass('Gamma')`. Two workers can replace the same entry in
+the component class cache while one still uses it. The fuzzer now sets
+`MaximumThreads=1` in a temporary KiCad configuration for the fill.
+Both checkers still read the same saved board.
 Item 24 still requires three consecutive successful scheduled runs.
 
 #### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)

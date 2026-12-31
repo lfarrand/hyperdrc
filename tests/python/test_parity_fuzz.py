@@ -1890,6 +1890,28 @@ class CheckBoardTests(Tmp):
         self.assertEqual(tools.calls[2][-1], self.board)
         self.assertEqual(len(tools.calls), 3)
 
+    def test_only_the_refill_uses_one_kicad_worker(self):
+        case = pf.generate(104093288)
+        self.assertTrue(case.zones)
+        self.assertTrue(any("hasComponentClass('Gamma')" in rule for rule in case.dru))
+        board = case.write(self.tmp)
+        tools = FakeTools()
+        homes = []
+
+        def runner(cmd, **kw):
+            if "--refill-zones" in cmd:
+                home = kw["env"]["KICAD_CONFIG_HOME"]
+                homes.append(home)
+                with open(os.path.join(home, "10.0", "kicad_advanced"), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "MaximumThreads=1\n")
+            else:
+                self.assertNotIn("env", kw)
+            return tools(cmd, **kw)
+
+        self.assertEqual(pf.check_board(board, "hd", "kicad-cli", case.zones, runner)["status"], "ok")
+        self.assertEqual(len(homes), 1)
+        self.assertFalse(os.path.exists(homes[0]))
+
     def test_a_groove_width_turns_on_kicads_option(self):
         seed = next(s for s in range(50) if "min_groove_width" in pf.generate(s).rules)
         board = pf.generate(seed).write(os.path.join(self.tmp, "g"))
@@ -1902,14 +1924,15 @@ class CheckBoardTests(Tmp):
                     seen.append((home, f.read(), kw["env"].get("GLIBC_TUNABLES")))
             return tools(cmd, **kw)
         tools = FakeTools()
-        self.assertEqual(pf.check_board(board, "hd", "kicad-cli", False, runner)["status"], "ok")
+        self.assertEqual(pf.check_board(board, "hd", "kicad-cli", True, runner)["status"], "ok")
         hd_call = next(c for c in tools.calls if c[0] == "hd")
         self.assertIn("--creepage-kicad-groove", hd_call)
         self.assertNotIn("--creepage-kicad", hd_call)
         # KiCad's reruns have the option too, with the allocator's setting.
         self.assertIsNotNone(pf.kicad_variant(board, {"violations": []}, "kicad-cli", runner))
-        self.assertEqual([s[1] for s in seen], ["EnableCreepageSlot=1\n"] * 2)
-        self.assertEqual(seen[1][2], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertEqual(seen[0][1], "EnableCreepageSlot=1\nMaximumThreads=1\n")
+        self.assertEqual([s[1] for s in seen[1:]], ["EnableCreepageSlot=1\n"] * 2)
+        self.assertEqual(seen[2][2], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
         self.assertFalse(any(os.path.exists(s[0]) for s in seen))       # removed after
 
     def test_kicads_report_from_before_the_save_is_not_used(self):
@@ -2664,7 +2687,8 @@ class MainTests(Tmp):
         december_29 = {104082728, 104084320, 104084936}
         december_30 = {104085100, 104085579, 104086574, 104086718, 104087070, 104087228,
                        104087252, 104087897, 104088804, 104088922, 104089145}
-        self.assertEqual((original | later | december_28 | december_29 | december_30).difference(seeds), set())
+        december_31 = {104093288}
+        self.assertEqual((original | later | december_28 | december_29 | december_30 | december_31).difference(seeds), set())
         self.assertTrue({502, 1884, 2470, 5319}.issubset(seeds))
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             job = f.read().split("  kicad-compare:", 1)[1].split("  mps-token:", 1)[0]
