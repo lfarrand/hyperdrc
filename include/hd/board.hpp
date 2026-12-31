@@ -147,11 +147,20 @@ struct EdgeSeg {
     Vec a, b;
     bool curved = false;
     bool straight_arc = false;  // KiCad changed a graphic arc to a segment before placement.
+    bool off_semicircle = false;  // The original arc midpoint is off the circle with the two ends as its diameter.
     Arc geom;
     int item = 0;
     Vec at;               // the item's position as KiCad gives it: an arc's or circle's centre, else its first point
     int footprint = -1;   // a footprint's own outline graphic: index into Board::footprints
     int group = -1;       // index into Board::groups, -1 = in no group
+    // The item as KiCad draws it, in whole nm, for KiCad's creepage model with a groove width: an
+    // arc's centre and its ends by increasing angle, or a
+    // circle's centre and the point that gives its radius.
+    Vec drawn_centre, drawn_start, drawn_end;
+    double width = 0;          // the line width
+    double corner_radius = 0;  // radius of the original Edge.Cuts rectangle, on each piece
+    bool filled = false;       // filled Edge.Cuts graphic (solid rect/poly, or solid/hatched circle)
+    int fill_poly = -1;        // index into Board::edge_polys for a filled rect or poly, else -1
     std::string kind;     // gr_line, gr_arc, gr_circle, gr_rect, gr_poly, gr_curve
     std::string uuid;
     int line = 0;
@@ -487,6 +496,7 @@ struct Board {
     std::vector<Via> vias;
     std::vector<EdgeSeg> edges;
     std::vector<GraphicGeom> edge_shapes;  // source shape of each outline item, before splitting
+    std::vector<Polygon> edge_polys;        // filled Edge.Cuts rectangles and polygons (EdgeSeg::fill_poly)
     std::size_t edge_items = 0;             // source outline graphics (board and footprints)
     std::vector<EdgeArea> edge_areas;       // the solid ones among them
     std::vector<OutlineGraphic> outline;    // the same graphics for the outline check, in KiCad's order

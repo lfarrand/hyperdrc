@@ -111,7 +111,7 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
   and Content Manager.
 - **L. Board and item checks** (52 to 63): scope map of all 67 KiCad finding types (see below),
   track angle and segment length (done), outline validity (`invalid_outline`, `text_on_edge_cuts`,
-  in progress pending tests of pre-KiCad-6 `Edge.Cuts` arcs),
+  done, including pre-KiCad-6 `Edge.Cuts` arcs),
   disabled layers (`item_on_disabled_layer`, done), assertions (`assertion_failure`, done),
   padstacks and net-tie copper (`padstack`, `padstack_invalid`, `through_hole_pad_without_hole`, done),
   footprint definitions (`footprint`, `footprint_type_mismatch`, done), schematic parity from a netlist
@@ -137,10 +137,13 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
 - **Q. KiCad 11** (87 to 97): read the boards KiCad 11 writes, a second baseline in CI when
   11.0.0 is released, its 13 new finding types and 6 new rule functions, and tools that work
   without the SWIG module.
-- **R. Creepage, second round** (98 to 103, 121, 122, 126 and 127): KiCad's minimum groove
-  width, the known limit at walls (item 100, done), KiCad's reported slot cases (item 101,
-  done), creepage with copper graphics and text, a creepage table for a design review,
-  overlapping cutouts, rounded-edge speed, unplated floating pads and nested material islands.
+- **R. Creepage, second round** (98 to 103, 121, 122, 126 and 127): KiCad's minimum groove width (item 98, done),
+  the width in the physical model (item 99, done), the known limit at
+  walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper
+  graphics and text, a creepage table for a design review, overlapping cutouts and faster
+  paths near rounded and filled edges (items 121 and 122, in progress).
+  Items 126 and 127 are complete. The physical model separates the two faces of an
+  unplated pad. Both models keep paths on a board inside a cutout.
 - **S. Reports and integration** (104 to 111 and 124): KiCad's report formats,
   SARIF, a baseline of known findings, `kicad-cli` options and exit codes, project
   DRC exclusions (item 104, done; see the

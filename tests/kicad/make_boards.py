@@ -2420,13 +2420,16 @@ def graphic_tie_edges():
 
 def ring_pad_search():
     """Ring collision, the net-tie cache and the independent shapes in the copper tree."""
-    b = Board("ring_pad_search", rules={"min_hole_clearance": 0.2}).outline(0, 0, 50, 20)
+    dru = """(version 1)
+(rule filled (condition "A.NetName == 'N*'") (constraint clearance (min 0.5mm)))
+"""
+    b = Board("ring_pad_search", rules={"min_hole_clearance": 0.2}, dru=dru).outline(0, 0, 50, 20)
 
     def ring(x, y, radius, width):
         return (f'(fp_circle (center {x} {y}) (end {x + radius:g} {y}) (stroke (width {width}) '
                 f'(type solid)) (fill no) (layer "F.Cu") (uuid "{b.uuid()}"))')
 
-    # 5319 and 104085100. The stroke overlaps the rectangle, but KiCad's
+    # 5319. The stroke overlaps the rectangle, but KiCad's
     # integer rectangle test leaves a gap. Do not cache the graphic as tied.
     b.footprint("T1", 5, 10, 0, [
         ("1", "smd", "rect", (0, 0), 0, '(size 0.53 1) (layers "F.Cu")'),
@@ -2452,6 +2455,16 @@ def ring_pad_search():
          '(size 0.5 1.08) (drill 0.25) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.5)'),
         ("2", "smd", "rect", (3, 0), 0, '(size 0.5 0.5) (layers "F.Cu") (net %d "B")' % b.net("B"))],
         extra='(net_tie_pad_groups "1,2") ' + ring(0.44, -0.185, 0.4, 0.1))
+    # 104085100, T132. The filled circle misses pad 2 in the net-tie
+    # cache, so the 0.5 mm clearance to pad 1 still applies.
+    circle = ('(fp_circle (center 0.55 -0.7) (end 1.05 -0.7) '
+              f'(stroke (width 0.2) (type solid)) (fill yes) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    b.footprint("T132", 25, 5, 0, [
+        ("1", "thru_hole", "rect", (-0.877619, -0.2789), 0,
+         '(size 0.736438 0.574029) (drill 0.250001) (layers "*.Cu" "*.Mask") (net %d "N1")' % b.net("N1")),
+        ("2", "smd", "rect", (0.788868, 0.278836), 0,
+         '(size 0.521699 0.887624) (layers "F.Cu" "F.Mask") (net %d "N2")' % b.net("N2"))],
+        extra='(net_tie_pad_groups "1,2") ' + circle)
     return b
 
 
@@ -2573,7 +2586,7 @@ def graphic_tie_positions():
     pair("N11", 160, 0, "rect", (0, 0), "(size 0.8 0.8)",
          "poly (pts (xy -0.2 -0.2) (xy 0.2 -0.2) (xy 0.2 0.2) (xy -0.2 0.2)) (stroke (width 0) (type solid)) (fill yes)",
          y=25, first=True)
-    # 104084135: rotated zero-height stroked fp_rect still produces copper geometry.
+    # 104084135: the empty rotated rectangle leaves the copper check complete.
     pair("N12", 10, 30, "circle", (0, 0), "(size 0.5 0.5)",
          "rect (start 1.15 -1.2) (end -1.8 -1.2) (stroke (width 0.1) (type solid)) (fill no)", y=40, first=False)
     pair("N13", 30, 0, "circle", (0, 0), "(size 1.6 1.6)",
@@ -3608,7 +3621,8 @@ def creep_round_slot():
 
 def creep_disabled():
     """Seeds 32 and 112. A board graphic and a pad on In6.Cu extend the box of net zero."""
-    b = creep_board("creep_disabled", "(rule gap (constraint creepage (min 1mm)))\n")
+    b = creep_board("creep_disabled", "(rule gap (constraint creepage (min 1mm)))\n",
+                    rules={"min_groove_width": 0.5})
     b.raw(f'\t(gr_circle (center 5 5) (end 6 5) (stroke (width 0.2) (type default)) '
           f'(fill yes) (layer "In6.Cu") (uuid "{b.uuid()}"))')
     b.footprint("P1", 35, 25, 0, [("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "In6.Cu")')])
@@ -3767,6 +3781,26 @@ def creep_panel():
     smd_pad(b, "P2", 15, 15, 1, 1, "LV")
     smd_pad(b, "P3", 50, 15, 1, 1, "HV")
     smd_pad(b, "P4", 55, 15, 1, 1, "LV")
+    return b
+
+
+def creep_nested_panel():
+    """The two pads are on a separate board inside a cutout."""
+    b = creep_board("creep_nested_panel", HV_RULE, outline=(0, 0, 100, 100))
+    edge_rect(b, 10, 10, 90, 90)
+    edge_rect(b, 20, 20, 80, 80)
+    smd_pad(b, "P1", 45, 50, 1, 1, "HV")
+    smd_pad(b, "P2", 50, 50, 1, 1, "LV")
+    return b
+
+
+def creep_floating_npth():
+    """Each pad is 0.25 mm from the copper around the unplated hole on its face."""
+    b = creep_board("creep_floating_npth", HV_RULE)
+    smd_pad(b, "P1", 17.75, 15, 1, 1, "HV")
+    smd_pad(b, "P2", 22.25, 15, 1, 1, "LV", layer="B")
+    b.footprint("H1", 20, 15, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                                  '(size 3 3) (drill 1) (layers "*.Cu" "*.Mask")')])
     return b
 
 
@@ -4686,11 +4720,39 @@ def rule_arc_legacy():
 (rule minus (layer outer) (condition "A.Type == 'Graphic' && A.Start_Y == 3mm && A.End_X == 17mm") (constraint disallow graphic))
 (rule arc (layer outer) (condition "A.Type == 'Graphic' && A.Shape == 'Arc' && A.Position_X > 20mm && A.Radius == 2mm") (constraint disallow graphic))
 """).outline(0, 0, 80, 10)
+    return signed_arcs(b, "F.Cu")
+
+
+def legacy_edge_arc_probe():
+    """The same arcs on Edge.Cuts. A chord can still be an arc in an assertion."""
+    b = Board("legacy_edge_arc_probe", dru="""(version 1)
+(rule plus (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Start_X == 7mm && A.End_Y == 7mm") (constraint assertion "1 == 2"))
+(rule minus (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Start_Y == 3mm && A.End_X == 17mm") (constraint assertion "1 == 2"))
+(rule arc (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X > 20mm && A.Radius == 2mm") (constraint assertion "1 == 2"))
+""").outline(0, 0, 80, 10)
+    return signed_arcs(b, "Edge.Cuts")
+
+
+def legacy_edge_chords(off_axis=False):
+    """With no open contour, KiCad also tests the two short arcs for self-intersection."""
+    b = Board("legacy_edge_off_axis" if off_axis else "legacy_edge_chords").outline(0, 0, 80, 10)
+    b.version = 20210925
+    for x, y, angle in ((25, 7 if off_axis else 5, "0.01"), (35, 5, "-0.01")):
+        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} {y}) (angle {angle}) (layer "Edge.Cuts") (width 0.2) (uuid "{b.uuid()}"))')
+    return b
+
+
+def legacy_edge_off_axis():
+    """Sorting the diagonal chord reverses it, so KiCad searches for the nearest pair."""
+    return legacy_edge_chords(off_axis=True)
+
+
+def signed_arcs(b, layer):
     b.version = 20210925  # LEGACY_ARC_FORMATTING
     # At 0.01 degrees the rounded points lie on a line. At 0.000001 they coincide.
     for i, angle in enumerate(("90", "-90", "0.01", "-0.01", "360", "-360", "0.000001", "-0.000001")):
         x = 5 + 10 * i
-        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} 5) (angle {angle}) (layer "F.Cu") (width 0.2) (uuid "{b.uuid()}"))')
+        b.raw(f'\t(gr_arc (start {x} 5) (end {x + 2} 5) (angle {angle}) (layer "{layer}") (width 0.2) (uuid "{b.uuid()}"))')
     return b
 
 
@@ -5432,6 +5494,282 @@ def corpus_parity_1():
     return b
 
 
+def creep_groove_vee():
+    """A V in the rim and a triangular hole, both narrower at the tip than the 0.2 mm link."""
+    b = creep_board("creep_groove_vee", "(rule gap (constraint creepage (min 12mm)))\n",
+                    outline=None, rules={"min_groove_width": 0.2})
+    for points in ("(xy 0 0) (xy 7 0) (xy 10 4) (xy 13 0) (xy 40 0) (xy 40 20) (xy 0 20)",
+                   "(xy 30 10) (xy 27 2) (xy 33 2)"):
+        b.raw(f'\t(gr_poly (pts {points}) (stroke (width 0.05) (type default)) '
+              f'(fill no) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    for x, y in ((10, 1), (30, 8)):
+        b.track(x - 4, y, x - 4, y + 1, 0.2, "F.Cu", f"A{x}")
+        b.track(x + 4, y, x + 4, y + 1, 0.2, "F.Cu", f"B{x}")
+    return b
+
+
+def creep_groove_crossings():
+    """At 18 or more equal-y crossings the Linux KiCad build changes their pairings."""
+    b = creep_board("creep_groove_crossings", "(rule gap (constraint creepage (min 3mm)))\n",
+                    rules={"min_groove_width": 0.03})
+    for y, count in ((5, 8), (13, 9), (21, 10)):
+        for i in range(count):
+            x = 10 + 0.15 * i
+            b.outline(x, y, x + 0.02, y + 4)
+        b.track(9, y + 1, 9, y + 3, 0.2, "F.Cu", f"A{count}")
+        b.track(11.8, y + 1, 11.8, y + 3, 0.2, "F.Cu", f"B{count}")
+    return b
+
+
+def creep_groove_limit():
+    """KiCad includes equality. The physical model crosses only the first slot."""
+    b = creep_board("creep_groove_limit", "(rule gap (constraint creepage (min 2.5mm)))\n",
+                    rules={"min_groove_width": 0.03})
+    for x, width in zip((10, 20, 30), (29999, 30000, 30001)):
+        # Keep all six decimals of the right edge. Board.outline uses %g.
+        b.raw(f'\t(gr_rect (start {x} 5) (end {x}.{width:06d} 9) (stroke (width 0.05) (type default)) '
+              f'(fill no) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+        b.track(x - 1, 6, x - 1, 8, 0.2, "F.Cu", f"A{width}")
+        b.track(x + 1.4, 6, x + 1.4, 8, 0.2, "F.Cu", f"B{width}")
+    return b
+
+
+def creep_groove():
+    """A minimum groove width of 0.2 mm (plan item 98), which KiCad uses only with its advanced
+    option EnableCreepageSlot. It compares the square of a groove with the square of 0.2 mm in 32
+    bits, thus it lets a path cross up to 36.678 um. A cutout of 36 um: straight across, 2.2 mm. One
+    of 37 um: round its end, 2.9437 mm. Two cutouts of 40 um that overlap, together 60 um: round
+    both, 2.9455 mm. Round a cutout, an unplated slot and a hole narrower than 0.2 mm, the last 0.2
+    mm of the wall is one step. An unplated slot of 20 um whose pad has no copper: KiCad has a
+    conductor with no net there. Between two boards of a panel, 30 um apart: across, 1.7 mm."""
+    b = creep_board("creep_groove", "(rule all (constraint creepage (min 3mm)))\n", outline=(0, 0, 60, 40), rules={"min_groove_width": 0.2})
+    b.outline(60.03, 0, 80, 40)
+    b.outline(9.982, 5, 10.018, 9)
+    b.track(9, 6, 9, 8, 0.2, "F.Cu", "A1").track(11.4, 6, 11.4, 8, 0.2, "F.Cu", "B1")
+    b.outline(19.9815, 5, 20.0185, 9)
+    b.track(19, 6, 19, 8, 0.2, "F.Cu", "A2").track(21.4, 6, 21.4, 8, 0.2, "F.Cu", "B2")
+    b.outline(29.97, 5, 30.01, 9).outline(29.99, 4.5, 30.03, 8.5)
+    b.track(29, 6, 29, 8, 0.2, "F.Cu", "A3").track(31.4, 6, 31.4, 8, 0.2, "F.Cu", "B3")
+    edge_circle(b, 10, 20, 0.6)
+    b.via(9, 20, 0.4, 0.2, "A4").via(11, 20, 0.4, 0.2, "B4")
+    b.footprint("H1", 20, 20, 0, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 0.8 1.6) (drill oval 0.8 1.6) (layers "*.Cu" "*.Mask")')])
+    b.via(19, 20, 0.4, 0.2, "A5").via(21, 20.1, 0.4, 0.2, "B5")
+    b.footprint("H2", 30, 20, 0, [("", "np_thru_hole", "circle", (0, 0), 0, '(size 0.15 0.15) (drill 0.15) (layers "*.Cu" "*.Mask")')])
+    b.via(29.2, 20, 0.4, 0.2, "A6").via(30.8, 20, 0.4, 0.2, "B6")
+    b.footprint("H3", 40, 8, 0, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 0.02 0.62) (drill oval 0.02 0.62) (layers "*.Cu" "*.Mask")')])
+    b.track(40.78, 7.7, 40.78, 8.7, 0.2, "F.Cu", "A7")
+    b.track(2, 2, 3, 2, 0.2, "F.Cu", "").track(55, 38, 56, 38, 0.2, "F.Cu", "")
+    b.track(59.6, 10, 59.6, 14, 0.2, "F.Cu", "A8").track(61.5, 10, 61.5, 14, 0.2, "F.Cu", "B8")
+    return b
+
+
+def creep_groove_padstack():
+    """Seed 5053. A circle on the unused front layer decides whether the back pad extends net zero."""
+    b = creep_board("creep_groove_padstack", "(rule gap (constraint creepage (min 1.5mm)))\n",
+                    rules={"min_groove_width": 0.2})
+    b.track(3, 26, 4, 26, 0.2, "B.Cu", "")
+    for ref, x, y, size in [("P1", 25, 5, "1.399999"), ("P2", 30, 5, "1.4"), ("P3", 30, 18, "1.400001")]:
+        body = ('(size 0.15 0.08) (drill oval 1.4 0.75) (layers "B.Cu" "B.Mask") '
+                f'(padstack (mode front_inner_back) (layer "F.Cu" (shape circle) (size {size} {size})))')
+        b.footprint(ref, x, y, 0, [("", "np_thru_hole", "rect", (0, 0), 0, body)])
+    # Only P3 extends the box. Both slots are path endpoints, but only B is close to the box.
+    for ref, y, net in [("H1", 5, "A"), ("H2", 22, "B")]:
+        body = '(size 0.02 3.02) (drill oval 0.02 3.02) (layers "*.Cu" "*.Mask")'
+        b.footprint(ref, 6, y, 0, [("", "np_thru_hole", "oval", (0, 0), 0, body)])
+        b.track(7.31, y - 0.75, 7.31, y + 0.25, 0.3, "F.Cu", net)
+    return b
+
+
+def creep_groove_arcs():
+    b = creep_board("creep_groove_arcs", "(rule gap (constraint creepage (min 5mm)))\n",
+                    rules={"min_groove_width": 0.2})
+    # The curve closes the cutout. KiCad only uses its straight side for the path graph.
+    for shape in ("gr_curve (pts (xy 7 8) (xy 6 9) (xy 6 11) (xy 7 12))", "gr_line (start 7 12) (end 7 8)"):
+        b.raw(f'\t({shape} (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    b.arc((10, 7), (13, 10), (10, 13), 0.2, "F.Cu", "A")
+    b.outline(11, 9, 11.5, 11)
+    b.arc((18, 7), (15, 10), (18, 13), 0.2, "F.Cu", "B")
+    smd_pad(b, "P1", 9, 10, 1, 2, "C")
+    b.via(13, 5, 0.6, 0.3, "D")
+    # The second arc has a radius of 6 mm. The corners near its centre exceed the 5 mm limit.
+    b.arc((26, 5), (32, 11), (26, 17), 0.2, "F.Cu", "E")
+    b.outline(26.2, 10.7, 26.5, 11.3)
+    b.arc((24, 10), (23, 11), (24, 12), 0.2, "F.Cu", "F")
+    b.track(24.5, 10, 24.5, 12, 0.2, "F.Cu", "H")
+    b.track(28, 10, 28, 12, 0.2, "F.Cu", "G")
+    return b
+
+
+def creep_groove_walls():
+    b = creep_board("creep_groove_walls", "(rule gap (constraint creepage (min 8mm)))\n",
+                    rules={"min_groove_width": 0.2})
+    edge_circle(b, 13, 10, 1)
+    for shape in ("gr_arc (start 16 9) (mid 17 10) (end 16 11)", "gr_line (start 16 11) (end 16 9)"):
+        b.raw(f'\t({shape} (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    b.outline(14.5, 8.9, 15, 11)
+    smd_pad(b, "P1", 11, 10, 1, 1, "A")
+    smd_pad(b, "P2", 18, 10, 1, 1, "B")
+    # Both vertical sides of P4 reach the same two points on this circle. Put P3 first
+    # so that P4 is the target and the nearer side must replace the first step.
+    edge_circle(b, 32, 10, 1)
+    smd_pad(b, "P3", 36, 10.2, 1, 1, "C")
+    smd_pad(b, "P4", 27.28, 10, 1, 3, "D")
+    return b
+
+
+def creep_groove_guard():
+    b = creep_board("creep_groove_guard", "(rule gap (constraint creepage (min 3mm)))\n",
+                    rules={"min_groove_width": 0.2}, outline=None)
+    edge_circle(b, 12, 10, 10)
+    edge_circle(b, 10, 6, 0.5)
+    b.arc((10, 8), (12, 10), (10, 12), 0.2, "F.Cu", "A")
+    b.track(14, 9, 14, 11, 0.2, "F.Cu", "B")
+    return b
+
+
+def creep_groove_open():
+    b = creep_board("creep_groove_open", "(rule gap (constraint creepage (min 3mm)))\n",
+                    rules={"min_groove_width": 0.2}, outline=None)
+    b.raw(f'\t(gr_line (start 1 2) (end 5 2) (stroke (width 0.05) (type default)) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    smd_pad(b, "P1", 10, 10, 1, 1, "A")
+    smd_pad(b, "P2", 12, 10, 1, 1, "B")
+    return b
+
+
+def creep_groove_round():
+    b = creep_board("creep_groove_round", "(rule gap (constraint creepage (min 3mm)))\n",
+                    rules={"min_groove_width": 0.2}, outline=None)
+    edge_rect(b, 0, 0, 40, 30, radius=2)
+    smd_pad(b, "P1", 10, 10, 1, 1, "A")
+    smd_pad(b, "P2", 12, 10, 1, 1, "B")
+    return b
+
+
+
+def creep_arc_hole():
+    b = creep_board("creep_arc_hole", "(rule gap (constraint creepage (min 3mm)))\n")
+    edge_circle(b, 10, 6, 0.5)
+    b.arc((10, 8), (12, 10), (10, 12), 0.2, "F.Cu", "A")
+    b.track(14, 9, 14, 11, 0.2, "F.Cu", "B")
+    return b
+
+
+def creep_outline_overlap():
+    b = creep_board("creep_outline_overlap", "(rule gap (constraint creepage (min 3mm)))\n", outline=None)
+    b.outline(0, 0, 30, 20)
+    b.outline(20, 5, 40, 15)
+    smd_pad(b, "P1", 10, 10, 1, 1, "A")
+    smd_pad(b, "P2", 12, 10, 1, 1, "B")
+    return b
+
+
+def creep_panel_outside():
+    b = creep_board("creep_panel_outside", "(rule gap (constraint creepage (min 3mm)))\n", outline=None)
+    b.outline(0, 0, 20, 20)
+    b.outline(25, 0, 45, 20)
+    smd_pad(b, "P1", 8, 10, 1, 1, "A")
+    smd_pad(b, "P2", 10, 10, 1, 1, "B")
+    smd_pad(b, "P3", 22.5, 10, 1, 1, "C")
+    return b
+
+
+def creep_copper_text():
+    b = creep_board("creep_copper_text", "(rule gap (constraint creepage (min 3mm)))\n")
+    smd_pad(b, "P1", 10, 10, 1, 1, "A")
+    smd_pad(b, "P2", 12, 10, 1, 1, "B")
+    b.raw(f'\t(gr_text "LABEL" (at 30 20 0) (layer "F.Cu") (uuid "{b.uuid()}") (effects (font (size 1 1) (thickness 0.15))))')
+    return b
+
+
+def creep_overlap_cutouts():
+    """Overlapping cutouts in creepage: two overlapping rectangles where the second cutout's
+    first corner lies inside the first, a round cutout overlapped by a rectangular cutout where
+    hugging the circle arc would cross the rectangle, and two overlapping unplated holes."""
+    dru = (
+        '(rule r1 (condition "(A.NetName == \'A1\' && B.NetName == \'B1\') || (A.NetName == \'B1\' && B.NetName == \'A1\')") '
+        '(constraint creepage (min 36mm)))\n'
+        '(rule r2 (condition "(A.NetName == \'A2\' && B.NetName == \'B2\') || (A.NetName == \'B2\' && B.NetName == \'A2\')") '
+        '(constraint creepage (min 30mm)))\n'
+        '(rule r3 (condition "(A.NetName == \'A3\' && B.NetName == \'B3\') || (A.NetName == \'B3\' && B.NetName == \'A3\')") '
+        '(constraint creepage (min 32mm)))\n'
+        '(rule r4 (condition "(A.NetName == \'A4\' && B.NetName == \'B4\') || (A.NetName == \'B4\' && B.NetName == \'A4\')") '
+        '(constraint creepage (min 25mm)))\n'
+    )
+    b = creep_board("creep_overlap_cutouts", dru, outline=(0, 0, 220, 60))
+    # 1. Overlapping rects: (12,10)-(22,25) and (18,15)-(28,30); KiCad measures 35.3945 mm.
+    edge_rect(b, 12, 10, 22, 25)
+    edge_rect(b, 18, 15, 28, 30)
+    b.track(5, 18, 5, 22, 0.5, "F.Cu", "A1")
+    b.track(35, 18, 35, 22, 0.5, "F.Cu", "B1")
+    # 2. Overlapping circle (70,20 r=6) + rect (69,8)-(71,32); KiCad measures 31.0000 mm.
+    # Rule r2 asks 30 mm (pass) so an erroneous circle-arc shortcut (22.722 mm) would be an extra.
+    edge_circle(b, 70, 20, 6)
+    edge_rect(b, 69, 8, 71, 32)
+    smd_pad(b, "P2A", 60, 20, 1, 1, "A2", shape="circle")
+    smd_pad(b, "P2B", 80, 20, 1, 1, "B2", shape="circle")
+    # 3. Same geometry at x+50 with rule r3 asking 32 mm (finding at 31.0000 mm).
+    edge_circle(b, 120, 20, 6)
+    edge_rect(b, 119, 8, 121, 32)
+    smd_pad(b, "P3A", 110, 20, 1, 1, "A3", shape="circle")
+    smd_pad(b, "P3B", 130, 20, 1, 1, "B3", shape="circle")
+    # 4. Overlapping NPTH holes: (170,20 d=12) cut at top and bottom by (170,14 d=5) and (170,26 d=5).
+    for idx, y in enumerate((20, 14, 26)):
+        d = 12 if idx == 0 else 5
+        b.footprint("H%d" % idx, 170, y, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                    '(size %g %g) (drill %g) (layers "*.Mask")' % (d, d, d))])
+    b.track(160, 19, 160, 21, 0.5, "F.Cu", "A4")
+    b.track(180, 19, 180, 21, 0.5, "F.Cu", "B4")
+    return b
+
+
+def filled_edge_cuts():
+    """Filled Edge.Cuts graphics (gr_rect, gr_circle, gr_poly, fp_rect, fp_circle, fp_poly):
+    KiCad keeps solid-filled rects and polys, and solid- or hatch-filled circles, as filled
+    shapes in copper_edge_clearance, while hatched rects/polys and unfilled shapes check edges only."""
+    b = Board("filled_edge_cuts", rules={"min_clearance": 0.2, "min_copper_edge_clearance": 0.5})
+    b.items.append('\t(gr_rect (start 0 0) (end 140 80) (stroke (width 0.1) (type solid)) (fill none) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    # Solid gr_rect, legacy 0-width gr_rect, hatched gr_rect.
+    b.items.append('\t(gr_rect (start 5 5) (end 25 25) (stroke (width 0.1) (type solid)) (fill solid) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(12, 15, 18, 15, 0.4, "F.Cu", "N1")  # inside solid rect: violation (0 mm)
+    b.items.append('\t(gr_rect (start 30 5) (end 50 25) (stroke (width 0) (type solid)) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(37, 15, 43, 15, 0.4, "F.Cu", "N2")  # inside 0-width auto-filled rect: violation (0 mm)
+    b.items.append('\t(gr_rect (start 55 5) (end 75 25) (stroke (width 0.1) (type solid)) (fill hatch) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(62, 15, 68, 15, 0.4, "F.Cu", "N3")  # inside hatched rect: no violation
+    # Solid gr_circle, hatched gr_circle, unfilled gr_circle.
+    b.items.append('\t(gr_circle (center 90 15) (end 98 15) (stroke (width 0.1) (type solid)) (fill solid) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(88, 15, 92, 15, 0.4, "F.Cu", "N4")  # inside solid circle: violation (0 mm)
+    b.track(98.5, 14, 98.5, 16, 0.4, "F.Cu", "N4B")  # 0.3 mm outside solid circle: violation (0.3 mm)
+    b.items.append('\t(gr_circle (center 115 15) (end 123 15) (stroke (width 0.1) (type solid)) (fill hatch) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(113, 15, 117, 15, 0.4, "F.Cu", "N5")  # inside hatched circle: violation (0 mm)
+    # Concave solid gr_poly, hatched gr_poly, unfilled gr_poly.
+    b.items.append('\t(gr_poly (pts (xy 5 35) (xy 35 35) (xy 35 65) (xy 25 65) (xy 25 45) (xy 15 45) '
+                   '(xy 15 65) (xy 5 65)) (stroke (width 0.1) (type solid)) (fill solid) '
+                   '(layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(28, 50, 32, 50, 0.4, "F.Cu", "N6")  # inside solid poly: violation (0 mm)
+    b.track(19, 55, 21, 55, 0.4, "F.Cu", "N6B")  # inside concave bay (outside poly): no violation
+    b.items.append('\t(gr_poly (pts (xy 40 35) (xy 60 35) (xy 60 55) (xy 40 55)) '
+                   '(stroke (width 0.1) (type solid)) (fill hatch) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    b.track(47, 45, 53, 45, 0.4, "F.Cu", "N7")  # inside hatched poly: no violation
+    # Rotated footprint with filled fp_rect, fp_circle, fp_poly on Edge.Cuts.
+    b.items.append(
+        '\t(footprint "FP" (layer "F.Cu") (at 85 50 30) (uuid "%s")\n'
+        '\t\t(property "Reference" "G1" (at 0 0) (layer "F.SilkS") (uuid "%s"))\n'
+        '\t\t(fp_rect (start -5 -5) (end 5 5) (stroke (width 0.1) (type solid)) (fill solid) (layer "Edge.Cuts") (uuid "%s"))\n'
+        '\t\t(fp_circle (center 20 0) (end 25 0) (stroke (width 0.1) (type solid)) (fill solid) (layer "Edge.Cuts") (uuid "%s"))\n'
+        '\t\t(fp_poly (pts (xy -5 15) (xy 5 15) (xy 5 25) (xy -5 25)) (stroke (width 0.1) (type solid)) (fill solid) (layer "Edge.Cuts") (uuid "%s"))\n'
+        '\t)' % (b.uuid(), b.uuid(), b.uuid(), b.uuid(), b.uuid()))
+    b.track(84, 50, 86, 50, 0.4, "F.Cu", "N8")   # inside rotated fp_rect: violation
+    b.track(102, 40, 103, 40, 0.4, "F.Cu", "N9")  # inside rotated fp_circle (centre ~(102.32, 40)): violation
+    b.track(94, 67, 96, 67, 0.4, "F.Cu", "N10")   # inside rotated fp_poly (centre ~(95, 67.32)): violation
+    return b
+
+
 def creep_rounded_slot():
     """KiCad issue 23578 (plan item 101): a routed slot drawn as a rectangle with rounded corners.
     KiCad corrected the path in 10.0.4. Three slots of 1 x 10 mm between two pads, limit 13 mm:
@@ -5454,7 +5792,16 @@ def creep_two_slots():
     KiCad corrected the path in 10.0.4. The slot ends are one above the other, 0.5 mm apart: down
     past the first end, across, and down past the second: 2.5 + sqrt(1.5^2 - 1) + asin(1 / 1.5)
     = 4.3478 mm < 5 mm."""
-    b = creep_board("creep_two_slots", HV_RULE.replace("6mm", "5mm"))
+    return parallel_slots("creep_two_slots", HV_RULE.replace("6mm", "5mm"))
+
+
+def creep_two_slots_all():
+    """At 30 mm KiCad also checks each track against the pads that have no net."""
+    return parallel_slots("creep_two_slots_all", "(rule all (constraint creepage (min 30mm)))\n")
+
+
+def parallel_slots(name, rule):
+    b = creep_board(name, rule)
     for ref, x, y in (("H1", 17.5, 14), ("H2", 12.5, 15.5)):
         b.footprint(ref, x, y, 0, [("", "np_thru_hole", "oval", (0, 0), 0, '(size 6 1) (drill oval 6 1) (layers "*.Cu" "*.Mask")')])
     b.track(13, 12.5, 17, 12.5, 0.5, "F.Cu", "HV").track(13, 17, 17, 17, 0.5, "F.Cu", "LV")
@@ -5472,11 +5819,17 @@ def creep_joined_slots():
     return b
 
 
-REVIEW_CREEPAGE_BOARDS = [creep_panel, creep_bezier, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
+REVIEW_CREEPAGE_BOARDS = [creep_nested_panel, creep_floating_npth,
+                          creep_panel, creep_bezier, creep_round, creep_max_only, creep_back_rule, creep_hole_track, creep_kicad_arcs,
                           creep_renet, creep_target, creep_target_alone, creep_edge_copper, creep_edge_track, creep_round_rects,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
-                          creep_rounded_slot, creep_two_slots, creep_joined_slots, creep_wall_visibility]
+                          creep_groove, creep_groove_crossings, creep_groove_vee, creep_groove_limit,
+                          creep_groove_padstack, creep_groove_arcs, creep_groove_walls,
+                          creep_groove_guard, creep_groove_open, creep_groove_round,
+                          creep_arc_hole, creep_outline_overlap, creep_panel_outside, creep_copper_text,
+                          creep_overlap_cutouts,
+                          creep_rounded_slot, creep_two_slots, creep_two_slots_all, creep_joined_slots, creep_wall_visibility]
 
 CREEPAGE_BOARDS = [creep_ties, creep_gap, creep_conditional, creep_slot, creep_round_slot, creep_disabled, creep_npth,
                    creep_npth_slot, creep_notch, creep_arcs,
@@ -5777,6 +6130,29 @@ def edge_areas():
     b.via(46.3, 29.3, 0.8, 0.4, "A")          # on a corner's arc, 0.9 mm from the sides
     b.footprint("J1", 53, 20, 30, [("1", "smd", "rect", (0, 0), 0, '(size 0.4 0.4) (layers "F.Cu") (net %d "A")' % b.net("A"))],
                 extra=edge(b, "poly", "(pts (xy -3 -2) (xy 3 -2) (xy 0 4)) (fill yes)", "fp"))
+    return b
+
+
+def outline_old():
+    """Item 54: arcs in the format before KiCad 6 (centre, start and angle), in the board's outline,
+    in a cutout of two arcs that go opposite ways, and in a turned footprint, each with copper
+    about 0.3 mm from it. All are closed."""
+    b = Board("outline_old", rules={"min_copper_edge_clearance": 0.5})
+    b.version = 20171130
+
+    def old_arc(centre, start, angle, kind="gr"):
+        return '(%s_arc (start %g %g) (end %g %g) (angle %g) (layer "Edge.Cuts") (width 0.05) (uuid "%s"))' % (
+            (kind,) + centre + start + (angle, b.uuid()))
+    loop(b, [(40, 0), (0, 0), (0, 30), (40, 30)], close=False)
+    b.raw("\t" + old_arc((40, 15), (40, 0), 180))
+    b.via(54.2, 15, 0.8, 0.4, "A")
+    b.raw("\t" + old_arc((15, 15), (18, 15), 180))
+    b.raw("\t" + old_arc((15, 15), (18, 15), -180))
+    b.via(15, 11.3, 0.8, 0.4, "A")
+    b.track(12, 18.4, 18, 18.4, 0.25, "F.Cu", "A")
+    b.footprint("J1", 28, 15, 30, [], extra=" ".join([
+        old_arc((0, 0), (3, 0), 90, "fp"), edge(b, "line", "(start 0 0) (end 3 0)", "fp"), edge(b, "line", "(start 0 0) (end 0 3)", "fp")]))
+    b.via(31.574, 15.958, 0.8, 0.4, "A")
     return b
 
 
@@ -6555,13 +6931,13 @@ BOARDS = ARC_BOARDS + [
     padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
     uvia_no_classes, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
     zone_query_paths, zone_query_tracks, codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts,
-    crossing_no_holes, fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties, bus_clearances, rule_rect_properties, zone_islands,
+    crossing_no_holes, fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties, filled_edge_cuts, bus_clearances, rule_rect_properties, zone_islands,
     straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles, net_of_group,
     track_shape, track_collinear, track_directed, track_precision, track_half_turn, rule_members, group_number, group_property, group_literal,
     rule_operators, rule_functions, class_pairs, class_priorities, circle_in_rect, edge_npth_and_multi, no_project_defaults, noncopper_keepout,
     corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, drawn_net_ties, graphic_tie_edges, ring_pad_search, net_zero_ties,
     pad_chords, graphic_tie_positions, graphic_routes,
-    schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, edge_areas, dangling, unconnected, isolated,
+    schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, outline_old, edge_areas, dangling, unconnected, isolated,
     thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
     tuning_comp_override, tuning_order_bucket, tuning_order_prefix, courtyard_markers, courtyards, backdrill, bore_ends, bore_routes, graphic_bores,
@@ -7731,6 +8107,365 @@ def outline_extents():
 
 
 BOARDS += [assertions, disabled_layer, disabled_drawings, arc_markers, pad_overrides, pad_gate, outline_drawings, outline_extents]
+
+
+def legacy_edge_arcs():
+    """Pre-KiCad-6 (angle ...) arcs on Edge.Cuts: both signs, small angles, >360 and >720
+    normalization (+-450, +-721, +-1080), near-360, full-circle (0, +-360, +-720, tiny rounding),
+    zero-radius, rotated fp_arc, copper-to-edge, custom edge_clearance, silk-to-edge, and assertions."""
+    b = Board(
+        "legacy_edge_arcs",
+        rules={"min_copper_edge_clearance": 0.5},
+        dru="""(version 1)
+(rule "assert_pos" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 110mm && A.Start_Y == 10mm && A.End_Y == 50mm && A.Radius == 20mm && A.Line_Width == 0.05mm") (constraint assertion "A.Position_Y == 31mm"))
+(rule "assert_neg" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 20mm && A.Start_Y == 50mm && A.End_Y == 10mm && A.Radius == 20mm") (constraint assertion "A.Position_Y == 31mm"))
+(rule "assert_full" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 25mm && A.Position_Y == 20mm && A.Start_X == 27mm && A.End_X == 27mm") (constraint assertion "A.Radius == 3mm"))
+(rule "assert_fp" (condition "A.Type == 'Graphic' && A.Layer == 'Edge.Cuts' && A.Shape == 'Arc' && A.Position_X == 95mm && A.Position_Y == 40mm && A.Start_X == 93mm && A.Start_Y == 40mm && A.End_X == 95mm && A.End_Y == 38mm && A.Line_Width == 0.1mm") (constraint assertion "A.Radius == 3mm"))
+(rule "custom_edge" (condition "A.Type == 'Graphic' && A.Shape == 'Arc' && A.Position_X == 110mm && A.Line_Width == 0mm") (constraint edge_clearance (min 1.0mm)))
+""",
+    )
+    items = [
+        # Closed pill outer outline: -180 left semicircle, +180 right semicircle, top and bottom lines
+        '\t(gr_arc (start 20 30) (end 20 10) (angle -180) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(gr_line (start 20 10) (end 110 10) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(gr_arc (start 110 30) (end 110 10) (angle 180) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(gr_line (start 110 50) (end 20 50) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        # Copper near left (-180) and right (+180, custom 1.0 mm rule) arcs + silk crossing right arc
+        '\t(segment (start 0.3 28) (end 0.3 32) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(segment (start 129.3 28) (end 129.3 32) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_line (start 129.8 29) (end 130.2 29) (layer "F.SilkS") (width 0.15) (tstamp "%s"))' % b.uuid(),
+        # Full-circle cutouts: +360, -360, 0, +720, -720, +1080, -1080, and tiny angle rounding to full circle
+        '\t(gr_arc (start 25 20) (end 27 20) (angle 360) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 27.3 19) (end 27.3 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 35 20) (end 37 20) (angle -360) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(via (at 37.2 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 45 20) (end 47 20) (angle 0) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 42.7 19) (end 42.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 55 20) (end 57 20) (angle 720) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 52.7 19) (end 52.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 65 20) (end 67 20) (angle -720) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 62.7 19) (end 62.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 75 20) (end 77 20) (angle 0.000001) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 72.7 19) (end 72.7 21) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 30 30) (end 32 30) (angle 1080) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 27.7 29) (end 27.7 31) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 42 30) (end 44 30) (angle -1080) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 39.7 29) (end 39.7 31) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # >720 non-multiple angles (+721 = +1, -721 = -1)
+        '\t(gr_arc (start 54 30) (end 58 30) (angle 721) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 58.3 29.5) (end 58.3 30.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 66 30) (end 70 30) (angle -721) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 70.3 29.5) (end 70.3 30.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # Near-360 arcs: +359.5, -359.5, and small r < edge_clearance 359 ring (interior ignored vs exterior hit)
+        '\t(gr_arc (start 25 40) (end 28 40) (angle 359.5) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 21.7 39) (end 21.7 41) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 38 40) (end 41 40) (angle -359.5) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 34.7 39) (end 34.7 41) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 48 40) (end 48.2 40) (angle 359) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 47.95 40) (end 48.05 40) (width 0.1) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(segment (start 48.6 39.8) (end 48.6 40.2) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # >360 normalized angles (+450 = +90, -450 = -90) and small angles (+1.0, -0.5)
+        '\t(gr_arc (start 58 40) (end 61 40) (angle 450) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 60 42.5) (end 60 43.3) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 68 40) (end 71 40) (angle -450) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 70 36.7) (end 70 37.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 75 40) (end 79 40) (angle 1.0) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 79.3 39.5) (end 79.3 40.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        '\t(gr_arc (start 83 40) (end 87 40) (angle -0.5) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 87.3 39.5) (end 87.3 40.5) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # Zero-radius legacy arc (invalid_outline + zero-radius ring Collide skip)
+        '\t(gr_arc (start 90 20) (end 90 20) (angle 90) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))' % b.uuid(),
+        '\t(segment (start 90.25 19.8) (end 90.25 20.2) (width 0.1) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        # Rotated footprint fp_arc on Edge.Cuts (90 deg and 37 deg, negative and positive angles)
+        ('\t(footprint "hyperdrc:U1" (layer "F.Cu") (tstamp "%s") (at 95 40 90)\n'
+         '\t\t(fp_arc (start 0 0) (end 2 0) (angle -90) (layer "Edge.Cuts") (width 0.1) (tstamp "%s"))\n'
+         '\t)') % (b.uuid(), b.uuid()),
+        '\t(segment (start 93.3 38.3) (end 93.7 38.7) (width 0.2) (layer "F.Cu") (net %d) (tstamp "%s"))' % (b.net("N1"), b.uuid()),
+        ('\t(footprint "hyperdrc:U2" (layer "F.Cu") (tstamp "%s") (at 102 20 37)\n'
+         '\t\t(fp_arc (start 0 0) (end 3 0) (angle 90) (layer "Edge.Cuts") (width 0.05) (tstamp "%s"))\n'
+         '\t\t(pad "1" smd rect (at 2.4 1.6 37) (size 0.8 0.8) (layers "F.Cu") (net %d "N1") (tstamp "%s"))\n'
+         '\t)') % (b.uuid(), b.uuid(), b.net("N1"), b.uuid()),
+    ]
+    nets = "\n".join('\t(net %d "%s")' % (i, n) for i, n in enumerate(b.nets))
+    b.text = (
+        '(kicad_pcb\n\t(version 20210925)\n\t(generator "hyperdrc-tests")\n'
+        '\t(general (thickness 1.6))\n\t(paper "A4")\n'
+        '\t(layers\n'
+        '\t\t(0 "F.Cu" signal)\n\t\t(31 "B.Cu" signal)\n'
+        '\t\t(37 "F.SilkS" user)\n\t\t(36 "B.SilkS" user)\n'
+        '\t\t(39 "F.Mask" user)\n\t\t(38 "B.Mask" user)\n'
+        '\t\t(44 "Edge.Cuts" user)\n'
+        '\t\t(47 "F.CrtYd" user)\n\t\t(46 "B.CrtYd" user)\n'
+        '\t)\n'
+        '\t(setup (pad_to_mask_clearance 0))\n'
+        '%s\n%s\n)\n'
+    ) % (nets, "\n".join(items))
+    return b
+
+
+def seed_gate_shapes():
+    """Items 26 and 27 3,600-seed gate: rounded Edge.Cuts corner-arc midpoint rounding
+    (seed 1036), custom-pad gr_arc bounding box without origin leak (seeds 741/1264/1521/1576),
+    filled rounded gr_rect edge-clearance and connectivity boxes (seeds 2470/2225), and
+    non-cardinally rotated zero-height fp_rect treated as empty copper (seeds 398/414/1070/2782)."""
+    b = Board("seed_gate_shapes", rules={"min_copper_edge_clearance": 0.5, "min_clearance": 0.2})
+    # Rounded Edge.Cuts outline (radius 2 mm): KiCad rounds corner-arc midpoints to whole nm.
+    b.raw('\t(gr_rect (start 0 0) (end 80 60) (radius 2) (stroke (width 0.05) (type default))'
+          ' (fill no) (layer "Edge.Cuts") (uuid "%s"))' % b.uuid())
+    # Track at exact 1 nm tie on the top-left rounded corner (clear on F.Cu at 0.913174, hit on B.Cu at 0.913173).
+    b.raw('\t(segment (start 0.913174 1.156905) (end 1.201698 0.87986) (width 0.25) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+        b.net("EDGE_OK"), b.uuid()))
+    b.raw('\t(segment (start 0.913173 1.156905) (end 1.201698 0.87986) (width 0.25) (layer "B.Cu") (net %d) (uuid "%s"))' % (
+        b.net("EDGE_HIT"), b.uuid()))
+    # Filled zero-width rounded gr_rect whose chorded polygon sags past the 0.5 mm edge limit,
+    # while the exact rounded corner is at 0.499499 mm (must still report copper_edge_clearance).
+    b.raw('\t(gr_rect (start 22.988443 3.048701) (end 21.869779 0.499499) (radius 0.559332)'
+          ' (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (net %d) (uuid "%s"))' % (
+              b.net("FILL_EDGE"), b.uuid()))
+    # Filled stroked rounded gr_rect vs gr_line 1 nm apart on the same net: EDA_SHAPE::getBoundingBox
+    # keeps them disconnected (unconnected_items) even though CalcArcCenter snaps the arc +27 nm.
+    n_gap = b.net("RECT_GAP")
+    b.raw('\t(gr_line (start 46.499039 55.201246) (end 46.499039 54.798754)'
+          ' (stroke (width 0.15) (type solid)) (layer "B.Cu") (net %d) (uuid "%s"))' % (n_gap, b.uuid()))
+    b.raw('\t(gr_rect (start 43.650962 55.531065) (end 46.349038 54.468935) (radius 0.531065)'
+          ' (stroke (width 0.15) (type solid)) (fill yes) (layer "B.Cu") (net %d) (uuid "%s"))' % (n_gap, b.uuid()))
+    # Custom pad with gr_arc primitive offset away from (0, 0) and negative solder mask margin
+    # larger than the arc's true bbox height (0.057 mm < 0.2 mm), plus a wide control arc.
+    b.footprint("P1", 30, 30, 46.4, [
+        ("1", "connect", "custom", (0, 0), 0,
+         '(size 0.8 0.9) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2)'
+         ' (options (clearance outline) (anchor rect))'
+         ' (primitives (gr_arc (start -0.09 1.256852) (mid 0.8 1.21) (end -0.39 1.25) (width 0.05)))')
+    ])
+    b.footprint("P2", 40, 30, 0, [
+        ("1", "connect", "custom", (0, 0), 0,
+         '(size 0.8 0.9) (layers "F.Cu" "F.Mask") (solder_mask_margin -0.2)'
+         ' (options (clearance outline) (anchor rect))'
+         ' (primitives (gr_arc (start 0 0) (mid 0.5 0.5) (end 1 0) (width 0.05)))')
+    ])
+    # Non-cardinally rotated net-tie footprint with a zero-height fp_rect: KiCad leaves its
+    # rotated polygon empty (no copper, no net-tie short, complete report).
+    b.footprint("T1", 55, 25, 30, [
+        ("1", "smd", "rect", (-1, 0), 0, '(size 0.8 0.8) (layers "F.Cu" "F.Mask") (net %d "NA")' % b.net("NA")),
+        ("2", "smd", "rect", (1, 0), 0, '(size 0.8 0.8) (layers "F.Cu" "F.Mask") (net %d "NB")' % b.net("NB")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_rect (start -1.8 0) (end 1.8 0) (stroke (width 0.2) (type solid)) (fill yes)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    return b
+
+
+def net_tie_collisions():
+    """Items 26 and 27 3,600-seed gate: KiCad aLocation and SHAPE_COMPOUND sub-shape ordering
+    for net-tie footprint graphics against pads (seeds 410, 486, 502, 804, 961, 1269, 1722, 1884, 2421)."""
+    dru = '(version 1)\n(rule g_clr (condition "A.Type == \'Graphic\'") (constraint clearance (min 0.2mm)))\n'
+    b = Board("net_tie_collisions", inner=2, rules={"min_clearance": 0.2, "min_through_hole_diameter": 0.2}, dru=dru)
+    b.outline(0, 0, 100, 80)
+    # 1. Filled fp_rect + stroke overlapping a circle pad (seed 1422): filled polygon (sub-shape 0)
+    # is exempt at actual == 0 and suppresses the stroke segments at actual == 0.
+    b.footprint("T1", 15, 15, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N1")' % b.net("N1")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N2")' % b.net("N2")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1,2")'
+             ' (fp_rect (start -0.2 -0.2) (end 0.2 1.2) (stroke (width 0.1) (type solid)) (fill yes)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    # 2. Rotated rect pad (30 deg) vs fp_line (seed 804): SHAPE_LINE_CHAIN_BASE::Collide(SEG)
+    # places aLocation on the polygon (inside the pad -> exempt).
+    b.footprint("T2", 35, 15, 30, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N3")' % b.net("N3")),
+        ("2", "smd", "rect", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N4")' % b.net("N4")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1,2")'
+             ' (fp_line (start 0.68 -0.2) (end 0.68 0.2) (stroke (width 0.1) (type solid))'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    # 3. Filled fp_poly vs oval pad (seed 1269): aLocation lies on fp_poly (outside pad -> clearance).
+    b.footprint("T3", 55, 15, 0, [
+        ("1", "smd", "oval", (0, 0), 0, '(size 1 0.6) (layers "F.Cu" "F.Mask") (net %d "N5")' % b.net("N5")),
+        ("2", "smd", "oval", (3, 0), 0, '(size 1 0.6) (layers "F.Cu" "F.Mask") (net %d "N6")' % b.net("N6")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1,2")'
+             ' (fp_poly (pts (xy 0.62 -0.2) (xy 1.2 -0.2) (xy 1.2 0.2) (xy 0.62 0.2))'
+             ' (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    # 4. fp_arc vs axis-aligned roundrect pad with overshoot (seed 961): SHAPE_ARC::NearestPoints(SHAPE_RECT)
+    # returns non-zero actual on overshoot so stroke segments win and place aLocation on the arc.
+    b.footprint("T4", 15, 45, 0, [
+        ("1", "thru_hole", "roundrect", (-1.600306, -0.33612), 0,
+         '(size 1.01481 0.926903) (drill 0.250001) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.25)'
+         ' (net %d "N7")' % b.net("N7")),
+        ("2", "smd", "rect", (0.125463, 0.077623), 0,
+         '(size 0.528601 1.097826) (layers "F.Cu" "F.Mask") (net %d "N8")' % b.net("N8")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_arc (start 0.42182 -1.2) (mid -1.6 -1) (end -1.4 1.7) (stroke (width 0.32019) (type solid))'
+             ' (layer "In2.Cu") (uuid "%s"))' % b.uuid())
+    # 5. fp_arc vs circle pad (seed 1722) and unrounded rect pad (seed 1884).
+    b.footprint("T5", 45, 45, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N9")' % b.net("N9")),
+        ("2", "smd", "rect", (4, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N10")' % b.net("N10")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_arc (start 0.72 -0.5) (mid 0.66 0) (end 0.72 0.5) (stroke (width 0.2) (type solid))'
+             ' (layer "F.Cu") (uuid "%s"))'
+             ' (fp_arc (start 3.25 -0.5) (mid 3.31 0) (end 3.25 0.5) (stroke (width 0.1) (type solid))'
+             ' (layer "F.Cu") (uuid "%s"))' % (b.uuid(), b.uuid()))
+    # 6. Self-intersecting bowtie fp_poly in CheckNetTies (seed 502): width 0.05 drops reversed lobe
+    # via ClipperOffset (no shorting_items); width 0 joins both pads (shorting_items).
+    b.footprint("T6", 75, 25, 30, [
+        ("1", "smd", "circle", (-1.548288, 0.338478), 0,
+         '(size 0.819266 0.996293) (layers "F.Cu" "F.Mask") (net %d "N11")' % b.net("N11")),
+        ("2", "smd", "circle", (0.022476, -0.07583), 0,
+         '(size 0.719887 0.817961) (layers "F.Cu" "F.Mask") (net %d "N12")' % b.net("N12")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_poly (pts (xy -1.421437 0) (xy 1.85 -0.6) (xy -1.8 -1.3) (xy 1.8 1.33))'
+             ' (stroke (width 0.05) (type solid)) (fill yes) (layer "B.Cu") (uuid "%s"))' % b.uuid())
+    b.footprint("T7", 75, 55, 30, [
+        ("1", "smd", "circle", (-1.548288, 0.338478), 0,
+         '(size 0.819266 0.996293) (layers "F.Cu" "F.Mask") (net %d "N13")' % b.net("N13")),
+        ("2", "smd", "circle", (0.022476, -0.07583), 0,
+         '(size 0.719887 0.817961) (layers "F.Cu" "F.Mask") (net %d "N14")' % b.net("N14")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_poly (pts (xy -1.421437 0) (xy 1.85 -0.6) (xy -1.8 -1.3) (xy 1.8 1.33))'
+             ' (stroke (width 0) (type solid)) (fill yes) (layer "B.Cu") (uuid "%s"))' % b.uuid())
+    # 7. Ring (360-deg SHAPE_ARC from fp_circle stroke) vs circular and rectangular pads:
+    # Collide(SHAPE_ARC, SHAPE_CIRCLE/SHAPE_RECT) adjusts ptA by stroke half-width before
+    # averaging (ptA + ptB) / 2 (ring0 filled circle, ring1 unfilled circle, ring2 rect pad).
+    b.footprint("T8", 15, 70, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N15")' % b.net("N15")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N16")' % b.net("N16")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_circle (center 0.77 0) (end 0.52 0) (stroke (width 0.1) (type solid)) (fill yes)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    b.footprint("T9", 35, 70, 0, [
+        ("1", "smd", "circle", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N17")' % b.net("N17")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N18")' % b.net("N18")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_circle (center 0.77 0) (end 0.52 0) (stroke (width 0.1) (type solid)) (fill no)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    b.footprint("T10", 55, 70, 0, [
+        ("1", "smd", "rect", (0, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N19")' % b.net("N19")),
+        ("2", "smd", "circle", (3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "N20")' % b.net("N20")),
+    ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1" "2")'
+             ' (fp_circle (center 0.77 0) (end 0.52 0) (stroke (width 0.1) (type solid)) (fill no)'
+             ' (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    return b
+
+
+def creep_clipped_walls():
+    """A path between the two faces can use only the exposed parts of the walls."""
+    b = creep_board("creep_clipped_walls", "(rule wall (constraint creepage (min 12mm)))\n")
+    edge_rect(b, 12, 10, 16, 18)
+    edge_circle(b, 16, 14, 2)
+    edge_circle(b, 19, 14, 2)
+    smd_pad(b, "P1", 15, 9, 1, 1, "A")
+    smd_pad(b, "P2", 18, 11, 1, 1, "B", layer="B")
+    return b
+
+
+def creep_groove_caps():
+    """A slot with two tangent semicircles at the physical width limit."""
+    b = creep_board("creep_groove_caps", "(rule slot (constraint creepage (min 5mm)))\n",
+                    rules={"min_groove_width": 1})
+    edge(b, "line", "(start 10 8) (end 10 16)")
+    edge(b, "arc", "(start 10 16) (mid 10.5 16.5) (end 11 16)")
+    edge(b, "line", "(start 11 16) (end 11 8)")
+    edge(b, "arc", "(start 11 8) (mid 10.5 7.5) (end 10 8)")
+    b.track(8, 11, 8, 13, 0.2, "F.Cu", "A").track(13, 11, 13, 13, 0.2, "F.Cu", "B")
+    return b
+
+
+def creep_curve_contacts():
+    """Two Bezier cutouts cross each other. A third cutout crosses a curve."""
+    b = creep_board("creep_curve_contacts", "(rule curves (constraint creepage (min 3mm)))\n")
+    for x, y in ((10, 10), (15, 11)):
+        edge(b, "curve", "(pts (xy %d %d) (xy %d %d) (xy %d %d) (xy %d %d))" %
+             (x, y, x, y + 10, x + 10, y + 10, x + 10, y))
+        edge(b, "line", "(start %d %d) (end %d %d)" % (x + 10, y, x, y))
+    edge_circle(b, 23, 17, 1)
+    smd_pad(b, "P1", 5, 5, 1, 1, "A")
+    smd_pad(b, "P2", 7, 5, 1, 1, "B")
+    return b
+
+
+def creep_slot_island():
+    """The material between the four slots has its own outer wall and a cutout."""
+    b = creep_board("creep_slot_island", "(rule island (constraint creepage (min 6mm)))\n", outline=(0, 0, 40, 40))
+    for bounds in ((8, 8, 32, 12), (8, 28, 32, 32), (9, 9, 11, 31), (29, 9, 31, 31), (18, 16, 22, 24)):
+        edge_rect(b, *bounds)
+    smd_pad(b, "P1", 16, 20, 1, 1, "A")
+    smd_pad(b, "P2", 17, 22, 1, 1, "B", layer="B")
+    return b
+
+
+def outline_fill_gaps():
+    """The open ends are near solid circles and rectangles with round and square corners."""
+    b = Board("outline_fill_gaps")
+    edge(b, "circle", "(center 10 10) (end 11 10) (fill yes)")
+    edge(b, "arc", "(start 12 10) (mid 14 8) (end 16 10)")
+    edge(b, "rect", "(start 17 10) (end 22 15) (radius 1) (fill yes)")
+    edge(b, "line", "(start 23 15) (end 29 10)")
+    edge(b, "circle", "(center 31 10) (end 32 10) (fill yes)")
+    edge(b, "curve", "(pts (xy 33 10) (xy 34 11) (xy 35 12) (xy 36 10))")
+    edge(b, "rect", "(start 37 10) (end 40 14) (fill yes)")
+    return b
+
+
+def arc_tie_pads():
+    """Routed arcs approach round, rectangular and turned pads in net ties."""
+    b = Board("arc_tie_pads", rules={"min_clearance": 0.25}).outline(0, 0, 90, 30)
+    for n, (shape, angle, gap) in enumerate((("circle", 0, 0.1), ("circle", 0, -0.2), ("rect", 0, 0.1),
+                                             ("rect", 30, 0.1), ("oval", 0, 0.1), ("rect", 0, -0.2)), 1):
+        x = 10 * n
+        b.footprint("T%d" % n, x, 10, 0, [
+            ("1", "smd", shape, (0, 0), angle, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "A")' % b.net("A")),
+            ("2", "smd", "circle", (-3, 0), 0, '(size 1 1) (layers "F.Cu" "F.Mask") (net %d "B")' % b.net("B")),
+        ], extra='(attr smd board_only exclude_from_bom) (net_tie_pad_groups "1,2")')
+        c = x + 1.5 + gap
+        b.arc((c, 9), (c - 1, 10), (c, 11), 0.1, "F.Cu", "C")
+    return b
+
+
+def creep_curve_gap():
+    """The control boxes overlap. A 0.1 mm gap separates the curves."""
+    b = creep_board("creep_curve_gap", "(rule gap (constraint creepage (min 4mm)))\n", outline=None)
+    edge(b, "curve", "(pts (xy 0 0) (xy 0 4) (xy 20 4) (xy 20 0))")
+    loop(b, [(20, 0), (20, 20), (0, 20), (0, 0)], close=False)
+    edge(b, "curve", "(pts (xy 6 6.1) (xy 6 2.1) (xy 14 2.1) (xy 14 6.1))")
+    loop(b, [(14, 6.1), (14, 10), (6, 10), (6, 6.1)], close=False)
+    smd_pad(b, "P1", 5, 15, 1, 1, "A")
+    smd_pad(b, "P2", 8, 15, 1, 1, "B")
+    return b
+
+
+def legacy_edge_parts():
+    """The edge search must check all parts of a pad or graphic near a small ring."""
+    b = Board("legacy_edge_parts", rules={"min_copper_edge_clearance": 0.5}, dru="""(version 1)
+(rule wide (condition "A.Type == 'Graphic' && A.Position_X == 70mm") (constraint edge_clearance (min 1mm)))
+""").outline(0, 0, 80, 60)
+    b.version = 20171130
+    for x in (20, 40):
+        edge(b, "arc", "(start %d 20) (end %d.2 20) (angle 359)" % (x, x))
+    b.footprint("P1", 20, 20, 0, [
+        ("1", "smd", "custom", (0, 0), 0, '(size 0.1 0.1) (layers "F.Cu") (options (clearance outline) (anchor circle))'
+         ' (primitives (gr_line (start 0.6 -0.2) (end 0.6 0.2) (width 0.2))'
+         ' (gr_line (start 0.5 -1.1) (end 0.5 1.1) (width 0.2)))')
+    ])
+    b.raw('\t(gr_rect (start 40.6 19.8) (end 41.3 20.2) (stroke (width 0.2) (type solid))'
+          ' (fill none) (layer "F.Cu") (uuid "%s"))' % b.uuid())
+    return b
+
+
+def creep_groove_lips():
+    """The short side limits one V link. The two links on a triangular cutout overlap."""
+    b = creep_board("creep_groove_lips", "(rule gap (constraint creepage (min 5mm)))\n",
+                    outline=None, rules={"min_groove_width": 1})
+    loop(b, [(0, 0), (8, 0), (8, 3), (8.3, 2.7), (14, 2.7), (16, 4.7),
+             (18, 2.7), (40, 2.7), (40, 20), (0, 20)])
+    loop(b, [(26, 10), (27.5, 10), (26.75, 11.3)])
+    loop(b, [(32, 10), (36, 10), (34, 11.5)])
+    smd_pad(b, "P1", 25, 10, 1, 1, "A")
+    smd_pad(b, "P2", 29, 10, 1, 1, "B")
+    return b
+
+
+BOARDS += [legacy_edge_arcs, legacy_edge_arc_probe, legacy_edge_chords, legacy_edge_off_axis,
+           seed_gate_shapes, net_tie_collisions, arc_tie_pads, legacy_edge_parts, outline_fill_gaps,
+           creep_clipped_walls, creep_curve_contacts, creep_curve_gap, creep_slot_island, creep_groove_caps,
+           creep_groove_lips]
 
 
 def creep_zones_board(folder=HERE):

@@ -86,6 +86,21 @@ TEST_CASE("kicad shapes: arcs", "[kicad][outline]") {
     const ShapeArc full = ShapeArc::about({0, 0}, mm(1, 0), 360, 0);
     CHECK(std::abs(std::abs(full.central_angle()) - 360) < 1e-6);
     CHECK(full.slice_contains(mm(-1, -1)));
+    const Box half = arc_box({}, s, 180, 100000);
+    CHECK(half.lo == b.lo);
+    CHECK(half.hi == b.hi);
+    // A 349 nm chord. Its rounded middle point lies on the chord.
+    const Box tiny = arc_box(mm(25, 5), mm(27, 5), 0.01, 200000);
+    CHECK(tiny.lo == P{26899999, 4899999});
+    CHECK(tiny.hi == P{27100001, 5100350});
+    CHECK_THROWS_AS(ShapeArc::about(mm(25, 5), mm(27, 5), 0.01, 200000), Unsupported);
+    const Part chord = Part::outline_arc(mm(25, 5), mm(27, 7), 0.01, 200000);
+    REQUIRE(chord.kind == Part::Kind::Segment);
+    CHECK(chord.a == mm(27, 7));
+    CHECK(chord.b == P{26999651, 7000349});
+    CHECK(chord.width == 200000);
+    CHECK(Part::outline_arc({}, s, 180, 0).kind == Part::Kind::Arc);
+    CHECK(Part::outline_arc({}, s, 360, 0).kind == Part::Kind::Arc);
 }
 
 TEST_CASE("kicad shapes: curves", "[kicad][outline]") {

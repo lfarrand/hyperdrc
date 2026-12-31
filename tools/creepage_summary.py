@@ -264,7 +264,9 @@ def checked_row(label, mode, code, report, seconds, peak, *, show_resources=Fals
             if "graphics or text item(s) on copper layers" in note:
                 reason = "incomplete (copper omitted)"
                 break
-            if "arc(s) within reach of a curved board edge or hole" in note:
+            if "groove width" in note:
+                reason = "incomplete (groove width)"
+            elif "arc(s) within reach of a curved board edge or hole" in note:
                 reason = "incomplete (arc near curved wall)"
     elif not complete(report, code):
         reason = "incomplete or invalid report"

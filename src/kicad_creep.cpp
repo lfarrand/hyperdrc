@@ -7,9 +7,11 @@
 #include "kicad_creep.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <span>
 
 #include "kicad_arc.hpp"
 #include "kicad_int.hpp"
@@ -48,13 +50,15 @@ Vec resize(Vec v, double length) {
     return {(v.x < 0 ? -std::round(nx) : std::round(nx)) * s, (v.y < 0 ? -std::round(ny) : std::round(ny)) * s};
 }
 
-// VECTOR2D::Resize: nothing is rounded.
+// VECTOR2D::Resize: a double length, and nothing is rounded.
 Vec resize_exact(Vec v, double length) {
     if (v.x == 0 && v.y == 0) return {0, 0};
-    if (std::abs(v.x) == std::abs(v.y)) return Vec{v.x < 0 ? -1.0 : 1.0, v.y < 0 ? -1.0 : 1.0} * (length * std::numbers::sqrt2 / 2);
-    const double l2 = norm2(v);
-    const double nx = std::sqrt(length * length * (v.x * v.x) / l2), ny = std::sqrt(length * length * (v.y * v.y) / l2);
-    return {v.x < 0 ? -nx : nx, v.y < 0 ? -ny : ny};
+    if (std::abs(v.x) == std::abs(v.y)) {
+        const double n = std::abs(length) * (std::numbers::sqrt2 / 2);
+        return {std::copysign(n, v.x), std::copysign(n, v.y)};
+    }
+    const double l2 = norm2(v), len2 = length * length;
+    return {std::copysign(std::sqrt(len2 * (v.x * v.x) / l2), v.x), std::copysign(std::sqrt(len2 * (v.y * v.y) / l2), v.y)};
 }
 
 Vec perpendicular(Vec v) { return {-v.y, v.x}; }  // VECTOR2::Perpendicular
@@ -216,10 +220,12 @@ static Vec closest_on_segment(Vec A, Vec B, Vec P) {
     if (A.x == B.x && A.y == B.y) return A;
     if (A.x == P.x && A.y == P.y) return A;
     const Vec AB = B - A, AP = P - A;
-    // The quotient is a float too.
-    double t = static_cast<double>(static_cast<float>(AB.x * AP.x + AB.y * AP.y) / static_cast<float>(norm2(AB)));
+    // The quotient too is a float: 1 nm more or less where it is rounded.
+    double t = static_cast<float>(AB.x * AP.x + AB.y * AP.y) / static_cast<float>(norm2(AB));
     t = std::max(0.0, std::min(1.0, t));
-    return to_int(A + AB * t);
+    // VECTOR2I times a double is a VECTOR2D, which KiCad cuts to whole nanometres.
+    const Vec p = A + AB * t;
+    return {std::trunc(p.x), std::trunc(p.y)};
 }
 
 // CU_SHAPE_SEGMENT::Paths( CU_SHAPE_SEGMENT ): only the ends' projections are compared, so
@@ -273,7 +279,7 @@ std::vector<Connection> segment_circle(const Segment& s, const Circle& c, double
     const double side = d.x * (p.y - start.y) - d.y * (p.x - start.x) > 0 ? 1 : -1;
     Connection pc;
     pc.a1 = start + resize(d, projected) + resize(perpendicular(d), half) * side;
-    pc.a2 = resize_exact(pc.a1 - p, r) + p;  // pc.a1 is a VECTOR2D here, unlike in the other functions
+    pc.a2 = resize_exact(pc.a1 - p, r) + p;  // a1 is a VECTOR2D
     const double w2 = norm2(pc.a2 - pc.a1);
     if (!(w2 <= max_weight * max_weight)) return {};
     pc.weight = std::sqrt(w2);
@@ -511,6 +517,346 @@ bool crosses_wall(Vec u, Vec v, Vec a, Vec b, double r) {
         if (c1 * c2 <= 0 && c3 * c4 <= 0 && !(c1 == 0 && c2 == 0)) return true;
     }
     return false;
+}
+
+namespace {
+
+kicad_int::P point(Vec v) { return {std::llround(v.x), std::llround(v.y)}; }
+Vec vec(kicad_int::P p) { return {static_cast<double>(p.x), static_cast<double>(p.y)}; }
+
+double radians(double deg) { return deg * (std::numbers::pi / 180); }
+
+// VECTOR2D::Resize( 1 ), its 45 degree case included.
+Vec unit_of(Vec v) {
+    if (v.x == 0 && v.y == 0) return {0, 0};
+    if (std::abs(v.x) == std::abs(v.y)) return {std::copysign(std::numbers::sqrt2 / 2, v.x), std::copysign(std::numbers::sqrt2 / 2, v.y)};
+    const double l2 = norm2(v);
+    return {std::copysign(std::sqrt(v.x * v.x / l2), v.x), std::copysign(std::sqrt(v.y * v.y / l2), v.y)};
+}
+
+// CIRCLE::IntersectLine: where the line through u and v meets the circle (one point for a
+// tangent within SHAPE::MIN_PRECISION_IU).
+std::vector<Vec> line_circle(Vec u, Vec v, Vec c, double r) {
+    const Vec m = vec(kicad_int::line_project(point(u), point(v), point(c)));
+    const double R = to_int(r), off = int_norm(m - c);
+    if (off > R + 4) return {};
+    if (off >= R - 4) return {m};
+    const Vec half = resize(v - u, to_int(std::sqrt(R * R - off * off)));
+    return {half + m, m - half};
+}
+
+// Which of the points where a step meets a wall count: on the step (SEG::Contains), and not
+// within 50 nm of its ends, where a step is allowed to touch.
+bool crosses_at(Vec u, Vec v, Vec p) {
+    return kicad_int::squared_distance(point(u), point(v), point(p)) <= 3 && norm2(p - u) > 50 * 50 && norm2(p - v) > 50 * 50;
+}
+
+bool meets_arc(Vec u, Vec v, const KicadArc& a) {
+    std::vector<Vec> at;
+    arc_crossings({to_int(u.x), to_int(u.y)}, {to_int(v.x), to_int(v.y)}, wall_arc(a.c, to_int(a.r), a.start, a.end), at);
+    return !at.empty();
+}
+
+}  // namespace
+
+GrooveSquare groove_square(double width) {
+    const auto g = static_cast<std::uint32_t>(std::max(0.0, to_int(width)));
+    const std::uint32_t low = g * g;
+    return {static_cast<std::int32_t>(low), static_cast<std::int64_t>(low)};
+}
+
+namespace {
+
+// Linux KiCad 10.0.9 compares only y. The order of equal crossings changes
+// which gaps have to fit. Reproduce its libstdc++ partition order explicitly
+// so the answer is independent of the library used to build HyperDRC.
+void order_crossings(std::span<Vec> p, int depth) {
+    if (p.size() <= 16) {
+        std::stable_sort(p.begin(), p.end(), [](Vec a, Vec b) { return a.y > b.y; });
+        return;
+    }
+    if (depth == 0) {
+        // Introsort's fallback builds a min-heap. Promote the right child
+        // on ties, then move the displaced value back up on strict wins.
+        auto sift = [&](std::size_t i, std::size_t n) {
+            const auto root = i;
+            const Vec value = p[i];
+            while (i < n / 2) {
+                auto child = 2 * i + 1;
+                if (child + 1 < n && p[child + 1].y <= p[child].y) ++child;
+                p[i] = p[child];
+                i = child;
+            }
+            while (i > root && p[(i - 1) / 2].y > value.y) {
+                p[i] = p[(i - 1) / 2];
+                i = (i - 1) / 2;
+            }
+            p[i] = value;
+        };
+        for (auto i = p.size() / 2; i > 0; --i) sift(i - 1, p.size());
+        for (auto n = p.size(); n > 1; --n) {
+            std::swap(p[0], p[n - 1]);
+            sift(0, n - 1);
+        }
+        return;
+    }
+
+    // Median of the second, middle and last crossings. Choose the middle
+    // when all three tie. The other two bound the inward scans.
+    Vec& a = p[1];
+    Vec& b = p[p.size() / 2];
+    Vec& c = p.back();
+    Vec& pivot = a.y > b.y ? (b.y > c.y ? b : a.y > c.y ? c : a)
+                           : (a.y > c.y ? a : b.y > c.y ? c : b);
+    std::swap(p.front(), pivot);
+    std::size_t left = 1, right = p.size() - 1;
+    for (;;) {
+        while (p[left].y > p.front().y) ++left;
+        while (p[right].y < p.front().y) --right;
+        if (left >= right) break;
+        std::swap(p[left++], p[right--]);
+    }
+    order_crossings(p.first(left), depth - 1);
+    order_crossings(p.subspan(left), depth - 1);
+}
+
+}  // namespace
+
+bool groove_allows(std::vector<Vec> points, std::int64_t square) {
+    if (points.size() % 2 != 0) return false;
+    if (points.size() > 2) order_crossings(points, 2 * (static_cast<int>(std::bit_width(points.size())) - 1));
+    for (std::size_t i = 0; i < points.size(); i += 2)
+        if (norm2(points[i] - points[i + 1]) > static_cast<double>(square)) return false;
+    return true;
+}
+
+std::optional<Vec> edge_crossing(Vec u, Vec v, Vec a, Vec b) {
+    const auto p1 = point(u), q1 = point(v), p2 = point(a), q2 = point(b);
+    if (p1 == p2 || p1 == q2 || q1 == p2 || q1 == q2) return std::nullopt;
+    kicad_int::P at;
+    if (!kicad_int::intersection(p1, q1, p2, q2, at)) return std::nullopt;
+    return vec(at);
+}
+
+WallArc wall_arc(Vec centre, double radius, double start, double end) {
+    const double a = radians(start);
+    const Vec p0 = centre + Vec{to_int(radius * std::cos(a)), to_int(radius * std::sin(a))};
+    const Vec mid = kicad_turn(p0, centre, (end - start) / 2), p1 = kicad_turn(p0, centre, end - start);
+    WallArc w;
+    w.c = kicad_arc_center(p0, mid, p1);
+    w.r = norm(p0 - w.c);
+    const double from = angle_of_deg(p0 - w.c);
+    w.start = from < 0 ? from + 360 : from;
+    if (p0.x == p1.x && p0.y == p1.y) {
+        w.sweep = 360;
+        return w;
+    }
+    w.sweep = angle_of_deg(p1 - w.c) - from;
+    if (cross(p1 - mid, p0 - mid) > 0) {
+        if (w.sweep < 0) w.sweep += 360;
+    } else if (w.sweep > 0) {
+        w.sweep -= 360;
+    }
+    return w;
+}
+
+void circle_crossings(Vec u, Vec v, const Circle& wall, std::vector<Vec>& out) {
+    for (Vec p : line_circle(u, v, wall.c, wall.r))
+        if (crosses_at(u, v, p)) out.push_back(p);
+}
+
+void arc_crossings(Vec u, Vec v, const WallArc& wall, std::vector<Vec>& out) {
+    if ((u.x == v.x && u.y == v.y) || wall.r >= std::numeric_limits<int>::max() / 2.0) return;
+    for (Vec p : line_circle(u, v, wall.c, wall.r)) {
+        // SHAPE_ARC::sliceContainsPoint
+        double phi = angle_of_deg(p - wall.c);
+        if (phi < 0) phi += 360;
+        const double end = wall.start + wall.sweep;
+        if (wall.sweep >= 0) {
+            while (phi < wall.start) phi += 360;
+            if (phi > end) continue;
+        } else {
+            while (phi > wall.start) phi -= 360;
+            if (phi < end) continue;
+        }
+        if (crosses_at(u, v, p)) out.push_back(p);
+    }
+}
+
+KicadArc edge_arc(Vec centre, Vec start, Vec end) {
+    KicadArc k;
+    k.c = centre;
+    k.p0 = start;
+    k.p1 = end;
+    k.r = std::max(1.0, std::round(norm(start - centre)));  // EDA_SHAPE::GetRadius
+    k.start = angle_of_deg(start - centre);                 // EDA_SHAPE::CalcArcAngles
+    k.end = angle_of_deg(end - centre);
+    if (k.end == k.start) k.end = k.start + 360;
+    while (k.end < k.start) k.end += 360;
+    return k;
+}
+
+SlotWall slot_wall(Vec a, Vec b, double r) {
+    const Vec axis = b - a, side = resize(perpendicular(axis), r), out = resize(axis, r);
+    const DrawnArc at_a = drawn_arc(a + side, a - out, a - side), at_b = drawn_arc(b - side, b + out, b + side);
+    return {{a + side, b + side}, {a - side, b - side}, edge_arc(at_a.centre, at_a.start, at_a.end), edge_arc(at_b.centre, at_b.start, at_b.end)};
+}
+
+std::vector<Connection> edge_point_point(Vec p, Vec q, double max_weight) {
+    const double w2 = norm2(p - q);
+    if (w2 > max_weight * max_weight) return {};
+    return {{p, q, std::sqrt(w2)}};
+}
+
+std::vector<Connection> edge_point_circle(Vec p, const Circle& c, double max_weight) {
+    const double R = radius(c);
+    if (R <= 0) return {};
+    const double d2 = norm2(p - c.c);
+    const float single = static_cast<float>(R);
+    const double w2 = d2 - static_cast<double>(single * single);
+    if (w2 > max_weight * max_weight) return {};
+    const Vec u = unit_of(p - c.c), n = perpendicular(u);
+    const double along = R * R / std::sqrt(d2), off = std::sqrt(R * R - along * along);
+    // From a point in the circle KiCad gets no tangent point (it converts a value that is not a
+    // number to an int). No path to it can be used: its weight is not a number too.
+    if (!(off >= 0)) return {};
+    const double w = std::sqrt(w2);
+    const Vec t1 = u * along + n * off + c.c, t2 = u * along - n * off + c.c;
+    return {{p, {to_int(t1.x), to_int(t1.y)}, w}, {p, {to_int(t2.x), to_int(t2.y)}, w}};
+}
+
+std::pair<bool, bool> arc_tangents(const KicadArc& a, Vec p) {
+    const double R = a.r;
+    const Vec v = p - a.c;
+    if (norm2(v) <= R * R) return {false, false};
+    const double at = radians(angle_in_arc(a, p)), from = radians(a.start), to = radians(a.end);
+    const bool large = a.end - a.start > 180, beside = at >= to || at <= from;
+    const double s = std::cos(from) * v.x + std::sin(from) * v.y, e = std::cos(to) * v.x + std::sin(to) * v.y;
+    bool start_point = s >= R;
+    if (large) start_point = start_point && e <= R;
+    start_point = start_point || (e <= R && beside);
+    bool end_point = e >= R;
+    if (large) end_point = end_point && s <= R;
+    end_point = end_point || (s <= R && beside);
+    return {!start_point, !end_point};
+}
+
+std::vector<Connection> edge_point_arc(Vec p, const KicadArc& a, double max_weight) {
+    const auto [first, second] = arc_tangents(a, p);
+    const Circle ring{a.c, a.r};
+    if (first && second) return edge_point_circle(p, ring, max_weight);
+    std::vector<Connection> out;
+    auto add = [&](bool tangent, std::size_t which, Vec corner) {
+        const auto pcs = tangent ? edge_point_circle(p, ring, max_weight) : edge_point_point(p, corner, max_weight);
+        if (!tangent) out.insert(out.end(), pcs.begin(), pcs.end());
+        else if (pcs.size() > 1) out.push_back(pcs[which]);
+    };
+    add(first, 1, a.p0);
+    add(second, 0, a.p1);
+    return out;
+}
+
+std::vector<Connection> edge_circle_circle(const Circle& c1, const Circle& c2, double max_weight) {
+    const double R1 = radius(c1), R2 = radius(c2);
+    const Vec p1 = c1.c, p2 = c2.c, u = unit_of(p2 - p1), n = perpendicular(u);
+    const double d2 = norm2(p2 - p1), D = std::sqrt(d2);
+    std::vector<Connection> out;
+    // sgn 1: the two straight tangents. sgn -1: the two that cross between the circles.
+    for (double sgn : {1.0, -1.0}) {
+        const double k = R1 - sgn * R2, w2 = d2 - k * k;
+        if (!(w2 <= max_weight * max_weight)) continue;
+        const double along = k / D, off = std::sqrt(1 - along * along);
+        if (!(off >= 0)) continue;  // one circle in the other: no such line, and a weight that is not a number
+        const double w = std::sqrt(w2);
+        for (double side : {1.0, -1.0}) {
+            const Vec out_dir = u * along + n * (off * side);
+            out.push_back({p1 + out_dir * R1, p2 + out_dir * (R2 * sgn), w});
+        }
+    }
+    return out;
+}
+
+std::vector<Connection> edge_circle_arc(const Circle& c, const KicadArc& a, double max_weight) {
+    if (int_norm(c.c - a.c) + a.r < radius(c)) return {};  // the arc is in the circle
+    std::vector<Connection> out;
+    for (const Connection& pc : edge_circle_circle(c, {a.c, a.r}, max_weight))
+        if (angle_in_arc(a, {to_int(pc.a2.x), to_int(pc.a2.y)}) <= a.end) out.push_back(pc);
+    if (out.size() == 4) return out;
+    for (Vec corner : {a.p0, a.p1})
+        for (const Connection& pc : reversed(edge_point_circle(corner, c, max_weight)))
+            if (!meets_arc(pc.a1, pc.a2, a)) out.push_back(pc);
+    return out;
+}
+
+std::vector<Connection> edge_arc_arc(const KicadArc& a, const KicadArc& b, double max_weight) {
+    if (int_norm(a.c - b.c) + b.r < a.r) return {};  // the second is in the first
+    std::vector<Connection> out;
+    for (const Connection& pc : reversed(edge_circle_arc({b.c, b.r}, a, max_weight)))
+        if (angle_in_arc(b, {to_int(pc.a2.x), to_int(pc.a2.y)}) <= b.end) out.push_back(pc);
+    for (const Connection& pc : edge_circle_arc({a.c, a.r}, b, max_weight))
+        if (angle_in_arc(a, {to_int(pc.a1.x), to_int(pc.a1.y)}) <= a.end) out.push_back(pc);
+    return out;
+}
+
+namespace {
+
+// The common part of circle_rim and segment_rim: KiCad's connections to the whole circle whose
+// end is on the arc, and those to the arc's ends if there are fewer than two.
+std::vector<Connection> to_rim(const std::vector<Connection>& ring, const std::vector<Connection>& first, const std::vector<Connection>& last,
+                               const KicadArc& rim) {
+    std::vector<Connection> out;
+    for (const Connection& pc : ring)
+        if (angle_in_arc(rim, pc.k2) < rim.end) out.push_back({pc.k1, pc.k2, pc.weight});
+    if (out.size() >= 2) return out;
+    for (const auto* pcs : {&first, &last})
+        for (const Connection& pc : *pcs)
+            if (!meets_arc(pc.a1, pc.a2, rim)) out.push_back(pc);
+    return out;
+}
+
+}  // namespace
+
+std::vector<Connection> circle_rim(const Circle& c, const KicadArc& rim, double max_weight) {
+    return to_rim(circle_hole(c, {rim.c, rim.r}, max_weight), circle_point(c, rim.p0, max_weight), circle_point(c, rim.p1, max_weight), rim);
+}
+
+std::vector<Connection> segment_rim(const Segment& s, const KicadArc& rim, double max_weight) {
+    return to_rim(segment_hole(s, {rim.c, rim.r}, max_weight), segment_point(s, rim.p0, max_weight), segment_point(s, rim.p1, max_weight), rim);
+}
+
+double circle_travel(double r, Vec a, Vec b) { return r * 2 * std::asin(norm(a - b) / (2 * r)); }
+
+double arc_travel(const KicadArc& arc, Vec a, Vec b) { return std::abs(arc.r * radians(angle_in_arc(arc, b) - angle_in_arc(arc, a))); }
+
+GrooveSkip groove_skip(Vec centre, double r, Vec a, Vec b, double width) {
+    auto angle = [&](Vec p) {
+        const double deg = angle_of_deg(p - centre);
+        return deg < 0 ? deg + 360 : deg;
+    };
+    const double a1 = angle(a), a2 = angle(b), top = a1 > a2 ? a1 : a2;
+    // asin of a float: the angle has single precision, and that can move `leave` by a nanometre.
+    const float ratio = static_cast<float>(width) / static_cast<float>(2 * r);
+    const double half = static_cast<double>(std::asin(ratio)) / (std::numbers::pi / 180);
+    const double at = radians(top - (half + half));
+    return {{to_int(centre.x + r * std::cos(at)), to_int(centre.y + r * std::sin(at))}, top == a2};
+}
+
+void arc_polyline(Vec centre, double r, double from, double turn, Vec end, double max_error, std::vector<Vec>& out) {
+    const double R = to_int(r), half = std::max(1.0, max_error / 2);
+    const double sag = r * (1 - std::cos(std::min(std::abs(turn), 2 * std::numbers::pi) / 2));
+    if (r >= half && sag >= half) {
+        const double degrees = std::abs(turn) * 180 / std::numbers::pi;
+        const double ratio = std::max(1.0, max_error) / std::max(1.0, R);
+        const double step = std::min(360.0 / 8, 180 / std::numbers::pi * std::acos(1 - std::min(2.0, ratio)) * 2);
+        const int n = std::max(static_cast<int>(std::round(degrees / step)), 2);
+        const int around = std::max(static_cast<int>(n * 360.0 / degrees), 3);
+        const double out_r = r + std::round(std::abs(R * (1 - 1 / std::cos(std::numbers::pi / around)))) / 2;
+        for (int i = 1; i < 2 * n; i += 2) {
+            const double at = from + turn * i / (2 * n);
+            out.push_back(rnd({centre.x + out_r * std::cos(at), centre.y + out_r * std::sin(at)}));
+        }
+    }
+    out.push_back(end);
 }
 
 // CU_SHAPE_SEGMENT::Paths( BE_SHAPE_CIRCLE )

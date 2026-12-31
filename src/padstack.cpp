@@ -34,30 +34,43 @@ bool fits(const PadPrimitive& p) {
            std::all_of(p.corners().begin(), p.corners().end(), [](Vec v) { return kicad_poly::fits(v); });
 }
 
+// EDA_SHAPE::computeArcBBox (common/eda_shape.cpp:1909): start, end, centre when filled, and
+// each cardinal extremum crossed from t1 to t2 (both normalized to [0, 360)).
+BBox compute_arc_bbox(const PadPrimitive& p) {
+    const DrawnArc d = drawn_arc(p.a, p.mid, p.b);
+    BBox b = segment_box(d.start, d.end, 0);
+    auto merge = [&](Vec v) {
+        b.minx = std::min(b.minx, v.x);
+        b.miny = std::min(b.miny, v.y);
+        b.maxx = std::max(b.maxx, v.x);
+        b.maxy = std::max(b.maxy, v.y);
+    };
+    if (p.filled) merge(d.centre);
+    const double radius = std::round(length(d.start - d.centre));
+    auto norm360 = [](double a) { return a < 0 ? a + 360 : (a >= 360 ? 0.0 : a); };
+    const double t1 = norm360(kicad_angle_deg(d.start - d.centre));
+    const double t2 = norm360(kicad_angle_deg(d.end - d.centre));
+    if (t2 > t1) {
+        if (t1 < 0 && t2 > 0) merge({d.centre.x + radius, d.centre.y});
+        if (t1 < 90 && t2 > 90) merge({d.centre.x, d.centre.y + radius});
+        if (t1 < 180 && t2 > 180) merge({d.centre.x - radius, d.centre.y});
+        if (t1 < 270 && t2 > 270) merge({d.centre.x, d.centre.y - radius});
+    } else {
+        if (t1 < 0 || t2 > 0) merge({d.centre.x + radius, d.centre.y});
+        if (t1 < 90 || t2 > 90) merge({d.centre.x, d.centre.y + radius});
+        if (t1 < 180 || t2 > 180) merge({d.centre.x - radius, d.centre.y});
+        if (t1 < 270 || t2 > 270) merge({d.centre.x, d.centre.y - radius});
+    }
+    return b;
+}
+
 // Width and height of EDA_SHAPE::getBoundingBox.
 Vec box_size(const PadPrimitive& p) {
     BBox b = segment_box(p.a, p.b, 0);
     switch (p.kind) {
         case PadPrimitive::Kind::Line:
         case PadPrimitive::Kind::Rect: break;
-        case PadPrimitive::Kind::Arc: {
-            // EDA_SHAPE::computeArcBBox: start, end, and crossed cardinal points of drawn_arc.
-            const Arc a = kicad_poly::ends_arc(p.a, p.mid, p.b);
-            b = segment_box(a.s, a.e, 0);
-            const double r = a.r;
-            auto norm360 = [](double deg) { return deg < 0 ? deg + 360 : deg; };
-            const double t1 = norm360(kicad_angle_deg(a.s - a.c));
-            const double t2 = norm360(kicad_angle_deg(a.e - a.c));
-            auto merge = [&](Vec q) {
-                b = {std::min(b.minx, q.x), std::min(b.miny, q.y), std::max(b.maxx, q.x), std::max(b.maxy, q.y)};
-            };
-            auto crosses = [&](double deg) { return t2 > t1 ? (t1 < deg && t2 > deg) : (t1 < deg || t2 > deg); };
-            if (crosses(0)) merge({a.c.x + r, a.c.y});
-            if (crosses(90)) merge({a.c.x, a.c.y + r});
-            if (crosses(180)) merge({a.c.x - r, a.c.y});
-            if (crosses(270)) merge({a.c.x, a.c.y - r});
-            break;
-        }
+        case PadPrimitive::Kind::Arc: b = compute_arc_bbox(p); break;
         case PadPrimitive::Kind::Circle: b = segment_box(p.a, p.a, std::max(1.0, std::round(length(p.b - p.a)))); break;
         case PadPrimitive::Kind::Poly:
             if (p.corners().empty()) return {};

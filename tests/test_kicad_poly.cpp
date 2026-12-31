@@ -147,11 +147,14 @@ TEST_CASE("kicad_poly: graphics", "[kicad_poly]") {
     y.filled = true;
     CHECK(rings(y).size() == 1);
     y.width = 100000;
-    REQUIRE(rings(y).size() == 1);  // the path moved out by half the width
-    CHECK(rings(y)[0].raw);
+    REQUIRE(rings(y).size() == 1);  // the path moved out by half the width via ClipperOffset
+    CHECK_FALSE(rings(y)[0].raw);
     const double around = 1e6 * (2 + std::numbers::sqrt2);
     CHECK(area(Region(rings(y)).cells()) == Approx(5e11 + around * 50000 + std::numbers::pi * 2.5e9).epsilon(0.002));
     CHECK(area(Region(rings(y, Error::Outside)).cells()) == Approx(5e11 + around * 55000 + std::numbers::pi * 3.025e9).epsilon(0.002));
+    y.width = 1;  // sub-nanometre half width falls back to grown()
+    CHECK(rings(y)[0].raw);
+    y.width = 100000;
     y.filled = false;
     CHECK(rings(y).size() == 3);
     y.chords = {{0, 0}, {1000000, 0}, {1000000, 1000000}, {0, 1000000}};  // KiCad's corners, where there are arcs

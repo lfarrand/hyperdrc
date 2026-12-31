@@ -13,9 +13,11 @@
 #include <string_view>
 #include <vector>
 
+#include "../src/kicad_poly.hpp"
 #include "../src/padstack.hpp"
 #include "fixtures.hpp"
 #include "hd/board.hpp"
+#include "hd/connectivity.hpp"
 #include "hd/drc.hpp"
 #include "hd/json.hpp"
 #include "hd/project.hpp"
@@ -808,4 +810,54 @@ TEST_CASE("padstack: half sizes of an odd slot round before rotation", "[padstac
     CHECK(hole.radius == 432202);
     CHECK(hole.a.x == pad.at.x - 117798);
     CHECK(hole.b.x == pad.at.x + 117798);
+}
+
+TEST_CASE("custom pad arc bounding box follows EDA_SHAPE::computeArcBBox without origin leak", "[padstack]") {
+    auto has_mask_warning = [](const std::string& prim, double margin) {
+        hd::test::Pcb p;
+        p.raw("(footprint \"t:p\" (layer \"F.Cu\") (at 10 10)"
+              " (pad \"1\" connect custom (at 0 0) (size 0.8 0.9) (layers \"F.Cu\" \"F.Mask\")"
+              " (solder_mask_margin " + std::to_string(margin) + ")"
+              " (options (clearance outline) (anchor rect))"
+              " (primitives " + prim + ")))");
+        const Board b = read_board(p.str());
+        REQUIRE(b.pads.size() == 1);
+        const PadFaults r = check_pad(b.pads[0], 5000);
+        return std::any_of(r.found.begin(), r.found.end(), [](const auto& f) {
+            return std::string_view(f.type) == vt::kPadstack &&
+                   std::string_view(f.message).find("negative solder mask clearance is larger than some shape primitives") !=
+                       std::string_view::npos;
+        });
+    };
+    // Seed 1576: short arc offset at y ~ 1.25 mm (true height ~0.057 mm < 0.2 mm).
+    CHECK(has_mask_warning("(gr_arc (start -0.09 1.256852) (mid 0.8 1.21) (end -0.39 1.25) (width 0.05))", -0.2));
+    // Seed 1264: narrow vertical arc at x ~ 0.7 mm (true width ~0.037 mm < 0.4 mm).
+    CHECK(has_mask_warning("(gr_arc (start 0.7 0.052739) (mid 1.15 1.428236) (end 0.737321 -0.5) (width 0))", -0.400171));
+    // Seed 1521: arc crossing 270 deg with t2 < t1 (true height ~0.43 mm < 0.5 mm).
+    CHECK(has_mask_warning("(gr_arc (start 0.76 -0.4) (mid -0.5 -0.381407) (end -0.706854 -0.2) (width 0.05))", -0.5));
+    // Arc crossing 90 deg and 180 deg with t2 > t1 (height > 0.5 mm -> no warning).
+    CHECK_FALSE(has_mask_warning("(gr_arc (start 0.6 0.6) (mid -0.6 0.6) (end -0.6 -0.6) (width 0.05))", -0.5));
+    // ends_arc populates mid so arc_box does not pull in (0, 0).
+    const Arc ea = kicad_poly::ends_arc({700000, 52739}, {1150000, 1428236}, {737321, -500000});
+    CHECK(ea.mid.x > 600000);
+}
+
+TEST_CASE("net-tie self-intersecting filled fp_poly inflates via ClipperOffset like KiCad", "[padstack][net_tie]") {
+    auto count_shorts = [](const std::string& width) {
+        hd::test::Pcb p;
+        p.raw("(footprint \"fuzz:T68\" (layer \"F.Cu\") (at 25 45 30)"
+              " (net_tie_pad_groups \"1\" \"2\")"
+              " (fp_poly (pts (xy -1.421437 0) (xy 1.85 -0.6) (xy -1.8 -1.3) (xy 1.8 1.33))"
+              "  (stroke (width " + width + ")) (fill yes) (layer \"B.Cu\"))"
+              " (pad \"1\" smd circle (at -1.548288 0.338478 30) (size 0.819266 0.996293) (layers \"F.Cu\"))"
+              " (pad \"2\" smd circle (at 0.022476 -0.07583 30) (size 0.719887 0.817961) (layers \"F.Cu\")))");
+        const Board b = read_board(p.str());
+        const Connectivity conn = compute_connectivity(b);
+        const TieShorts r = check_net_tie(b, b.footprints[0], conn.pad, 5000);
+        CHECK(r.complete);
+        return r.found.size();
+    };
+    // Seed 502: ClipperOffset drops the reversed lobe when width > 0; width 0 keeps both lobes.
+    CHECK(count_shorts("0.05") == 0);
+    CHECK(count_shorts("0") == 1);
 }

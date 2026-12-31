@@ -1,0 +1,2 @@
+(version 1)
+(rule gap (constraint creepage (min 4mm)))

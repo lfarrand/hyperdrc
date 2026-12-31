@@ -1,0 +1,5 @@
+(version 1)
+(rule r1 (condition "(A.NetName == 'A1' && B.NetName == 'B1') || (A.NetName == 'B1' && B.NetName == 'A1')") (constraint creepage (min 36mm)))
+(rule r2 (condition "(A.NetName == 'A2' && B.NetName == 'B2') || (A.NetName == 'B2' && B.NetName == 'A2')") (constraint creepage (min 30mm)))
+(rule r3 (condition "(A.NetName == 'A3' && B.NetName == 'B3') || (A.NetName == 'B3' && B.NetName == 'A3')") (constraint creepage (min 32mm)))
+(rule r4 (condition "(A.NetName == 'A4' && B.NetName == 'B4') || (A.NetName == 'B4' && B.NetName == 'A4')") (constraint creepage (min 25mm)))

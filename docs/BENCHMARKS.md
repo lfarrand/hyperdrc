@@ -83,6 +83,91 @@ in severity. KiCad's limits prevented comparison of 233 more findings.
 The report check matched 6,271 findings. The cluster check matched 1,490
 copper clusters on split nets.
 
+## Batch 5 with legacy board arcs and nested boards on 2026-12-30
+
+On Ubuntu 26.04 x86-64, HyperDRC and KiCad 10.0.9 matched 7,879 findings
+on 291 fixtures and 13 demo boards. There were no missed findings, extra
+findings or severity differences. Another 233 findings exceeded KiCad's
+report limits. The report comparison checked 6,511 findings. The reports
+at one and eight threads matched in all 982 comparisons.
+
+Callgrind 3.26.0 counted instructions in one run per board and build
+with GCC 15.2.0 in Release mode. Each run used one checker thread,
+`--all-track-errors` and `--creepage-kicad`. The budgets did not change.
+
+| Board | Base `35abc87a` | Combined build | Change |
+|---|---:|---:|---:|
+| video | 638,322,422 | 638,458,839 | +0.021% |
+| vme-wren | 6,096,235,480 | 6,095,590,866 | -0.011% |
+| jetson-agx-thor-baseboard | 5,165,183,672 | 5,163,741,724 | -0.028% |
+
+## Arc and polygon limits on Batch 5 (items 26 and 27)
+
+On 2026-12-27, we compared the port with `d1b274fe` on macOS arm64.
+We used Release builds and ran each board three times per build. We changed
+the order of the builds after each pair. The table gives median CPU time in
+ms (user and system time) with `--threads 1 --all-track-errors --creepage-kicad`.
+Other builds ran at the same time. On each board, the ranges of the two
+sets of times overlap.
+
+| Board | Batch 5 | With the port | Change |
+|---|---:|---:|---:|
+| video | 58.271 | 59.432 | +1.99% |
+| vme-wren | 491.165 | 491.350 | +0.04% |
+| jetson-agx-thor-baseboard | 380.859 | 393.022 | +3.19% |
+
+The two new boards matched all 12 findings with KiCad 10.0.9 on macOS
+and Ubuntu. The comparison with saved KiCad reports for 13 demo boards
+matched 1,129 findings. Another 211 were above KiCad's reporting limit.
+The saved reports had no netlists. This comparison did not check schematic
+parity.
+
+## Batch 5 groove regressions on 2026-12-28
+
+On Ubuntu 26.04 x86-64 with GCC 15.2, we alternated 12 Release runs with
+`f1065f1` on the same busy host. With one checker thread, median user CPU
+time for the nine `creep_groove*` boards together in KiCad groove mode went
+from 20.47 to 20.27 ms. On a circular board of radius 1 mm with two tracks
+on opposite faces and a 30 µm groove width, retaining the exact rim reduced
+it from 467.64 to 34.35 ms. The corrected distance is 0.437950 mm, below
+the 0.437953 mm minimum.
+
+The three physical overrides on `creep_slot` and `creep_notch` already
+ran on `f1065f1`. Removing them for a control run raised the number of
+uncovered source lines from 3,464 to 3,482 (11 in the CLI and 7 in physical
+creepage). With the fixes and `creep_groove_crossings` the count was 3,490.
+Adding `creep_groove_vee` exercised 46 more lines and left 3,444 of 26,987
+uncovered on 262 boards. The GCC 13.3 baseline of 1,930 applied to that branch.
+
+## Physical creepage on panels and unplated pads, 2026-12-30
+
+We compared the first build for items 126 and 127 (`617a53f`) with `5f07aab` on
+macOS arm64. Each of 12 runs used one thread on the 55 existing fixtures
+with a creepage rule. We alternated the order of the two builds. The median
+of the total time for the physical creepage stage increased from 327.25 ms
+to 327.46 ms (0.06%). Other jobs ran on the Mac during the test. The
+difference was smaller than the variation between runs.
+
+On `creep_floating_npth`, the path between opposite faces increased from
+0.5 mm to 2.1 mm. The 1.6 mm hole wall accounts for the difference.
+On `creep_nested_panel`, both models found the 4 mm path that the base
+build missed. KiCad 10.0.9 also reported 4 mm.
+
+We compared the macOS build with reports from Ubuntu x86-64 KiCad
+10.0.9 on 13 demos and 259 fixtures. All 7,597 findings in scope matched,
+with no misses, extras or severity differences. KiCad's limits left 233
+more findings outside the comparison. With macOS KiCad, both builds had
+two misses and 17 extra findings on `vme-wren` and five `zone_query`
+fixtures. The KiCad-model reports from both builds were identical on
+all 311 existing boards after removal of the run time and thread count.
+
+After review, we limited each cutout to its direct parent. In 12 runs on
+all 57 fixtures with a creepage rule, the median total time for physical
+creepage changed from 326.36 ms to 325.67 ms (0.21% less). Both Release
+builds used one thread. Both models gave the same reports as `617a53f` on
+313 boards at one and eight threads, after removal of the run time and
+thread count. The new unit test covers a 50 nm gap that these boards lack.
+
 ## Batch 4 review fixes, 2026-12-29
 
 The Release build with the review fixes on `c352493` matched 7,511 findings
@@ -1111,6 +1196,26 @@ gives median times in milliseconds.
 | vme-wren | 404.340 | 412.259 | +1.96% | 502.842 | 553.766 | +10.13% |
 | jetson-agx-thor-baseboard | 286.414 | 280.154 | −2.19% | 325.298 | 306.268 | −5.85% |
 
+### Legacy arcs on Edge.Cuts
+
+On 2026-12-27, KiCad 10.0.9 on macOS reported four outline errors and
+eight assertion failures on the original Batch 4 probe. The Batch 5 base
+(`d1b274fe`) missed all 12. The updated reader and outline check matched
+all 12. The four fixtures `legacy_edge_arc_probe`, `legacy_edge_arcs`,
+`legacy_edge_chords` and `outline_old` matched 106 findings in total,
+with no misses, extra findings or severity differences.
+
+We compared one-thread Release builds on a busy macOS arm64 host. We used
+ten existing fixtures (`outline_cross`, `outline_faults`, `outline_curve`,
+`edge_areas`, `filled_edge_cuts`, `rule_edge_properties`, `bezier_edge`,
+`rule_arc_legacy`, `legacy_arc_copper` and `round_edge_via`). In six pairs
+of runs with alternating order, the median sum of the internal elapsed
+times from `tools/bench.py` increased from 2.564 to 4.293 ms (+67.4%).
+The new build ranged from 2.085 to 309.744 ms. To measure CPU time, we
+called `run_cli` in one process with the report in memory. Each run
+included one warm-up and ten measured passes. In 12 pairs with alternating
+order, median CPU time per pass changed from 3.146 to 3.139 ms (−0.2%).
+
 ### Legacy arc copper
 
 On 2026-12-27, the `legacy_arc_copper` fixture matched 14 clearance errors
@@ -1331,6 +1436,26 @@ The median CPU change within each pair was −0.55%. The middle half of the
 changes ranged from −2.73% to +1.57%.
 
 ### Combined checks for groups M, R and S
+
+On 2026-12-27 the macOS arm64 Release build at `cd201913` matched 942 findings
+on 109 test boards and 812 on 13 public demos. There were no missed findings,
+extra findings or differences in severity. KiCad 10.0.9 stopped at its limits
+before we could compare 222 more findings. We ran KiCad again for the three
+exclusion boards. We checked the inputs and reused the other 119 reports.
+
+HyperDRC confirmed 43 exclusions. On `exclusion_creepage_tie`, KiCad can select
+either of two 3 mm paths. The project excludes both markers. HyperDRC kept this
+one finding active and marked the exclusion as unconfirmed.
+
+We compared `977483ba` and `cd201913` on One-Air-Max. Each series used one checker
+thread, two warm-ups and 32 pairs in random order. Each build ran first in 16
+pairs. The table gives median process CPU time and the median change within
+each pair. Other jobs used the same machine.
+
+| Series | Base CPU (ms) | Combined CPU (ms) | Paired change |
+|---|---:|---:|---:|
+| 1 | 21.258 | 21.279 | -0.18% |
+| 2 | 20.995 | 20.853 | +1.04% |
 
 On 2026-12-27, `tools/bench.py` compared the local build at `f63a65c9` with KiCad
 10.0.9 on macOS arm64. The 104 test boards and 13 public demos gave 1,726
@@ -1623,6 +1748,27 @@ For three runs of each Apple Clang 21 Release build, median wall time was 14.614
 at `1771e2a0` and 11.337 s with the module. The two CLI executables were byte-identical.
 The spread from 9.915 s to 17.043 s shows the variation under load. These measurements
 give no evidence of a change in checker speed.
+
+## Item 99 on macOS
+
+On 2026-12-25 we compared the Release builds before and after item 99 on the same Mac.
+The base included item 98 on commit `1771e2a`. The table gives the median time of the
+physical creepage stage in milliseconds. We ran each build 11 times with one thread
+and alternated the order. Only `creep_groove` sets a minimum groove width. The earlier
+physical model reported an incomplete check there.
+
+| Board | Before | After | Change |
+|---|---:|---:|---:|
+| creep_groove | 789.099 | 636.567 | −19.3% |
+| creep_slot | 1.002 | 0.969 | −3.3% |
+| creep_npth_slot | 0.849 | 0.865 | +1.9% |
+
+We also ran `tools/bench.py --no-kicad` three times per build on the 70 fixtures.
+This tool selects the KiCad model. For each board we took the median internal time.
+The median of those 70 times increased from 2.968 to 4.676 ms (+57.5%).
+Other builds ran on the Mac. The median across boards for individual runs of the
+same base varied from 1.482 to 8.298 ms. These times cannot isolate the cost of the
+change.
 
 ## What KiCad finds that HyperDRC doesn't check
 
@@ -2535,6 +2681,82 @@ context initialization (10 to 200 ms) makes the run slower than the CPU path. By
 PDRC (DAC 2024) reported a large GPU speedup on 1,097,664 segments (23 times more shapes than
 `vme-wren`) with spacing checks only and no file reading, zone fills, connectivity or custom
 rules, against an R-tree baseline of 12,821 ms.
+
+## Physical creepage near rounded edges
+
+Before the exact-arc boundary change, `creep_body` chorded every `Edge.Cuts` arc to
+`kChordError = 100 nm` (125 segments per 5 mm quarter-turn, 1,111 segments for a 25 mm circle),
+`collect_atoms` added every chord vertex (including convex outer vertices) to the visibility
+graph, and `wall_edges_found` evaluated piece-pair × end-pair combinations in $O(N^4)$ time on
+two-sided boards.
+
+With cardinal-split exact `BoundaryRun` arcs (4 quarter-circle wall pieces for a full circle, 8
+pieces for a rounded rectangle, 6 pieces for a rounded slot), free-space reflex vertex
+filtering, and local bitangent pruning, physical creepage near rounded edges runs orders of
+magnitude faster with exact circular-arc geometry.
+
+Measured on 2026-12-25 on an Apple M5 Max (18 cores, Apple clang 21, Release, `--threads 1`,
+default physical creepage model) against baseline commit `6771b35`. **The host was busy
+(1-minute load average 81 during baseline, 130 during after)**; times are the median of 5 runs
+for `after` (`timing.creepage` in milliseconds) and single 10 s timeout runs for `before` where
+two-sided boards exceeded 10 s:
+
+| Synthetic board (6 nets, 20 mm creepage rule) | Before (`6771b35`) | After | Speed-up |
+|---|---:|---:|---:|
+| `rounded_rect_r5_2side` (5 mm corner radius, 2-sided) | >10,000 ms (timeout) | 2.95 ms | >3,300× |
+| `rounded_rect_r15_2side` (15 mm corner radius, 2-sided) | >10,000 ms (timeout) | 1.96 ms | >5,100× |
+| `circular_r25_2side` (25 mm circle outline, 2-sided) | >10,000 ms (timeout) | 7.15 ms | >1,390× |
+| `rounded_slot_r4_2side` (4 mm rounded cutout slot, 2-sided) | >10,000 ms (timeout) | 7.66 ms | >1,300× |
+| `rounded_rect_r5_1side` (5 mm corner radius, 1-sided) | 12.80 ms | 1.00 ms | 12.8× |
+| `circular_r25_1side` (25 mm circle outline, 1-sided) | 54.59 ms | 5.99 ms | 9.1× |
+| `rounded_slot_r4_1side` (4 mm rounded cutout slot, 1-sided) | 70.03 ms | 1.12 ms | 62.5× |
+
+### Cutout unions and smooth joins (items 121 and 122)
+
+On 2026-12-27, `tools/compare_builds.py` compared the physical model with
+`d1b274fe` on macOS arm64 (Apple Clang 21, Release, one thread). The tool
+alternated the order for nine runs of each binary. All reports stayed the
+same. The 1-minute load average was between 249 and 255 on 18 logical CPUs.
+This load makes the elapsed times unreliable. The last column gives the
+change in the minimum number of instructions for the whole process.
+
+| Fixture | Median check before (ms) | Median check after (ms) | Instructions |
+|---|---:|---:|---:|
+| `creep_rounded_slot` | 7.8350 | 7.2548 | −0.02% |
+| `creep_overlap_cutouts` | 1.1498 | 1.1641 | +0.44% |
+| `creep_outline_overlap` | 1.8934 | 0.7175 | −35.23% |
+| `filled_edge_cuts` | 0.2261 | 0.2523 | +0.54% |
+| `creep_groove` | 21.6100 | 20.1535 | +0.38% |
+| Rounded board, one face, no fill | 10.0750 | 9.1597 | −0.12% |
+| Rounded board, two faces, no fill | 15.6914 | 17.6070 | +0.60% |
+| Rounded board, one face, solid fill | 13.2326 | 10.4595 | 0.00% |
+| Rounded board, two faces, solid fill | 18.3843 | 23.1376 | +0.98% |
+
+The median check took 1.2% longer on `creep_overlap_cutouts` and 11.6%
+longer on `filled_edge_cuts`. Clipping the notch on `creep_outline_overlap`
+removed a wall that passed through air.
+
+The last four rows use the 60 × 40 mm outline and three cutouts from the
+boundary pruning test in `tests/test_creepage.cpp`. The board is 1.6 mm
+thick. The tracks are 0.5 mm wide, from (16, 8) to (17, 8) and from
+(19, 7) to (20, 7) in mm. An 8 mm creepage rule applies to both nets.
+With the second track on the back, median times rose by 12.2% without
+fill and 25.9% with fill. The instruction counts rose by less than 1%.
+
+A separate test on the same machine compared `shortest` and
+`shortest_unpruned` in the new build. It used the rounded board from the
+boundary pruning test. For one face, the centres of the 0.25 mm radius
+discs were (5, 19) and (51, 21) in mm, with an 80 mm limit. For two faces,
+both centres were at (17, 8) in mm, with an 8 mm limit. The test alternated
+the order of the two searches for nine runs and measured process CPU time
+with `std::clock`. All 36 pairs agreed within 0.001 nm.
+
+| Faces | Fill | Median CPU time, pruned (ms) | Median CPU time, unpruned (ms) |
+|---|---|---:|---:|
+| One | None | 6.807 | 8.252 |
+| One | Solid | 6.719 | 8.181 |
+| Two | None | 6.853 | 10.839 |
+| Two | Solid | 6.839 | 10.702 |
 
 ## How to reproduce
 

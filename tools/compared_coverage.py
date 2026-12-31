@@ -12,7 +12,7 @@ board in tests/kicad. For boards with a schematic it uses kicad-cli (on PATH or 
 to export a fresh .net file for both --netlist runs. It uses the options of tools/bench.py,
 tests/kicad/check_report.py and tests/kicad/check_severity.py on the same boards as each
 comparison, and also runs fixtures with a creepage rule in HyperDRC's physical creepage model
-(Lee's decision, 2026-12-27). The KiCad comparison stays in --creepage-kicad mode. The tool then
+(Lee's decision, 2026-12-27). The KiCad runs use the project groove setting. The tool then
 reads the counters with `gcov` and counts the lines of src/ that did not run. Only unit tests
 run those lines, or nothing does.
 
@@ -48,6 +48,11 @@ BASELINE = os.path.join(ROOT, "tools", "compared_coverage.json")
 SCHEMA = 1
 LARGEST = 10
 JOBS = 2
+PHYSICAL_GROOVE_OPTIONS = {
+    "creep_slot": [["--all-track-errors", "--creepage-groove-um", "250"],
+                   ["--all-track-errors", "--pollution-degree", "2"]],
+    "creep_notch": [["--all-track-errors", "--creepage-groove-um", "250"]],
+}
 
 
 class CoverageError(Exception):
@@ -66,8 +71,15 @@ def has_creepage_rule(board):
 
 def physical_creepage_options(board):
     """Physical-mode creepage runs for fixtures with a creepage rule (Lee's decision, 2026-12-27).
-    KiCad comparison stays strictly in --creepage-kicad mode."""
-    return [["--all-track-errors"]] if has_creepage_rule(board) else []
+    Test a 250 um override on creep_slot and creep_notch. Only creep_slot also tests
+    pollution degree 2. These runs do not change the options for KiCad comparisons."""
+    name = os.path.splitext(os.path.basename(board))[0]
+    if not has_creepage_rule(board):
+        if name in PHYSICAL_GROOVE_OPTIONS:
+            raise CoverageError(f"{name} needs a creepage rule for the physical groove runs")
+        return []
+    # Default physical model (uses the project's min_groove_width when set), plus CLI groove flags.
+    return [["--all-track-errors"]] + PHYSICAL_GROOVE_OPTIONS.get(name, [])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -123,7 +135,7 @@ def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
         bench.run_hyperdrc(binary, board, report, parity, runner=run)
         # KiCad JSON does not accept --timing. The severity comparison uses
         # the default track and creepage options on its fixtures.
-        options = [bench.KICAD_REPORT_OPTIONS + parity]
+        options = [bench.kicad_report_options(board) + parity]
         if os.path.splitext(os.path.basename(board))[0] in bench.SEVERITY_BOARDS:
             options.extend(args + ["--exit-code-violations"] for args in bench.SEVERITY_OPTIONS)
         options.extend(physical_creepage_options(board))

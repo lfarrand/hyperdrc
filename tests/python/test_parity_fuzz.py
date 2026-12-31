@@ -122,7 +122,7 @@ def before_footprint_checks(test):
     # rules or write schematic fields into existing footprints.
     return mock.patch.multiple(pf.Gen, microvia_classes=lambda self: None, with_schematic=lambda self: None,
                                assertion_rules=lambda self: None, disabled_layers=lambda self: None,
-                               pad_checks=lambda self: None)(test)
+                               pad_checks=lambda self: None, grooves=lambda self: None)(test)
 
 
 class GeneratorTests(Tmp):
@@ -133,6 +133,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_via_count(self):
         limits, severities = set(), set()
         for seed in range(0, 200, 8):
@@ -157,6 +158,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_tuning_profiles(self):
         severities, missing, gaps = set(), set(), set()
         for seed in range(3, 200, 8):
@@ -192,6 +194,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_diff_pair_gaps(self):
         gaps, limits = set(), set()
         for seed in range(0, 200, 8):
@@ -273,7 +276,7 @@ class GeneratorTests(Tmp):
         self.assertEqual(other.fixed, 8)
 
         def rest(c):        # a footprint's number counts the items before it
-            return [re.sub(r"\b([PQ])(\d+)\b", lambda m: "%s%d" % (m[1], int(m[2]) - c.fixed), i) for i in c.items[c.fixed:] + c.dru]
+            return [re.sub(r"\b(NT|[PQJLGFTEZ])(\d+)\b", lambda m: "%s%d" % (m[1], int(m[2]) - c.fixed), i) for i in c.items[c.fixed:] + c.dru]
         self.assertEqual(rest(case), rest(other))
 
     def test_covers_every_kind_of_item(self):
@@ -303,6 +306,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_schematics(self):
         """About a third of the boards have a schematic. Its symbols, with the footprints, make
         every kind of difference the parity checks look for, and agree often enough to show that
@@ -376,9 +380,57 @@ class GeneratorTests(Tmp):
         self.assertEqual(seen, {(k, w) for k in ("segment", "arc") for w in ("centre", "1 nm", "edge", "outside")}
                          | {"(remove_unused_layers yes)", "(padstack (mode custom)", "(padstack (mode front_inner_back)"})
 
+    def test_groove_widths(self):
+        # The board with and without the part that draws the grooves.
+        def plain(seed):
+            with mock.patch.object(pf.Gen, "grooves", lambda self: None):
+                return pf.generate(seed)
+        widths, kinds, sides, count = set(), set(), set(), 0
+        for seed in range(300):
+            case, before = pf.generate(seed), plain(seed)
+            width = case.project()["board"]["design_settings"]["rules"].get("min_groove_width")
+            self.assertNotIn("min_groove_width", before.rules)
+            if width is None:       # nothing else changes
+                self.assertEqual((case.pcb(), case.project(), case.dru_text()), (before.pcb(), before.project(), before.dru_text()))
+                continue
+            count += 1
+            widths.add(width)
+            self.assertFalse(any("(radius " in i for i in case.items[:case.fixed]), seed)
+            self.assertIn("(rule groove ", case.dru[-1])
+            self.assertNotIn("(net_tie_pad_groups ", case.pcb(), seed)
+            self.assertEqual(case.dru[:-1], before.dru)
+            new = "\n".join(i for i in case.items if i not in set(before.items))
+            kinds |= {k for k in ("(gr_rect ", "(gr_circle ", "(gr_line ", "np_thru_hole circle", "np_thru_hole oval") if k in new}
+            sides |= {k for k in ("(segment ", "(via ", " smd ", "\t(arc ") if k in new}
+            # A copper arc near a round wall is not fully checked: a board has the one or the other.
+            if any(i.startswith("\t(arc ") for i in case.items):
+                self.assertFalse({"(gr_circle ", "(gr_line ", "np_thru_hole"} & {k for k in ("(gr_circle ", "(gr_line ", "np_thru_hole") if k in new})
+        self.assertEqual(widths, {g / 1e6 for g in pf.GROOVE_NM})
+        self.assertEqual(len(kinds), 5)
+        self.assertEqual(len(sides), 4)
+        self.assertTrue(50 <= count <= 100, count)
+
+    def test_second_groove_starts_beyond_the_first(self):
+        # A 1 mm rectangle used to overlap the previous one on seed 51.
+        rects = re.findall(r'gr_rect \(start ([.\d]+) [.\d]+\) \(end ([.\d]+) ', pf.generate(51).pcb())
+        self.assertGreaterEqual(len(rects), 2)
+        self.assertAlmostEqual(float(rects[-1][0]) - float(rects[-2][1]), 0.25)
+
+    def test_seeds_of_earlier_nightly_runs_have_no_groove_width(self):
+        with open(os.path.join(ROOT, "tools", "parity_seeds.json"), encoding="utf-8") as f:
+            text = f.read()
+        stored = {int(s) for s in re.findall(r'"seed": (\d+)', text)}
+        self.assertTrue(stored)
+        nightly = [s for s in stored if s >= pf.NO_GROOVES.start]
+        self.assertTrue(nightly)
+        for seed in [312, 1506] + nightly + list(range(pf.NO_GROOVES.start, pf.NO_GROOVES.start + 40)) + [pf.NO_GROOVES.stop - 1]:
+            self.assertNotIn("min_groove_width", pf.generate(seed).rules)
+        self.assertTrue(any("min_groove_width" in pf.generate(s).rules for s in range(pf.NO_GROOVES.stop, pf.NO_GROOVES.stop + 40)))
+
     @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -431,6 +483,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @mock.patch.object(pf.Gen, "fields", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item but the faulty pads: the rest of the board is as before.
@@ -484,6 +537,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "fields", lambda self: None)
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -517,6 +571,7 @@ class GeneratorTests(Tmp):
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
 
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
@@ -554,6 +609,7 @@ class GeneratorTests(Tmp):
         self.assertEqual(nets, {"UA1", "UB1", "UC1", "UAB1", "UAC1", "U1", ""})
         self.assertEqual(at, {(k, s) for k in ("class", "board") for s in (-1, 0, 1)})
 
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
@@ -573,6 +629,7 @@ class GeneratorTests(Tmp):
         finally:
             pf.Gen.microvia_classes = real
 
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     def test_assertion_rules(self):
@@ -619,6 +676,7 @@ class GeneratorTests(Tmp):
                                 "A.Reference", "&&", "||", "!A.", "(severity warning)",
                                 "(severity exclusion)", "(layer "})
 
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     def test_items_on_disabled_layers(self):
         # About one board in seven has items on copper layers it does not use: every kind, and
@@ -654,6 +712,7 @@ class GeneratorTests(Tmp):
         self.assertLessEqual({"segment", "arc", "via", "zone", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve",
                               "gr_text", "gr_text_box", "property", "fp_text", "fp_text_box", "fp_line", "fp_poly", "pad"}, kinds)
 
+    @mock.patch.object(pf.Gen, "groove_rng", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     def test_faulty_pads_and_net_ties(self):
@@ -789,6 +848,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_length_rules(self):
         words = set()
         for seed in range(60):
@@ -807,6 +867,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_skew_rules(self):
         words = set()
         for seed in range(120):
@@ -847,6 +908,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_joined_copper_comes_last(self):
         # The motif for dangling items has its own random numbers and runs after the others, so
         # it adds to a seed's board and changes nothing else on it.
@@ -875,6 +937,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_texts(self):
         seen = set()
         for seed in range(40):
@@ -903,8 +966,10 @@ class GeneratorTests(Tmp):
         for seed in range(150):
             case = pf.generate(seed)
             graphics = []
-            for item in case.items[case.fixed:]:
-                node = bench.parse_sexpr(item)
+            # A slot can have several edge segments in one shrinkable item.
+            for node in bench.parse_sexpr(case.pcb()):
+                if not isinstance(node, list):
+                    continue
                 for g in [node] + [c for c in node if isinstance(c, list)]:
                     layers = (bench.child(g, "layer") or bench.child(g, "layers") or ["", ""])[1:] if g[0][:3] in ("gr_", "fp_") else []
                     if any(n.endswith(".Cu") for n in layers):
@@ -1045,6 +1110,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_pair_rules(self):
         # About a third of the boards have rules with the 'A' and 'B' forms and the old function
         # names, and the pours and courtyards they are about, after everything else.
@@ -1081,6 +1147,16 @@ class GeneratorTests(Tmp):
         self.assertTrue(case.exclusions())
         self.assertEqual(project["board"]["design_settings"]["drc_exclusions"], case.exclusions())
 
+    def test_groove_with_pair_rules_fields_classes_and_exclusions(self):
+        for seed in (103, 181):
+            case = pf.generate(seed)
+            self.assertIn("min_groove_width", case.rules)
+            self.assertTrue(case.dru[-1].startswith("(rule groove "))
+            self.assertTrue(any(rule.startswith("(rule p1 ") for rule in case.dru))
+            self.assertTrue(any(rule.startswith("(rule f") for rule in case.dru))
+            self.assertTrue(case.class_assignments)
+            self.assertTrue(case.exclusions())
+
     @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
     @mock.patch.object(pf.Gen, "from_to", lambda self: None)
     @mock.patch.object(pf.Gen, "skew_rule", lambda self: None)
@@ -1101,6 +1177,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
+    @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_fields(self):
         with mock.patch.object(pf.Gen, "fields", lambda self: None):
             before = [pf.generate(s) for s in range(100)]
@@ -1366,6 +1443,34 @@ class GeneratorTests(Tmp):
         nets = [int(m.group(1)) for it in g.c.items for m in [re.search(r'\(net (\d+)\)', it)] if m]
         self.assertEqual(len(nets), 2)
         self.assertIn(0, nets)
+
+    def test_first_mixed_joint_keeps_both_nets(self):
+        for seed, pair, expected in (
+            (103941488, ("3c63817c", "479c330e"), ["N2", "HV2"]),
+            (104085100, ("0e71dad7", "074dbdf2"), ["HV2", "N3"]),
+            (104085100, ("8644bc6a", "1dd076e5"), ["N4", ""]),
+        ):
+            case = pf.generate(seed)
+            items = [next(i for i in case.items if uid in i) for uid in pair]
+            nets = [case.nets[int(bench.child(bench.parse_sexpr(i), "net")[1])] for i in items]
+            self.assertEqual(nets, expected, (seed, pair))
+
+    def test_mixed_joint_cap_preserves_random_draws(self):
+        # Seed 103978455 draws more joints after the second mixed pair.
+        capped, original = pf.Gen(103978455), pf.Gen(103978455)
+        original.padless_net2 = lambda n1, n2, touching: n2
+        for gen in (capped, original):
+            # Keep the net codes stable even if a net loses its only track.
+            for name in gen.netnames:
+                gen.c.net(name)
+            gen.shape_rules()
+        self.assertEqual(capped.shape.getstate(), original.shape.getstate())
+        self.assertEqual(capped.r.getstate(), original.r.getstate())
+        self.assertEqual(len(capped.c.items), len(original.c.items))
+        changes = [(a, b) for a, b in zip(capped.c.items, original.c.items) if a != b]
+        self.assertEqual(len(changes), 1)
+        after, before = changes[0]
+        self.assertEqual(after, before.replace("(net %d)" % original.c.net("D_N"), "(net 0)"))
 
     def test_outline_faults_round_rect_is_unfilled(self):
         g = pf.Gen(43)
@@ -1637,6 +1742,28 @@ class CheckBoardTests(Tmp):
         self.assertNotIn("--save-board", tools.calls[2])
         self.assertEqual(tools.calls[2][-1], self.board)
         self.assertEqual(len(tools.calls), 3)
+
+    def test_a_groove_width_turns_on_kicads_option(self):
+        seed = next(s for s in range(50) if "min_groove_width" in pf.generate(s).rules)
+        board = pf.generate(seed).write(os.path.join(self.tmp, "g"))
+        seen = []
+
+        def runner(cmd, **kw):
+            if cmd[0] == "kicad-cli" and cmd[1] == "pcb":
+                home = kw["env"]["KICAD_CONFIG_HOME"]
+                with open(os.path.join(home, "10.0", "kicad_advanced"), encoding="utf-8") as f:
+                    seen.append((home, f.read(), kw["env"].get("GLIBC_TUNABLES")))
+            return tools(cmd, **kw)
+        tools = FakeTools()
+        self.assertEqual(pf.check_board(board, "hd", "kicad-cli", False, runner)["status"], "ok")
+        hd_call = next(c for c in tools.calls if c[0] == "hd")
+        self.assertIn("--creepage-kicad-groove", hd_call)
+        self.assertNotIn("--creepage-kicad", hd_call)
+        # KiCad's reruns have the option too, with the allocator's setting.
+        self.assertIsNotNone(pf.kicad_variant(board, {"violations": []}, "kicad-cli", runner))
+        self.assertEqual([s[1] for s in seen], ["EnableCreepageSlot=1\n"] * 2)
+        self.assertEqual(seen[1][2], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertFalse(any(os.path.exists(s[0]) for s in seen))       # removed after
 
     def test_kicads_report_from_before_the_save_is_not_used(self):
         # Seed 104042263: KiCad's finding on the board in memory is not one on the saved file.
@@ -1995,7 +2122,7 @@ class KicadVariesTests(Tmp):
 
     def test_the_variants_change_the_length_and_the_allocator(self):
         lengths = [n for n, _ in pf.VARIANTS]
-        self.assertEqual(lengths, sorted(set(lengths)))
+        self.assertEqual(lengths, sorted(lengths))
         self.assertLess(lengths[-1], 255)                       # a name a file system takes
         self.assertEqual({s.get("tcache_count") for _, s in pf.VARIANTS}, {None, 0, 1, 2})
         self.assertEqual({s.get("mxfast") for _, s in pf.VARIANTS}, {None, 0})
@@ -2009,18 +2136,25 @@ class KicadVariesTests(Tmp):
             self.assertIsNone(pf.kicad_variant(board, self.NOTHING, "kicad-cli", runner))
             self.assertEqual(os.environ["GLIBC_TUNABLES"], "set.outside=1")
         self.assertEqual(len(envs), len(pf.VARIANTS))
-        tunables = {length: env["GLIBC_TUNABLES"] for length, env in zip(lengths, envs)}
-        self.assertEqual(tunables[1], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
-        self.assertEqual(tunables[2], "set.outside=1")
-        self.assertEqual(tunables[4], "glibc.malloc.top_pad=0:glibc.malloc.trim_threshold=0")
-        self.assertEqual(tunables[5], "glibc.malloc.tcache_count=1:glibc.malloc.trim_threshold=0")
-        self.assertEqual(tunables[6], "set.outside=1")
-        self.assertEqual(tunables[8], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=16384")
-        self.assertEqual(tunables[10], "glibc.malloc.tcache_count=1")
-        self.assertEqual(tunables[12], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=128")
-        self.assertEqual(tunables[49], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=4096")
-        self.assertEqual(tunables[15], "glibc.malloc.tcache_count=0")
-        self.assertEqual(tunables[45], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        tunables = {}
+        for length, env in zip(lengths, envs):
+            tunables.setdefault(length, []).append(env["GLIBC_TUNABLES"])
+        for values in tunables.values():
+            self.assertEqual(len(values), len(set(values)))
+        self.assertEqual(tunables[1][0], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertEqual(tunables[2][0], "set.outside=1")
+        self.assertEqual(tunables[4][0], "glibc.malloc.top_pad=0:glibc.malloc.trim_threshold=0")
+        self.assertEqual(tunables[5][0], "glibc.malloc.tcache_count=1:glibc.malloc.trim_threshold=0")
+        self.assertEqual(tunables[6][0], "set.outside=1")
+        self.assertEqual(tunables[8][0], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=16384")
+        self.assertEqual(tunables[10][0], "glibc.malloc.tcache_count=1")
+        self.assertEqual(tunables[12][0], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=128")
+        self.assertEqual(tunables[49][0], "glibc.malloc.tcache_count=1:glibc.malloc.mmap_threshold=4096")
+        self.assertEqual(tunables[15][0], "glibc.malloc.tcache_count=0")
+        self.assertEqual(tunables[45][0], "glibc.malloc.tcache_count=0:glibc.malloc.mxfast=0")
+        self.assertEqual(tunables[8][1], "set.outside=1")
+        self.assertEqual(tunables[12][1], "set.outside=1")
+        self.assertEqual(tunables[49][1], "glibc.malloc.tcache_count=2")
 
     def test_a_severity_difference_is_not_a_match(self):
         pair = segment_uuids(pf.generate(1).pcb())[:2]

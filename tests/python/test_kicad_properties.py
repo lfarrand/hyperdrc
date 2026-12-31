@@ -82,8 +82,10 @@ class PropertyTests(unittest.TestCase):
                 before = parity_fuzz.generate(seed)
             after = parity_fuzz.generate(seed)
             self.assertEqual(before.items, after.items)
-            self.assertEqual(before.dru, after.dru[:len(before.dru)])
-            rules.update(after.dru[len(before.dru):])
+            # A groove rule can follow either kind of property rule.
+            prefixes = ("(rule property ", "(rule arc_ends ")
+            self.assertEqual(before.dru, [r for r in after.dru if not r.startswith(prefixes)])
+            rules.update(r for r in after.dru if r.startswith(prefixes))
         arcs = {rule for rule in rules if rule.startswith("(rule arc_ends ")}
         self.assertEqual(len(arcs), 8)
         self.assertTrue(all("(layer outer)" in rule and "(constraint disallow graphic)" in rule for rule in arcs))
