@@ -746,6 +746,33 @@ TEST_CASE("a filled circle's stroke is part of the annular ring", "[drc][pads][h
     CHECK(solid_radius(c, d) == 1000000);
 }
 
+TEST_CASE("custom pad annular widths use the fractured polygon in board coordinates", "[drc][pads][holes]") {
+    const auto folder = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto slot = load_board(folder / "annular_pad_holes.kicad_pcb");
+    const auto& a = slot.pads.at(0);
+    // KiCad measures from the split point at (74650000, 14750874).
+    CHECK(pad_annulus(a, a.geoms.at(0), 5000) == 75239);
+    const auto rotated = load_board(folder / "annular_pad_rotation.kicad_pcb");
+    const auto& b = rotated.pads.at(0);
+    CHECK(pad_annulus(b, b.geoms.at(0), 5000) == 100000);
+    auto invalid = b.geoms.at(0);
+    invalid.anchor = PadShapeKind::Circle;
+    invalid.size.x = -100;
+    CHECK_FALSE(pad_annulus(b, invalid, 5000));
+    invalid.size.x = 100000;
+    CHECK_FALSE(pad_annulus(b, invalid, 3e9));
+    Rules r = rules0();
+    r.min_annular = 100000;
+    DrcOptions opt;
+    opt.checks = CheckSet{};
+    opt.checks.add(vt::kAnnular);
+    CHECK(run_drc(rotated, r, opt).violations.empty());
+    r.min_annular += 1;
+    const auto result = run_drc(rotated, r, opt);
+    REQUIRE(result.violations.size() == 1);
+    CHECK(result.violations[0].actual == 100000);
+}
+
 TEST_CASE("pad_annulus matches KiCad 10.0.9 slow-path integer arithmetic", "[drc][pads][holes]") {
     Pcb p;
     p.raw(fp("T1", 35, 15,

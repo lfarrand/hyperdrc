@@ -18,7 +18,9 @@ const std::vector<Check>& all_checks() {
         {vt::kAnnular, kNetItems},
         {vt::kAssertion, kAll},
         {vt::kClearance, kNetItems | kZoneFills},
+        {vt::kConnectionWidth, kNetItems | kZoneFills},
         {vt::kEdgeClearance, kNetItems | kZoneFills | kOutline},
+        {vt::kCopperSliver, kNetItems | kZoneFills | kText},
         {vt::kCourtyardsOverlap, kNetItems | kCourtyards},
         {vt::kCreepage, kNetItems | kZoneFills | kOutline | kText},
         {vt::kDiffPairGap, kNetItems | kZoneFills | kText},
@@ -73,6 +75,7 @@ const std::vector<Check>& all_checks() {
         {vt::kUnconnected, kNetItems | kZoneFills | kText},
         {vt::kViaDangling, kNetItems | kZoneFills | kText},
         {vt::kViaDiameter, kNetItems},
+        {vt::kZonesIntersect, kNetItems},
     };
     return table;
 }

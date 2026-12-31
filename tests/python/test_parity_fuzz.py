@@ -122,7 +122,9 @@ def before_footprint_checks(test):
     # rules or write schematic fields into existing footprints.
     return mock.patch.multiple(pf.Gen, microvia_classes=lambda self: None, with_schematic=lambda self: None,
                                assertion_rules=lambda self: None, disabled_layers=lambda self: None,
-                               pad_checks=lambda self: None, grooves=lambda self: None)(test)
+                               pad_checks=lambda self: None, grooves=lambda self: None,
+                               m_sliver=lambda self: None, zone_pairs=lambda self: None,
+                               connection_width=lambda self: None)(test)
 
 
 class GeneratorTests(Tmp):
@@ -134,6 +136,9 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     def test_via_count(self):
         limits, severities = set(), set()
         for seed in range(0, 200, 8):
@@ -216,6 +221,17 @@ class GeneratorTests(Tmp):
         self.assertTrue(min(gaps) < 349500 and max(gaps) > 650500)
         self.assertTrue({"0.999999mm", "1mm", "1.000001mm", "3.999999mm"} <= limits)
         self.assertNotIn("constraint diff_pair_gap", pf.generate(1).dru_text())
+    def test_slivers(self):
+        drawings = []
+        for seed in range(100):
+            gen = pf.Gen(seed)
+            for item in gen.build().items:
+                if item.startswith("\t(gr_poly ") and "(stroke (width 0) (type default)) (fill yes)" in item:
+                    self.assertFalse(gen.creepage)
+                    drawings.append(item)
+        self.assertGreater(len(drawings), 10)
+        self.assertTrue(any('layer "F.Cu"' in item for item in drawings))
+        self.assertTrue(any('layer "B.Cu"' in item for item in drawings))
 
     def test_deterministic_per_seed(self):
         for seed in (0, 1, 17, 123456):
@@ -307,6 +323,9 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     def test_schematics(self):
         """About a third of the boards have a schematic. Its symbols, with the footprints, make
         every kind of difference the parity checks look for, and agree often enough to show that
@@ -430,6 +449,54 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
+    def test_connection_width(self):
+        deltas = set()
+        for seed in range(150):
+            case = pf.generate(seed)
+            if "min_connection" not in case.rules:
+                continue
+            self.assertIn("JNECK", case.items[-2])
+            track = bench.parse_sexpr(case.items[-1])
+            self.assertEqual(track[0], "segment")
+            width = float(bench.child(track, "width")[1])
+            deltas.add(round((case.rules["min_connection"] - width) * 1e6) - 12000)
+        self.assertEqual(deltas, {-1, 0, 1, 10000})
+
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "pad_generator", lambda self: None)
+    def test_zone_pairs(self):
+        # About a third of the boards have pairs of zones whose outlines overlap, touch or just
+        # miss: the last items, so the rest of the board does not depend on them.
+        with_pairs, seen = 0, set()
+        for seed in range(150):
+            gen = pf.Gen(seed)
+            gen.zone_pairs = lambda: None
+            plain = gen.build()
+            case = pf.generate(seed)
+            self.assertEqual(case.items[:len(plain.items)], plain.items)
+            self.assertEqual((case.dru, case.rules), (plain.dru, plain.rules))
+            pairs = case.items[len(plain.items):]
+            self.assertEqual(len(pairs) % 2, 0)
+            self.assertLessEqual(len(pairs), 6)
+            if not pairs:
+                continue
+            with_pairs += 1
+            self.assertTrue(case.zones)
+            for a, b in zip(pairs[::2], pairs[1::2]):
+                za, zb = bench.parse_sexpr(a), bench.parse_sexpr(b)
+                same = [bench.child(za, k) == bench.child(zb, k) for k in ("net", "priority", "layers")]
+                seen.add(("net", same[0]))
+                seen.add(("priority", same[1]))
+                seen.add(("layers", same[2]))
+                seen.add(("arc", "(arc " in a))
+                seen.add(("hole", a.count("(polygon ") > 1))
+        self.assertGreater(with_pairs, 30)
+        self.assertLess(with_pairs, 75)
+        self.assertEqual(len(seen), 10)          # each of the five both ways
+
+    @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
+    @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
@@ -484,6 +551,9 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @mock.patch.object(pf.Gen, "fields", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item but the faulty pads: the rest of the board is as before.
@@ -538,6 +608,9 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "shape_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -572,6 +645,9 @@ class GeneratorTests(Tmp):
         self.assertGreater(inside, 0)
 
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
@@ -610,6 +686,9 @@ class GeneratorTests(Tmp):
         self.assertEqual(at, {(k, s) for k in ("class", "board") for s in (-1, 0, 1)})
 
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
@@ -713,6 +792,9 @@ class GeneratorTests(Tmp):
                               "gr_text", "gr_text_box", "property", "fp_text", "fp_text_box", "fp_line", "fp_poly", "pad"}, kinds)
 
     @mock.patch.object(pf.Gen, "groove_rng", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     def test_faulty_pads_and_net_ties(self):
@@ -799,7 +881,7 @@ class GeneratorTests(Tmp):
                                                      "isolated_copper", "starved_thermal", "skew_out_of_range",
                                                      "diff_pair_gap_out_of_range", "tuning_profile_track_geometries",
                                                      bench.UNCOUPLED, "courtyards_overlap", "missing_courtyard", "malformed_courtyard",
-                                                     "pth_inside_courtyard", "npth_inside_courtyard"})
+                                                     "pth_inside_courtyard", "npth_inside_courtyard", "copper_sliver"})
             severities.update(c.severities.values())
             for rule in c.dru:
                 if "via_dangling" in rule:
@@ -1105,6 +1187,9 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "microvia_classes", lambda self: None)
     @mock.patch.object(pf.Gen, "with_schematic", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
@@ -1170,6 +1255,9 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "microvia_classes", lambda self: None)
@@ -1867,6 +1955,9 @@ class CheckBoardTests(Tmp):
                        {"stats": {"track_joints_unchecked": 1}}, {"stats": {"track_lengths_unchecked": 1}},
                        {"stats": {"annular_widths_unchecked": 1}}, {"stats": {"net_lengths_unchecked": 1}},
                        {"stats": {"pads_not_checked": 1}}, {"stats": {"net_ties_not_checked": 1}},
+                       {"stats": {"zone_pairs_unchecked": 1}},
+                       {"stats": {"connection_width_unchecked": 1}},
+                       {"stats": {"sliver_layers_unchecked": 1}},
                        {"complete": False, "notes": ["outline graphic 'gr_curve' skipped: missing points"]},
                        {"complete": False}, {"complete": None}, {"complete": "false"}):
             tools = FakeTools(hd_rc=2)

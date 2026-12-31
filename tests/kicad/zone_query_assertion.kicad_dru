@@ -1,0 +1,2 @@
+(version 1)
+(rule outside (condition "A.Type == 'Zone'") (constraint assertion "!A.intersectsArea('area*')"))

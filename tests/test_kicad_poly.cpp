@@ -10,6 +10,7 @@
 #include <random>
 
 #include "../src/kicad_poly.hpp"
+#include "hd/polyset.hpp"
 
 using namespace hd;
 using namespace hd::kicad_poly;
@@ -19,6 +20,23 @@ namespace {
 
 Ring box(double x0, double y0, double x1, double y1, int group = 0, bool hole = false) {
     return {{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, hole, group};
+}
+
+// Feed the same fractured outlines to the annular width tests as a custom pad.
+Rings fractured(const Rings& rings) {
+    PolySet paths;
+    for (const auto& ring : rings) {
+        polyset::Ring path;
+        for (Vec v : ring.pts) path.push_back({static_cast<int>(v.x), static_cast<int>(v.y)});
+        if (ring.hole) paths.back().holes.push_back(std::move(path));
+        else paths.push_back({std::move(path), {}});
+    }
+    Rings result;
+    for (const auto& path : polyset::fracture(std::move(paths))) {
+        auto& pts = result.emplace_back().pts;
+        for (auto v : path) pts.push_back({double(v.x), double(v.y)});
+    }
+    return result;
 }
 
 // The nearest and the farthest distance of a polygon's edges from a point.
@@ -386,11 +404,11 @@ TEST_CASE("kicad_poly: the sides of a union, and the ring round a hole", "[kicad
     CHECK(annulus(square, {100, 0}, {100, 0}, 600) == Approx(300));
     CHECK(annulus(square, {-200, 0}, {200, 0}, 600) == Approx(200));
     CHECK(annulus(square, {0, 0}, {0, 0}, 1300) == Approx(300));  // the hole comes out on every side
-    CHECK(annulus({square[0], box(300, -10, 320, 10, 0, true)}, {0, 0}, {0, 0}, 600) == Approx(280));
+    CHECK(annulus(fractured({square[0], box(300, -10, 320, 10, 0, true)}), {0, 0}, {0, 0}, 600) == Approx(280));
     // The cut that joins a hole to the outline is a side too: here from (0, 1000) to (3000, 1000).
     const Rings holed{box(0, 0, 8000, 5000), box(3000, 1000, 5000, 1500, 0, true)};
-    CHECK(annulus(holed, {1500, 2000}, {1500, 2000}, 500) == Approx(0));
-    CHECK(annulus(holed, {1500, 2600}, {1500, 2600}, 1000) == Approx(100));
+    CHECK(annulus(fractured(holed), {1500, 2000}, {1500, 2000}, 500) == Approx(0));
+    CHECK(annulus(fractured(holed), {1500, 2600}, {1500, 2600}, 1000) == Approx(100));
     // One polygon is not joined with itself: a trapezoid that crosses itself keeps its long sides
     // (kicad-cli gives 0.2650 mm for a pad with these corners and a 1 mm hole).
     const Rings crossed{{{{-765000, -745000}, {765000, 245000}, {765000, -245000}, {-765000, 745000}}, false, 0}};
@@ -401,7 +419,20 @@ TEST_CASE("kicad_poly: the cut from a hole to the outline", "[kicad_poly]") {
     using Cuts = std::vector<std::pair<std::pair<double, double>, std::pair<double, double>>>;
     auto cuts = [](const Rings& r) {
         Cuts out;
-        for (const auto& [p, q] : Region(r).cuts()) out.push_back({{p.x, p.y}, {q.x, q.y}});
+        // Each cut occurs twice in the same outline, in opposite directions.
+        for (const auto& ring : fractured(r)) {
+            const auto& pts = ring.pts;
+            for (std::size_t i = 0; i < pts.size(); ++i) {
+                const Vec p = pts[i], q = pts[(i + 1) % pts.size()];
+                if (p.y != q.y || p.x >= q.x) continue;
+                for (std::size_t j = 0; j < pts.size(); ++j) {
+                    const Vec a = pts[j], b = pts[(j + 1) % pts.size()];
+                    if (a.x == q.x && a.y == q.y && b.x == p.x && b.y == p.y)
+                        out.push_back({{p.x, p.y}, {q.x, q.y}});
+                }
+            }
+        }
+        std::sort(out.begin(), out.end());
         return out;
     };
     const Ring out = box(0, 0, 100, 100);

@@ -119,6 +119,20 @@ class CheckReportTests(unittest.TestCase):
             lf = dict(f, type=kind, description="Track length out of range (rule 'r' max length 5.0000 mm; actual 6.0000 mm)")
             self.assertEqual(self.same([lf], [dict(lf, items=lf["items"][::-1])]), (1, []))
 
+    def test_uncoupled_witness_order_is_fixed_only_between_nets(self):
+        f = finding(bench.UNCOUPLED)
+        def reversed_items():
+            return dict(f, items=f["items"][::-1])
+        self.assertTrue(self.same([f], [reversed_items()])[1])
+        f["items"][0]["description"] = "Track [D[0]+] on F.Cu"
+        f["items"][1]["description"] = "Track [D[1]+] on F.Cu"
+        self.assertTrue(self.same([f], [reversed_items()])[1])
+        f["items"][1]["description"] = "Track [D[0]+] on B.Cu"
+        self.assertEqual(self.same([f], [reversed_items()]), (1, []))
+        moved = copy.deepcopy(reversed_items())
+        moved["items"][0]["pos"]["x"] += 1
+        self.assertTrue(self.same([f], [moved])[1])
+
     def test_different(self):
         f = finding()
         for change in (dict(severity="warning"), dict(description="Clearance violation (rule 'x' clearance 0.2000 mm; actual 0.1000 mm)"),
@@ -131,6 +145,23 @@ class CheckReportTests(unittest.TestCase):
         other = report(f)
         other["kicad_version"] = "10.0.8"
         self.assertIn("kicad_version", check_report.differences(report(f), other)[1][0])
+
+    def test_leftover_item_mismatches_are_reported(self):
+        # Footprint-zone item count mismatch on zones_intersect must not be silently skipped.
+        zi_one = finding("zones_intersect", (1,), "Copper zones intersect (intersecting zones must have distinct priorities)")
+        zi_two = finding("zones_intersect", (1, 2), "Copper zones intersect (intersecting zones must have distinct priorities)")
+        zi_none = finding("zones_intersect", (), "Copper zones intersect (intersecting zones must have distinct priorities)")
+        self.assertEqual((1, 1), (lambda r: (r[0], len(r[1])))(self.same([zi_one], [zi_two])))
+        self.assertEqual((1, 1), (lambda r: (r[0], len(r[1])))(self.same([zi_none], [zi_two])))
+        self.assertEqual(self.same([zi_none], [zi_none]), (1, []))
+        # connection_width picks 2 of N witnesses from an unordered_set: match severity & description.
+        cw_a = finding("connection_width", (1, 2),
+                       "Copper connection too narrow (board setup constraints minimum connection width 0.2000 mm; actual 0.1200 mm) (B.Cu)")
+        cw_b = finding("connection_width", (1, 3),
+                       "Copper connection too narrow (board setup constraints minimum connection width 0.2000 mm; actual 0.1200 mm) (B.Cu)")
+        self.assertEqual(self.same([cw_a], [cw_b]), (1, []))
+        cw_bad = dict(cw_b, severity="warning")
+        self.assertEqual((1, 1), (lambda r: (r[0], len(r[1])))(self.same([cw_a], [cw_bad])))
 
     def test_creepage_items_are_not_compared(self):
         a = finding("creepage", (1, 2), "Creepage violation (rule 'c' creepage 3.0000 mm; actual 1.0000 mm)")
@@ -188,6 +219,21 @@ class CheckReportTests(unittest.TestCase):
                 rc = check_report.main(["--hyperdrc", "hd", tmp, os.path.join(tmp, "b.kicad_pcb")], runner=runner)
             self._last_cmd = seen_cmd
             return rc, out.getvalue(), err.getvalue()
+
+    def test_baseline_results(self):
+        tip = dict(finding("copper_sliver", ()), excluded=True)
+        ref = report(tip, tip)
+        result = dict(ruleId="copper_sliver", level="error", suppressions=[{}], baselineState="unchanged")
+        def check(*items):
+            check_report.check_baseline(ref, {"runs": [{"results": list(items)}]})
+        check(result, result)
+        for changed in (dict(level="warning"), dict(suppressions=[]), dict(baselineState="new"), dict(ruleId="other")):
+            with self.assertRaises(ValueError):
+                check(result, dict(result, **changed))
+        with self.assertRaises(ValueError):
+            check(result)
+        with self.assertRaises(ValueError):
+            check({})
 
     def test_main(self):
         good = report(finding())
@@ -270,6 +316,22 @@ class HyperdrcReportTests(unittest.TestCase):
             text = self.make(board, "kicad-report", ["--severity-" + flag])
             self.assertIn("** Found %d DRC violations **" % len(selected), text)
             self.assertEqual("(excluded)" in text, "exclusion" in selected)
+
+    def test_baseline_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boards = []
+            for name in bench.BASELINE_BOARDS:
+                board = os.path.join(ROOT, "tests", "kicad", name + ".kicad_pcb")
+                boards.append(board)
+                bench.run_hyperdrc(HD_BIN, board, os.path.join(tmp, name + ".hyperdrc.json"))
+                data = self.make(board, extra=["--severity-all", "--all-track-errors", "--creepage-kicad"])
+                with open(os.path.join(tmp, name + ".kicad.json"), "w", encoding="utf-8") as f:
+                    f.write(data)
+            args = ["--hyperdrc", HD_BIN, tmp] + boards
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(check_report.main(args), 0)
+                os.remove(os.path.join(tmp, bench.BASELINE_BOARDS[0] + ".hyperdrc.json"))
+                self.assertEqual(check_report.main(args), 2)
 
     def test_hole_clearance_item_order(self):
         # KiCad 10.0.9 names copper first. Check the pad pair, the slot and

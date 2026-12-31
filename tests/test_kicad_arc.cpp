@@ -345,3 +345,17 @@ TEST_CASE("kicad arc: a point turned about a centre", "[kicad_arc][groove]") {
     CHECK(same(kicad_turn({15, 5}, {5, 5}, 0), {15, 5}));
     CHECK(same(kicad_turn({1000, 0}, {0, 0}, 30), {866, 500}));
 }
+
+TEST_CASE("A neck uses the two turns of PCB_ARC::HitTest", "[kicad_arc][connection_width]") {
+    // KiCad 10.0.9, seeds 104062493 and 104062741. Each arc turns -90 degrees
+    // for a hit test, although the copper polygon runs through the mid point.
+    const Vec a{55169879, 54610837}, m{55414692, 54908691}, b{54610837, 54830121};
+    CHECK_FALSE(kicad_arc_hit(a, m, b, {54806382, 55066157}, 261999));
+    CHECK_FALSE(kicad_arc_hit({34814926, 24617829}, {35200399, 24625638}, {34617829, 25185074},
+                              {35058480, 24803926}, 272000));
+    CHECK(kicad_arc_hit(a, m, b, a, 0));
+    CHECK(kicad_arc_hit(b, m, a, b, 0));
+    CHECK(kicad_arc_hit(a, m, b, {55000000, 54575800}, 1000));
+    CHECK(kicad_arc_hit(b, m, a, {55000000, 54575800}, 1000));
+    CHECK_FALSE(kicad_arc_hit(a, m, b, {55000000, 55000000}, 1000));
+}

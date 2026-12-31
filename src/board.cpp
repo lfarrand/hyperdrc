@@ -38,6 +38,8 @@
 #include "parallel.hpp"
 #include "scan.hpp"
 #include "sexpr_parallel.hpp"
+#include "sliver.hpp"
+#include "zone_outline.hpp"
 
 namespace hd {
 
@@ -409,6 +411,102 @@ struct SimpleFields {
         if (key == "at") return placement() && text.empty();
         return take(key == "uuid" ? "(uuid " : "(layer ") && quoted(value) && take(")") && text.empty();
     }
+
+    // Standard hidden non-copper, non-Edge.Cuts footprint (property "Name" "Value" ...).
+    // Fast single-pass scan: requires pure ASCII with no escapes, a single standard silk/fab
+    // layer, (hide yes), and balanced simple sublists so invalid/special forms stay on the full parser.
+    bool hidden_property() {
+        const char* const d = text.data();
+        const std::size_t n = text.size();
+        if (n < 28 || std::memcmp(d, "(property ", 10) != 0) return false;
+        std::size_t p = 10;
+        auto skip_ws = [&] {
+            while (p < n && static_cast<unsigned char>(d[p]) <= ' ' && scan::is_space(d[p])) ++p;
+        };
+        auto skip_quoted = [&]() -> bool {
+            skip_ws();
+            if (p >= n || d[p] != '"') return false;
+            ++p;
+            while (p < n) {
+                const unsigned char ch = static_cast<unsigned char>(d[p++]);
+                if (ch == '"') return true;
+                if (ch >= 0x80 || ch == '\\') return false;
+            }
+            return false;
+        };
+        skip_ws();
+        const auto name = p;
+        if (!skip_quoted()) return false;
+        // KiCad 6 and 7 store the sheet name in this property.
+        const auto key = text.substr(name, p - name);
+        if (key == "\"Sheetname\"" || key == "\"Sheet name\"" || !skip_quoted()) return false;
+        std::size_t string_end = p;
+        bool saw_layer = false, saw_hide = false, effects = false;
+        int depth = 1;
+        static constexpr auto kPropCls = [] {
+            std::array<std::uint8_t, 256> t{};
+            for (int i = 0x80; i < 256; ++i) t[static_cast<std::size_t>(i)] = 4;
+            t['\\'] = 4;
+            t['('] = 1;
+            t[')'] = 2;
+            t['"'] = 3;
+            return t;
+        }();
+        while (p < n) {
+            while (p < n && kPropCls[static_cast<unsigned char>(d[p])] == 0) ++p;
+            if (p >= n) break;
+            const std::uint8_t cls = kPropCls[static_cast<unsigned char>(d[p])];
+            if (cls == 4) return false;
+            if (cls == 1) {
+                const std::size_t rem = n - p;
+                if (depth == 1) {
+                    effects = rem > 8 && std::memcmp(d + p, "(effects", 8) == 0 &&
+                              (scan::is_space(d[p + 8]) || d[p + 8] == '(');
+                    if (rem >= 14 && std::memcmp(d + p, "(layer \"", 8) == 0) {
+                        if (saw_layer) return false;
+                        const std::size_t ls = p + 8;
+                        if (rem >= 15 && (std::memcmp(d + ls, "F.Fab\")", 7) == 0 || std::memcmp(d + ls, "B.Fab\")", 7) == 0)) {
+                            p = ls + 7;
+                            saw_layer = true;
+                            continue;
+                        }
+                        if (rem >= 17 && (std::memcmp(d + ls, "F.SilkS\")", 9) == 0 || std::memcmp(d + ls, "B.SilkS\")", 9) == 0)) {
+                            p = ls + 9;
+                            saw_layer = true;
+                            continue;
+                        }
+                        return false;
+                    }
+                    if (rem >= 7 && std::memcmp(d + p, "(layers", 7) == 0) return false;
+                }
+                if (rem >= 5 && std::memcmp(d + p, "(hide", 5) == 0) {
+                    if ((depth == 1 || (depth == 2 && effects)) && rem >= 10 && std::memcmp(d + p, "(hide yes)", 10) == 0) {
+                        p += 10;
+                        saw_hide = true;
+                        continue;
+                    }
+                    return false;
+                }
+                if (rem >= 6 && std::memcmp(d + p, "(layer", 6) == 0) return false;
+                if (rem >= 2 && scan::is_space(d[p + 1])) return false;
+                ++depth;
+                ++p;
+            } else if (cls == 2) {
+                ++p;
+                if (--depth == 0) return saw_layer && saw_hide && p == n;
+            } else {  // cls == 3 ('"')
+                if (!scan::starts_string(d, p, string_end)) return false;
+                ++p;
+                while (p < n) {
+                    const std::uint8_t qc = kPropCls[static_cast<unsigned char>(d[p++])];
+                    if (qc == 3) break;
+                    if (qc == 4) return false;
+                }
+                string_end = p;
+            }
+        }
+        return false;
+    }
 };
 
 // Store indices because zones and their fills can move as the board grows.
@@ -475,14 +573,19 @@ public:
             if (!c.is_list) continue;
             const std::string& h = c.head();
             if (!board_item_kind(h)) unknown_kind(c, "");
-            else if (c.skipped) continue;  // skipped: a kind that was not asked for
-            else if (h == "segment") read_segment(c);
+            else if (c.skipped) {
+                if (h == "segment" && (b_.read & reads::kTracks)) read_segment(c);
+                continue;  // skipped: a kind that was not asked for (or fast-parsed segment)
+            } else if (h == "segment") read_segment(c);
             else if (h == "arc") read_arc(c);
             else if (h == "via") read_via(c);
             else if (h == "gr_line" || h == "gr_arc" || h == "gr_circle" || h == "gr_rect" || h == "gr_poly" || h == "gr_curve") read_graphic(c);
             else if (h == "gr_text" || h == "gr_text_box") {
                 read_text_layer(c);
-                if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) unread("text", c.line, reads::kText);
+                if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) {
+                    unread("text", c.line, reads::kText);
+                    if (!hidden(c)) skip_slivers_of(c, true);
+                }
                 if (b_.read & reads::kText) read_text(c, -1, Placement{});
             } else if (unchecked_kind(h)) {
                 read_text_layer(c);
@@ -985,7 +1088,194 @@ private:
         b_.disabled_items.push_back({n.head(), std::move(label), layer, at, std::move(uuid), n.line, unnamed, footprint, net, std::move(text), std::move(fld)});
     }
 
+    static inline CoordStatus parse_coord_ptr(const char*& cur, const char* end, double& nm) {
+        while (cur < end && static_cast<unsigned char>(*cur) <= ' ' &&
+               (*cur == ' ' || *cur == '\t' || *cur == '\n' || *cur == '\r'))
+            ++cur;
+        const char* const s0 = cur;
+        if (cur >= end) return CoordStatus::Invalid;
+        const bool neg = *cur == '-';
+        if (neg || *cur == '+') ++cur;
+        const char* const d0 = cur;
+        std::uint64_t val = 0;
+        while (cur < end) {
+            const unsigned dig = static_cast<unsigned>(*cur - '0');
+            if (dig > 9u) break;
+            if (val > 1000000u) goto fallback;
+            val = val * 10u + dig;
+            ++cur;
+        }
+        {
+            const bool whole = cur != d0;
+            std::size_t dec = 0;
+            if (cur < end && *cur == '.') {
+                ++cur;
+                while (cur < end) {
+                    const unsigned dig = static_cast<unsigned>(*cur - '0');
+                    if (dig > 9u) break;
+                    if (dec == 6) goto fallback;
+                    val = val * 10u + dig;
+                    ++dec;
+                    ++cur;
+                }
+            }
+            if ((cur == end || *cur == ' ' || *cur == ')' || *cur == '\t' || *cur == '\n' || *cur == '\r') && (whole || dec)) {
+                static constexpr unsigned scale[] = {1000000, 100000, 10000, 1000, 100, 10, 1};
+                val *= scale[dec];
+                if (val > 1000000000000ull) return CoordStatus::OutOfRange;
+                nm = (neg && val) ? -static_cast<double>(val) : static_cast<double>(val);
+                return CoordStatus::Ok;
+            }
+        }
+    fallback:
+        while (cur < end && static_cast<unsigned char>(*cur) > ' ' && *cur != ')') ++cur;
+        return parse_coord({s0, static_cast<std::size_t>(cur - s0)}, nm);
+    }
+
+    static inline CoordStatus parse_coord_stream(const char* d, std::size_t n, std::size_t& p, double& nm) {
+        const char* cur = d + p;
+        const CoordStatus st = parse_coord_ptr(cur, d + n, nm);
+        p = static_cast<std::size_t>(cur - d);
+        return st;
+    }
+
+    bool read_raw_segment(std::string_view raw, int line) {
+        const char* const d = raw.data();
+        const std::size_t n = raw.size();
+        if (n < 12 || std::memcmp(d, "(segment", 8) != 0 || !scan::is_space(d[8])) return false;
+        std::size_t p = 9;
+        auto skip_ws = [&] {
+            while (p < n && static_cast<unsigned char>(d[p]) <= ' ' && scan::is_space(d[p])) ++p;
+        };
+        auto read_quoted = [&](std::string_view& out) -> bool {
+            skip_ws();
+            if (p >= n || d[p] != '"') return false;
+            const std::size_t s0 = ++p;
+            while (p < n) {
+                const unsigned char ch = static_cast<unsigned char>(d[p]);
+                if (ch == '"') {
+                    out = {d + s0, p - s0};
+                    ++p;
+                    return true;
+                }
+                if (ch >= 0x80 || ch == '\\') return false;
+                ++p;
+            }
+            return false;
+        };
+        Track t;
+        bool has_start = false, has_end = false, has_width = false, has_layer = false, has_net = false,
+             has_uuid = false, from_tstamp = false;
+        std::string_view layer_name, net_tok, uuid_tok;
+        for (;;) {
+            skip_ws();
+            if (p >= n) return false;
+            if (d[p] == ')') {
+                ++p;
+                break;
+            }
+            if (d[p] != '(') return false;
+            ++p;
+            const std::size_t k0 = p;
+            while (p < n && static_cast<unsigned char>(d[p]) > ' ' && d[p] != '(' && d[p] != ')' && d[p] != '"') ++p;
+            const std::string_view kw{d + k0, p - k0};
+            if (kw == "start") {
+                if (has_start || parse_coord_stream(d, n, p, t.a.x) != CoordStatus::Ok ||
+                    parse_coord_stream(d, n, p, t.a.y) != CoordStatus::Ok)
+                    return false;
+                skip_ws();
+                if (p >= n || d[p++] != ')') return false;
+                has_start = true;
+            } else if (kw == "end") {
+                if (has_end || parse_coord_stream(d, n, p, t.b.x) != CoordStatus::Ok ||
+                    parse_coord_stream(d, n, p, t.b.y) != CoordStatus::Ok)
+                    return false;
+                skip_ws();
+                if (p >= n || d[p++] != ')') return false;
+                has_end = true;
+            } else if (kw == "width") {
+                if (has_width || parse_coord_stream(d, n, p, t.width) != CoordStatus::Ok || t.width < 0) return false;
+                skip_ws();
+                if (p >= n || d[p++] != ')') return false;
+                has_width = true;
+            } else if (kw == "layer") {
+                if (has_layer || !read_quoted(layer_name)) return false;
+                skip_ws();
+                if (p >= n || d[p++] != ')') return false;
+                has_layer = true;
+            } else if (kw == "net") {
+                if (has_net) return false;
+                skip_ws();
+                if (p >= n || d[p] == '"') return false;
+                const std::size_t n0 = p;
+                while (p < n && static_cast<unsigned>(d[p] - '0') <= 9u) ++p;
+                if (p == n0) return false;
+                net_tok = {d + n0, p - n0};
+                skip_ws();
+                if (p >= n || d[p++] != ')') return false;
+                has_net = true;
+            } else if (kw == "uuid" || kw == "tstamp") {
+                if (has_uuid) return false;
+                from_tstamp = (kw == "tstamp");
+                skip_ws();
+                if (p < n && d[p] == '"') {
+                    if (!read_quoted(uuid_tok)) return false;
+                } else {
+                    const std::size_t u0 = p;
+                    while (p < n && static_cast<unsigned char>(d[p]) > ' ' && d[p] != '(' && d[p] != ')' && d[p] != '"') {
+                        if (static_cast<unsigned char>(d[p]) >= 0x80 || d[p] == '\\') return false;
+                        ++p;
+                    }
+                    if (p == u0) return false;
+                    uuid_tok = {d + u0, p - u0};
+                }
+                skip_ws();
+                if (p >= n || d[p++] != ')') return false;
+                has_uuid = true;
+            } else {
+                return false;
+            }
+        }
+        if (p != n || !has_start || !has_end || !has_width || !has_layer) return false;
+        const int l = b_.layer_index(layer_name);
+        if (l < 0) return false;
+        int net_id = 0;
+        if (has_net) {
+            if (!net_table_.empty()) {
+                auto it = net_table_.find(std::string(net_tok));
+                if (it == net_table_.end()) return false;
+                net_id = b_.net_id(b_.declared_nets[it->second]);
+            } else if (net_tok != "0") {
+                return false;
+            }
+        }
+        t.layer = l;
+        t.net = net_id;
+        if (from_tstamp && !uuid_tok.empty() && uuid_tok.size() <= 8 &&
+            std::all_of(uuid_tok.begin(), uuid_tok.end(), [](unsigned char c) { return std::isxdigit(c); })) {
+            t.uuid = "00000000-0000-0000-0000-000000000000";
+            std::transform(uuid_tok.begin(), uuid_tok.end(),
+                           t.uuid.end() - static_cast<std::ptrdiff_t>(uuid_tok.size()),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        } else {
+            t.uuid.assign(uuid_tok);
+        }
+        t.line = line;
+        b_.tracks.push_back(std::move(t));
+        return true;
+    }
+
     void read_segment(const SNode& n) {
+        if (n.skipped) {
+            const auto raw = text_.substr(n.raw_begin, n.raw_end - n.raw_begin);
+            if (read_raw_segment(raw, n.line)) return;
+            SNode parsed = parse_sexpr_at(raw, n.line);
+            Track t;
+            t.a = point(req(parsed, "start"));
+            t.b = point(req(parsed, "end"));
+            add_track(parsed, t, "track");
+            return;
+        }
         Track t;
         t.a = point(req(n, "start"));
         t.b = point(req(n, "end"));
@@ -1565,7 +1855,9 @@ private:
                 add_outline(n, Placement{}, board_outline_.back());
             }
         } else if (const int l = b_.copper_index(layer); l >= 0) {
-            if (b_.read & reads::kCopperGraphics) add_copper_graphic(n, l, -1, Placement{});
+            if (b_.read & reads::kCopperGraphics) {
+                add_copper_graphic(n, l, -1, Placement{});
+            }
         } else {
             // A layer mask can select a disabled copper layer (e.g. *In.Cu on a two-layer
             // board). KiCad keeps each graphic as a separate node with no common layer.
@@ -1722,6 +2014,7 @@ private:
     GraphicStatus add_copper_graphic(const SNode& n, int layer, int footprint, const Placement& place) {
         if (const auto* fill = n.find("fill"); fill && (fill->size() < 2 || fill->items[1].is_list)) {
             if (footprint < 0) b_.unread_connections = true;
+            skip_slivers(layer);
             unread("graphic with an unsupported fill", n.line, reads::kCopperGraphics);
             return GraphicStatus::Unread;
         }
@@ -1735,6 +2028,7 @@ private:
             if ((g.kind == "fp_rect" || g.kind == "gr_rect") && g.geom.shape == GraphicShape::Poly && g.geom.pts.empty())
                 return GraphicStatus::Empty;
             if (footprint < 0) b_.unread_connections = true;
+            skip_slivers(layer);
             unread("graphic without copper geometry", n.line, reads::kCopperGraphics);
             return GraphicStatus::Unread;
         }
@@ -1827,6 +2121,7 @@ private:
     void read_unchecked(const SNode& n, std::string_view owner) {
         if (!on_copper(n) && !(n.head() == "table" && !n.find("layer"))) return;
         unread(std::string(owner) + n.head() + "s", n.line, reads::kText);
+        skip_slivers_of(n, n.head() == "table");
     }
 
     // A dimension is a PCB_TEXT even if the file gives no text style.
@@ -2201,7 +2496,39 @@ private:
         return fill_kind(n, shape, width, edge_cuts) != OutlineGraphic::Fill::None;
     }
 
-    // A graphic in board coordinates (courtyards).
+    void skip_slivers(int layer) {
+        if (layer >= 0 && layer < 64) b_.sliver_unread |= std::uint64_t{1} << layer;
+    }
+
+    void skip_slivers_of(const SNode& n, bool default_fcu) {
+        bool named = false;
+        auto mark = [&](auto& self, const SNode& node) -> void {
+            for (const auto& c : node.items) {
+                if (!c.is_list) continue;
+                if (c.head() == "layer" || c.head() == "layers") {
+                    named = true;
+                    for (std::size_t i = 1; i < c.size(); ++i) {
+                        if (c.items[i].is_list) continue;
+                        const std::string& name = c.items[i].atom;
+                        if (name == "*.Cu") {
+                            for (std::size_t l = 0; l < b_.copper_layers.size(); ++l) skip_slivers(static_cast<int>(l));
+                        } else if (name == "F&B.Cu") {
+                            skip_slivers(0);
+                            if (!b_.copper_layers.empty()) skip_slivers(static_cast<int>(b_.copper_layers.size()) - 1);
+                        } else {
+                            skip_slivers(b_.copper_index(name));
+                        }
+                    }
+                } else {
+                    self(self, c);
+                }
+            }
+        };
+        mark(mark, n);
+        if (!named && default_fcu) skip_slivers(0);
+    }
+
+    // A courtyard graphic in board coordinates.
     FpGraphic fp_graphic(const SNode& n, const Placement& place) {
         FpGraphic g;
         g.kind = n.head();
@@ -2411,7 +2738,8 @@ private:
 
     // One graphic as a pad primitive, in the frame of the file. False: not read, or read as
     // several (`chain`: the segments of a curve). `where` starts the notes.
-    bool read_graphic(const SNode& c, const std::string& where, PadPrimitive& p, std::vector<PadPrimitive>& chain) {
+    bool read_graphic(const SNode& c, const std::string& where, PadPrimitive& p, std::vector<PadPrimitive>& chain,
+                      bool* sliver_incomplete = nullptr) {
         const std::string& h = c.head();
         const std::string shape = h.size() > 3 ? h.substr(3) : h;
         p.width = stroke_width(c);
@@ -2422,6 +2750,7 @@ private:
             p.b = point(req(c, "end"));
         } else if (shape == "arc") {
             if (!c.find("mid")) {
+                if (sliver_incomplete) *sliver_incomplete = true;
                 notes_.add(where + " arc in the pre-KiCad-6 format skipped", c.line);
                 return false;
             }
@@ -2439,27 +2768,33 @@ private:
             p.a = point(req(c, "start"));
             p.b = point(req(c, "end"));
             if (const SNode* r = c.find("radius"); r && r->size() > 1 && size_of(*r) > 0) {
+                if (sliver_incomplete) *sliver_incomplete = true;
                 p.approximate = true;
                 notes_.add(where + " rectangle with rounded corners read with square corners", c.line);
             }
         } else if (shape == "poly" || shape == "curve") {
             p.kind = PadPrimitive::Kind::Poly;
+            const SNode& pts = req(c, "pts");
             bool arcs = false;
-            for (const auto& q : req(c, "pts").items) {
+            const bool track_sliver = sliver_incomplete && pts.find("arc") != nullptr;
+            for (const auto& q : pts.items) {
                 if (!q.is_list) continue;
                 if (q.head() == "xy") {
                     p.pts.push_back(point(q));
                     p.chords.push_back(p.pts.back());
+                    if (track_sliver) p.sliver_pts.push_back(p.pts.back());
                 } else if (q.head() == "arc") {
                     const Vec s = point(req(q, "start")), m = point(req(q, "mid")), e = point(req(q, "end"));
                     append_arc_points(p.pts, s, m, e);
                     kicad_poly::append_arc(p.chords, s, m, e);
+                    if (track_sliver && !append_polygon_arc(p.sliver_pts, s, m, e)) *sliver_incomplete = true;
                     arcs = true;
                     notes_.add("arc in a " + where + " polygon read as short chords", q.line);
                 }
             }
             if (!arcs) p.chords.clear();
             if (shape == "curve") {
+                if (sliver_incomplete) *sliver_incomplete = true;
                 // A Bezier: KiCad's DRC uses it as a chain of segments; read as its control polygon's chords.
                 notes_.add(where + " Bezier curve read as its control points", c.line);
                 for (std::size_t i = 0; i + 1 < p.pts.size(); ++i) {
@@ -2474,6 +2809,7 @@ private:
                 return false;
             }
         } else {
+            if (sliver_incomplete) *sliver_incomplete = true;
             notes_.add(where + (where == "custom pad" ? " primitive '" : " graphic '") + h + "' skipped", c.line);
             return false;
         }
@@ -2489,8 +2825,11 @@ private:
             if (c.head() == "gr_vector") ++g.custom_spokes;
             PadPrimitive p;
             p.proxy = c.head() == "gr_bbox" || c.head() == "gr_vector";  // not copper
+            if (const auto* fill = c.find("fill"); !p.proxy && fill && fill->size() > 1 && fill->items[1].is_list)
+                g.sliver_incomplete = true;
             if (c.head() == "gr_arc" && !c.find("mid")) b_.incomplete_geometry = true;
-            if (read_graphic(c, "custom pad", p, g.primitives)) g.primitives.push_back(std::move(p));
+            if (read_graphic(c, "custom pad", p, g.primitives, p.proxy ? nullptr : &g.sliver_incomplete))
+                g.primitives.push_back(std::move(p));
         }
     }
 
@@ -2757,6 +3096,8 @@ private:
         pad.copper.reserve(pad.geoms.size());
         for (const auto& pg : pad.geoms) {
             pad.copper.push_back(build_pad_copper(pg, pad.at, pad.angle));
+            if (pg.shape == PadShapeKind::Custom && pg.sliver_incomplete)
+                b_.sliver_unread |= pad.has_hole() ? UINT64_MAX : pad.layers;
         }
         if (n.find("roundrect_rratio")) pad.corner_ratio = g.rratio;
         if (const auto* angle = n.find("thermal_bridge_angle")) pad.thermal_angle = angle->number_at(1);
@@ -2895,29 +3236,62 @@ private:
     static bool raw_points(std::string_view raw, int line, std::vector<Vec>& out) {
         std::size_t at = raw.find("(pts");
         if (at == std::string_view::npos) return false;
-        at += 4;
-        // KiCad allows whitespace after '('. Check every opening parenthesis
-        // before reading any points. Use the tree for the whole fill if even
-        // one vertex has another spelling or is an arc.
-        std::size_t count = 0;
-        for (auto p = at; (p = raw.find('(', p)) != std::string_view::npos; p += 3) {
-            if (raw.size() - p < 4 || raw[p + 1] != 'x' || raw[p + 2] != 'y' || !scan::is_space(raw[p + 3]))
+        const char* cur = raw.data() + at + 4;
+        const char* const end = raw.data() + raw.size();
+        out.reserve(static_cast<std::size_t>(end - cur) / 16);
+        const bool has_sentinel = (cur < end && end[-1] == ')');
+        static constexpr unsigned kScale[] = {1000000, 100000, 10000, 1000, 100, 10, 1};
+        while (cur < end) {
+            const char ch = *cur++;
+            if (ch != '(') continue;
+            if (end - cur < 3 || cur[0] != 'x' || cur[1] != 'y' || !scan::is_space(cur[2])) {
+                out.clear();
                 return false;
-            ++count;
-        }
-        out.reserve(count);
-        for (;;) {
-            at = raw.find('(', at);
-            if (at == std::string_view::npos) break;
-            at += 3;
+            }
+            cur += 3;
             double v[2];
-            for (double& d : v) {
-                while (at < raw.size() && (raw[at] == ' ' || raw[at] == '\t' || raw[at] == '\n' || raw[at] == '\r')) ++at;
-                std::size_t end = at;
-                while (end < raw.size() && raw[end] != ' ' && raw[end] != ')' && raw[end] != '\t' && raw[end] != '\n' && raw[end] != '\r') ++end;
-                if (parse_coord(raw.substr(at, end - at), d) != CoordStatus::Ok)
+            for (double& nm : v) {
+                if (!has_sentinel) {
+                    if (parse_coord_ptr(cur, end, nm) != CoordStatus::Ok)
+                        throw ParseError("filled_polygon: bad coordinate", line);
+                    continue;
+                }
+                while (*cur == ' ' || *cur == '\t' || *cur == '\n' || *cur == '\r') ++cur;
+                const char* const s0 = cur;
+                const bool neg = *cur == '-';
+                if (neg || *cur == '+') ++cur;
+                const char* const d0 = cur;
+                std::uint64_t val = 0;
+                for (;;) {
+                    const unsigned dig = static_cast<unsigned>(*cur - '0');
+                    if (dig > 9u) break;
+                    val = val * 10u + dig;
+                    ++cur;
+                }
+                const std::size_t n_whole = static_cast<std::size_t>(cur - d0);
+                std::size_t dec = 0;
+                if (*cur == '.') {
+                    ++cur;
+                    const char* const f0 = cur;
+                    for (;;) {
+                        const unsigned dig = static_cast<unsigned>(*cur - '0');
+                        if (dig > 9u) break;
+                        val = val * 10u + dig;
+                        ++cur;
+                    }
+                    dec = static_cast<std::size_t>(cur - f0);
+                }
+                if ((*cur == ' ' || *cur == ')' || *cur == '\t' || *cur == '\n' || *cur == '\r') &&
+                    (n_whole || dec) && n_whole <= 7 && dec <= 6) {
+                    val *= kScale[dec];
+                    if (val <= 1000000000000ull) {
+                        nm = (neg && val) ? -static_cast<double>(val) : static_cast<double>(val);
+                        continue;
+                    }
+                }
+                while (cur < end && static_cast<unsigned char>(*cur) > ' ' && *cur != ')') ++cur;
+                if (parse_coord({s0, static_cast<std::size_t>(cur - s0)}, nm) != CoordStatus::Ok)
                     throw ParseError("filled_polygon: bad coordinate", line);
-                at = end;
             }
             out.push_back({v[0], v[1]});
         }
@@ -3125,25 +3499,34 @@ private:
         const SNode* thickness = n.find("filled_areas_thickness");
         const SNode* min_width = n.find("min_thickness");
         z.thick_outline = version_ < 20250210 && !z.rule_area && !(thickness && !flag(thickness)) && !(min_width && size_of(*min_width) == 0);
+        bool arcs = false;
         for (const auto& poly : n.items) {
             if (!poly.is_list || poly.head() != "polygon") continue;
-            std::vector<Vec> ring;
+            std::vector<Vec> ring, kicad_ring;
             if (const SNode* pts = poly.find("pts")) {
                 ring.reserve(pts->size());
+                kicad_ring.reserve(pts->size());
                 for (const auto& p : pts->items) {
                     if (!p.is_list) continue;
                     if (p.head() == "xy") {
                         ring.push_back(place(point(p)));
+                        kicad_ring.push_back(ring.back());
                     } else if (p.head() == "arc") {  // an outline with arcs (KiCad 7+): as chords
                         const SNode* st = p.find("start");
                         const SNode* m = p.find("mid");
                         const SNode* e = p.find("end");
-                        if (st && m && e) append_arc_points(ring, place(point(*st)), place(point(*m)), place(point(*e)));
+                        if (st && m && e) {
+                            append_arc_points(ring, place(point(*st)), place(point(*m)), place(point(*e)));
+                            append_kicad_arc(kicad_ring, place(point(*st)), place(point(*m)), place(point(*e)));
+                            arcs = true;
+                        }
                     }
                 }
             }
             if (!ring.empty()) z.outline.push_back(std::move(ring));
+            if (!kicad_ring.empty()) z.kicad_outline.push_back(std::move(kicad_ring));
         }
+        if (!arcs) z.kicad_outline.clear();
         StageTimer fill_timer(times_, Stage::ReadFills);
         // Fills: built nodes (footprint zones), or skipped ones read from the raw text. A
         // footprint's zone fill is in board coordinates already, like its outline in files
@@ -3177,6 +3560,7 @@ private:
         if (n.find("fill_segments")) {
             b_.incomplete_geometry = true;
             notes_.add("zone filled with segments (pre-KiCad-6) not checked", n.line);
+            if (!z.rule_area) b_.sliver_unread |= z.layers;
         }
         if (z.thick_outline && !z.fills.empty()) {
             b_.incomplete_geometry = true;
@@ -3202,20 +3586,33 @@ private:
     // A footprint's (property NAME TEXT ...) or (fp_text KIND TEXT ...), put in its fields as
     // KiCad 10.0.9 does (pcb_io_kicad_sexpr_parser.cpp). `own` counts the fields it added.
     void read_field(const SNode& n, Footprint& fp, int& own) {
-        SNode raw_atoms[4];
-        std::span<const SNode> atoms = n.items;
+        const bool property = n.head() == "property";
+        std::string name, text;
         std::string_view raw;
         if (n.skipped) {
             raw = text_.substr(n.raw_begin, n.raw_end - n.raw_begin);
-            atoms = {raw_atoms, leading_atoms(raw, raw_atoms)};
+            SimpleFields sf(raw);
+            if (property && sf.take("(property ") && sf.quoted(sf.number) && sf.quoted(sf.value)) {
+                name.assign(sf.number);
+                text.assign(sf.value);
+            } else {
+                SNode raw_atoms[4];
+                std::span<const SNode> atoms{raw_atoms, leading_atoms(raw, raw_atoms)};
+                std::size_t at = 2;
+                if (!property && atoms.size() > 2 && !atoms[2].is_list && !atoms[2].quoted && atoms[2].atom == "locked") at = 3;
+                if (atoms.size() <= at || atoms[1].is_list || atoms[at].is_list) return;
+                name = std::move(raw_atoms[1].atom);
+                text = std::move(raw_atoms[at].atom);
+            }
+        } else {
+            const auto& atoms = n.items;
+            std::size_t at = 2;
+            // KiCad 7 and older: (fp_text user locked "text" ...).
+            if (!property && atoms.size() > 2 && !atoms[2].is_list && !atoms[2].quoted && atoms[2].atom == "locked") at = 3;
+            if (atoms.size() <= at || atoms[1].is_list || atoms[at].is_list) return;
+            name = atoms[1].atom;
+            text = atoms[at].atom;
         }
-        const bool property = n.head() == "property";
-        std::size_t at = 2;
-        // KiCad 7 and older: (fp_text user locked "text" ...).
-        if (!property && atoms.size() > 2 && !atoms[2].is_list && !atoms[2].quoted && atoms[2].atom == "locked") at = 3;
-        if (atoms.size() <= at || atoms[1].is_list || atoms[at].is_list) return;
-        std::string name = n.skipped ? std::move(raw_atoms[1].atom) : atoms[1].atom;
-        std::string text = n.skipped ? std::move(raw_atoms[at].atom) : atoms[at].atom;
         auto set = [&](std::string_view field) {
             for (FootprintField& f : fp.fields)
                 if (f.name == field) {
@@ -3315,6 +3712,7 @@ private:
             }
         }
         if (!usable) {
+            b_.sliver_unread = UINT64_MAX;
             fp.courtyard_unread[0] = fp.courtyard_unread[1] = true;
             ++b_.scaled_footprints;
             ++b_.items_not_checked;
@@ -3409,7 +3807,13 @@ private:
                 unknown_kind(c, " in a footprint");
                 continue;
             }
-            if (c.skipped && (h != "pad" || !(b_.read & reads::kPads))) continue;
+            if (c.skipped) {
+                if (h == "property") {
+                    read_field(c, fp, own_fields);
+                    continue;
+                }
+                if (h != "pad" || !(b_.read & reads::kPads)) continue;
+            }
             if (h == "property" || h == "fp_text") {
                 read_field(c, fp, own_fields);
                 if (usable && (b_.read & reads::kText)) read_text(c, index, place, nullptr, fp.back);
@@ -3421,7 +3825,10 @@ private:
                 if (b_.disabled(copper)) {
                     if (h == "fp_text" || is_field(c)) disabled_here(c, copper);
                 } else if ((b_.read & reads::kText) && own_layer_is_copper(c, false)) {
-                    if (!hidden(c)) ++copper_text;
+                    if (!hidden(c)) {
+                        ++copper_text;
+                        skip_slivers_of(c, false);
+                    }
                     if (fp.net_tie || old_net_tie) fp.tie_unread = true;
                 }
                 const SNode* l = c.find("layer");
@@ -3459,8 +3866,10 @@ private:
                 if (usable && (b_.read & reads::kText)) read_text(c, index, place);
                 const int copper = item_layer(c);
                 if (b_.disabled(copper)) disabled_here(c, copper);
-                else if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) ++copper_text;
-                else if (usable && graphic_layer(c) == "Edge.Cuts") {
+                else if ((b_.read & reads::kText) && own_layer_is_copper(c, true)) {
+                    ++copper_text;
+                    if (!hidden(c)) skip_slivers_of(c, true);
+                } else if (usable && graphic_layer(c) == "Edge.Cuts") {
                     auto [text, fld] = item_text_and_field(c);
                     b_.edge_texts.push_back({h, text_position(c, &place), uuid_of(c), index, c.line, std::move(text), std::move(fld)});
                 }
@@ -3561,17 +3970,8 @@ bool keep_item(std::string_view kw, Reads what) {
 // Inside a footprint: skip 3D models and graphics outside the requested layers.
 // Properties and footprint text are always kept for the loader to inspect.
 bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
-    const FileItemKind* kind = footprint_item_kind(kw);
-    if (!kind) return true;
-    if (kind->status == KindStatus::NotCopper) return false;
-    if (kw == "pad") return (what & reads::kPads) != 0;
-    if (kw == "zone") return (what & (reads::kZones | reads::kZoneFills)) != 0;
-    if (kw == "property" || kw == "fp_text") return true;
-    if (kw == "fp_text_box" || kw == "dimension" || kw == "table")
-        return (what & (reads::kText | reads::kOutline | reads::kCopperGraphics)) != 0;
-    // Only skip a graphic when its single layer is unambiguous. Text boxes
-    // can contain a literal layer expression. Tables can omit the layer.
-    if (kw.substr(0, 3) == "fp_" && kw != "fp_text" && kw != "fp_text_box") {
+    // Fast path for footprint graphics (hundreds of thousands of fp_line on large boards).
+    if (kw.size() >= 3 && kw[0] == 'f' && kw[1] == 'p' && kw[2] == '_' && kw != "fp_text" && kw != "fp_text_box") {
         if (!(what & (reads::kCourtyards | reads::kOutline | reads::kCopperGraphics))) return false;
         if (raw.find("layer") == std::string_view::npos) return true;
         // Find direct-child (depth 2) (layer ...) inside `raw`, ignoring nested lists such as
@@ -3649,13 +4049,106 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what) {
             if (last_layer == "Edge.Cuts") return (what & reads::kOutline) != 0;
             return (what & reads::kCopperGraphics) != 0;
         }
+        return true;
+    }
+    const FileItemKind* kind = footprint_item_kind(kw);
+    if (!kind) return true;
+    if (kind->status == KindStatus::NotCopper) return false;
+    if (kw == "pad") return (what & reads::kPads) != 0;
+    if (kw == "zone") return (what & (reads::kZones | reads::kZoneFills)) != 0;
+    if (kw == "property" || kw == "fp_text") return true;
+    if (kw == "fp_text_box" || kw == "dimension" || kw == "table")
+        return (what & (reads::kText | reads::kOutline | reads::kCopperGraphics)) != 0;
+    return true;
+}
+
+// Skip the standard KiCad spelling of a footprint line on a drawing layer.
+// On any other spelling, let the ordinary list scanner handle the entire line.
+// Check all variable fields for syntax that could change nesting or line counts.
+bool fast_skip_fp_graphic(std::string_view, std::string_view kw, std::string_view text,
+                          std::size_t& pos, int& line) {
+    if (kw != "fp_line") return false;
+    const char* cur = text.data() + pos;
+    const char* const end = text.data() + text.size();
+    auto take = [&]<std::size_t N>(const char (&literal)[N]) {
+        if (static_cast<std::size_t>(end - cur) < N - 1 || std::memcmp(cur, literal, N - 1) != 0) return false;
+        cur += N - 1;
+        return true;
+    };
+    auto field = [&]() {
+#if defined(HD_SCAN_SSE2)
+        while (end - cur >= 16) {
+            const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cur));
+            const auto paren = _mm_cmpeq_epi8(_mm_and_si128(v, _mm_set1_epi8(-2)), _mm_set1_epi8('('));
+            const auto other = _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\n')));
+            const auto mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(paren, other)));
+            if (mask) {
+                cur += std::countr_zero(mask);
+                return *cur++ == ')';
+            }
+            cur += 16;
+        }
+#endif
+        while (cur < end) {
+            const char c = *cur++;
+            if (c == ')') return true;
+            if (c == '(' || c == '"' || c == '\n') return false;
+        }
+        return false;
+    };
+    auto one_line = [&] {
+        if (!take("\n\t\t\t(start ") || !field() || !take("\n\t\t\t(end ") || !field() ||
+            !take("\n\t\t\t(stroke\n\t\t\t\t(width ") || !field() ||
+            !take("\n\t\t\t\t(type solid)\n\t\t\t)\n\t\t\t(layer \"")) return false;
+        if (take("User.")) {
+            const auto first = cur;
+            while (cur < end && *cur >= '0' && *cur <= '9') ++cur;
+            if (cur == first) return false;
+        } else if (!(take("F.") || take("B.")) || !(take("SilkS") || take("Fab"))) {
+            return false;
+        }
+        if (!take("\")\n\t\t\t(uuid \"") || end - cur < 36) return false;
+#if defined(HD_SCAN_SSE2)
+        auto special = [](const char* p) {
+            const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            const auto escapes = _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\\')));
+            return _mm_movemask_epi8(_mm_or_si128(escapes, _mm_cmpeq_epi8(v, _mm_set1_epi8('\n'))));
+        };
+        if (special(cur) || special(cur + 16) || special(cur + 20)) return false;
+#else
+        if (std::string_view(cur, 36).find_first_of("\"\\\n") != std::string_view::npos) return false;
+#endif
+        cur += 36;
+        if (!take("\")\n\t\t)")) return false;
+        return true;
+    };
+    if (!one_line()) return false;
+    // A run of drawing lines has the same parent and indentation. Leave
+    // the first non-standard line for the normal scanner.
+    line += 9;
+    pos = static_cast<std::size_t>(cur - text.data());
+    while (take("\n\t\t(fp_line") && one_line()) {
+        line += 10;
+        pos = static_cast<std::size_t>(cur - text.data());
     }
     return true;
+}
+
+int keep_nested_kw(std::string_view parent, std::string_view kw, Reads what) {
+    if (parent == "zone") return (kw == "filled_polygon" || kw == "fill_segments") ? -1 : 1;
+    if (kw.size() >= 3 && kw[0] == 'f' && kw[1] == 'p' && kw[2] == '_') return kw == "fp_text" ? 1 : 0;
+    if (kw == "model" || kw == "path" || kw == "embedded_fonts") return -1;
+    if (kw == "tstamp" || kw == "attr" || kw == "tags" || kw == "sheetname" ||
+        kw == "group" || kw == "net_tie_pad_groups" || kw == "component_classes" || kw == "stackup")
+        return 1;
+    if (kw == "zone") return (what & (reads::kZones | reads::kZoneFills)) != 0 ? 1 : -1;
+    return 0;
 }
 
 bool keep_nested(std::string_view parent, std::string_view kw, std::string_view raw, Reads what) {
     if (parent == "zone") return kw != "filled_polygon" && kw != "fill_segments";  // fills: read from the text
     if (kw == "pad") return (what & reads::kPads) != 0 && !SimpleFields(raw).pad();
+    if (kw == "property") return !SimpleFields(raw).hidden_property();
     if (kw == "at" || kw == "layer" || kw == "uuid") return !SimpleFields(raw).header(kw);
     return keep_in_footprint(kw, raw, what);
 }
@@ -3720,10 +4213,12 @@ Board read_impl(std::string_view text, StageTimes* times, unsigned threads, Read
     if (!uncommented.empty()) text = uncommented;
     comments.stop();
     ParseFilter filter;
-    filter.top = [what](std::string_view kw) { return keep_item(kw, what); };
+    filter.top = [what](std::string_view kw) { return kw != "segment" && keep_item(kw, what); };
     filter.parents[0] = "footprint";
     filter.parents[1] = "zone";
     filter.nested = [what](std::string_view parent, std::string_view kw, std::string_view raw) { return keep_nested(parent, kw, raw, what); };
+    filter.nested_kw = [what](std::string_view parent, std::string_view kw) { return keep_nested_kw(parent, kw, what); };
+    filter.fast_skip = fast_skip_fp_graphic;
     NodeArenas arenas;
     std::optional<SNode> root;
     std::string repaired;  // must outlive the loader, which reads the fills from the text

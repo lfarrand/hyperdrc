@@ -1,0 +1,3 @@
+(version 1)
+(rule drawn (condition "A.Type == 'Graphic' || B.Type == 'Graphic'")
+  (severity ignore) (constraint connection_width (min 0.25mm)))

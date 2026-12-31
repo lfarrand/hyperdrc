@@ -83,8 +83,8 @@ Items 1 to 20 (planned 2026-11-18):
   and `fuzz_courtyard` passed in CI on pull requests #60 and #61.
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
-- **H. The long tail** (18 to 20): connection width and intersecting zones, silkscreen,
-  solder mask bridges.
+- **H. The long tail** (18 to 20): Item 18 checks intersecting zones and copper
+  connection width. Silkscreen and solder mask bridges remain open.
 
 See [the plan](PLAN.md) for the status of items 21 to 128.
 
@@ -129,8 +129,9 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
   The [path selection on vme-wren](BENCHMARKS.md#path-selection-on-vme-wren)
   can cause one missed length finding.
 - **O. Polygon sets** (79 to 83). Lee approved [Clipper2](research/polygon-union/README.md)
-  on 2026-12-24. The polygon set operations are in test. The copper sliver and silkscreen
-  checks that use them are still to come.
+  on 2026-12-24. The copper sliver and connection width checks use the
+  [curve conversions](ARCHITECTURE.md#curves-for-polygon-sets). Item 20 must
+  also use these conversions for the solder mask check.
 - **P. Item kinds of KiCad 9 and 10** (84 to 86, done). HyperDRC checks backdrills
   and post-machined layers, reports track ends off a via centre when enabled
   and notes item kinds the reader skips. See the [comparison and bore limits](BENCHMARKS.md#public-board-comparison-on-2026-12-28).
@@ -169,7 +170,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
+KiCad 10.0.9 has 67 finding types: 57 checked, 7 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -181,7 +182,7 @@ KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
 | `creepage` | checked |
 | `tracks_crossing` | checked |
 | `copper_edge_clearance` | checked |
-| `zones_intersect` | item 18 |
+| `zones_intersect` | checked |
 | `isolated_copper` | checked |
 | `starved_thermal` | checked |
 | `via_dangling` | checked |
@@ -189,7 +190,7 @@ KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
 | `hole_clearance` | checked |
 | `hole_to_hole` | checked |
 | `holes_co_located` | checked |
-| `connection_width` | item 18 |
+| `connection_width` | checked |
 | `track_width` | checked |
 | `track_angle` | checked |
 | `track_segment_length` | checked |
@@ -219,7 +220,7 @@ KiCad 10.0.9 has 67 finding types: 54 checked, 10 planned, 3 out of scope.
 | `assertion_failure` | checked |
 | `generic_warning` | item 56 |
 | `generic_error` | item 56 |
-| `copper_sliver` | item 80 |
+| `copper_sliver` | checked |
 | `solder_mask_bridge` | item 20 |
 | `silk_over_copper` | item 19 |
 | `silk_edge_clearance` | item 19 |

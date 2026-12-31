@@ -90,7 +90,10 @@ TEST_CASE("ten million random decimals match strtod", "[numbers]") {
         char text[32];
         char* p = text;
         if (i % 3) *p++ = i % 3 == 1 ? '-' : '+';
-        p = std::to_chars(p, text + sizeof(text), random() % 1000000).ptr;
+        // Reserve room for the point, up to seven digits and the terminator.
+        const auto integer = std::to_chars(p, text + sizeof(text) - 9, random() % 1000000);
+        if (integer.ec != std::errc{}) FAIL("integer part did not fit");
+        p = integer.ptr;
         *p++ = '.';
         auto digits = random();
         for (int j = 0; j < i % 7; ++j) {

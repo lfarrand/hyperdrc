@@ -442,6 +442,117 @@ class CompareTests(unittest.TestCase):
                     dict(ref, items=[{"uuid": "a1"}]), dict(ref, description="(r maximum uncoupled length 5 mm; actual 2 mm)")):
             with self.assertRaises(ValueError):
                 compare([bad], [ours])
+    def test_slivers(self):
+        scope = bench.checked_uuids('(kicad_pcb (layers (0 "F.Cu" signal "Top (RF)") (2 "B.Cu" signal))'
+                                    ' (gr_poly (layer "F.Cu") (uuid "drawing")))')
+        self.assertIn("drawing", scope)
+        k = {"type": "copper_sliver", "severity": "warning", "description": "Copper sliver (Top (RF))", "items": []}
+        o = {"type": "copper_sliver", "severity": "warning", "layer": "F.Cu", "items": []}
+
+        def compare(left, right):
+            return bench.compare_reports({"violations": left}, {"violations": right}, scope)
+
+        self.assertEqual(bench.ledger({"violations": [k]}, scope)["total"], 0)
+        self.assertEqual(compare([k, k], [o])["missed"], 1)
+        self.assertEqual(compare([k], [o, o])["extra"], 1)
+        self.assertEqual(compare([k], [dict(o, severity="error")])["severity_diff"], 1)
+        self.assertEqual(compare([k, k], [o, o])["both"], 2)
+        self.assertEqual(compare([k] * 199, [o] * 200)["capped"], 1)
+        wrong = compare([k], [dict(o, layer="B.Cu")])
+        self.assertEqual((wrong["missed"], wrong["extra"]), (1, 1))
+        for left, right in (([dict(k, description="Copper sliver")], []), ([], [dict(o, layer=None)]),
+                            ([], [dict(o, items=[{"uuid": "a"}])])):
+            with self.assertRaises(ValueError):
+                compare(left, right)
+
+    def test_necks(self):
+        board = '(kicad_pcb (layers (0 "F.Cu" signal "Top")) (via (uuid a)) (via (uuid b)) (segment (uuid c)))'
+        scope = bench.checked_uuids(board)
+        self.assertEqual(scope, {"a", "b", "c"})
+        k = {"type": "connection_width", "severity": "warning", "items": [{"uuid": "b"}, {"uuid": "a"}],
+             "description": "Copper connection too narrow (rule 'r' minimum connection width 0.2000 mm; actual 0.1235 mm) (Top)"}
+        h = dict(k, layer="F.Cu", rule="r", required=0.2, actual=0.123456, items=k["items"] + [{"uuid": "c"}])
+
+        def compare(expected, actual):
+            return bench.compare_reports({"violations": expected}, {"violations": actual}, scope, board_text=board)
+
+        self.assertEqual(compare([k, k], [h, h])["both"], 2)
+        self.assertEqual(compare([k, k], [h])["missed"], 1)
+        self.assertEqual(compare([k], [h, h])["extra"], 1)
+        self.assertEqual(compare([k], [dict(h, severity="error")])["severity_diff"], 1)
+        for change in (dict(required=0.25), dict(actual=0.12344), dict(layer="B.Cu"), dict(rule="other"),
+                       dict(items=[{"uuid": "c"}, {"uuid": "a"}])):
+            self.assertEqual(compare([k], [dict(h, **change)])["both"], 0)
+        with self.assertRaises(ValueError):
+            compare([dict(k, description="bad")], [h])
+        with self.assertRaises(ValueError):
+            compare([k], [dict(h, items=[])])
+        # Both have a and b, but only the first one has c as well.
+        ac = dict(k, items=[{"uuid": "a"}, {"uuid": "c"}])
+        ab = dict(h, items=k["items"])
+        self.assertEqual(compare([k, ac], [h, ab])["both"], 2)
+        self.assertEqual(compare([ac, k], [h, ab])["both"], 2)
+        single = dict(k, items=[{"uuid": "a"}])
+        self.assertEqual(compare([single], [dict(h, items=single["items"])])["both"], 1)
+        # KiCad omits footprint zones from the report. Keep all other IDs.
+        board = '(kicad_pcb (layers (0 "F.Cu" signal "Top")) (via (uuid a)) (footprint "F" (zone (uuid b))))'
+        hidden = dict(k, items=[])
+        self.assertEqual(compare([single], [ab])["both"], 1)
+        self.assertEqual(compare([hidden], [dict(h, items=[{"uuid": "b"}])])["both"], 1)
+        self.assertEqual(compare([hidden], [ab])["both"], 0)
+        self.assertEqual(compare([hidden], [])["missed"], 1)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "k.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(dict(kicad_report("b.kicad_pcb"), violations=[
+                    hidden, dict(k, items=[{"uuid": "11111111-1111-1111-1111-111111111111"},
+                                   {"uuid": "22222222-2222-2222-2222-222222222222"}])
+                ]), f)
+            self.assertEqual(len(bench.read_report(p, kicad_board="b.kicad_pcb")["violations"]), 2)
+
+    def test_connection_selects_two_before_omitting_footprint_zones(self):
+        board = """(kicad_pcb (layers (0 F.Cu signal)) (via (uuid v)) (segment (uuid t))
+                   (zone (uuid a)) (zone (uuid b)) (footprint X (zone (uuid x)) (zone (uuid y))))"""
+        scope = bench.checked_uuids(board)
+        desc = "Copper connection too narrow (board setup constraints minimum connection width 0.2000 mm; actual 0.1500 mm) (F.Cu)"
+
+        def neck(ids):
+            return dict(type="connection_width", severity="warning", items=[dict(uuid=u) for u in ids],
+                        layer="F.Cu", description=desc, rule="board setup constraints", required=0.2, actual=0.15)
+
+        for contributors, valid, invalid in (
+                ("abx", ["a", "b", "ab"], ["", "x", "ax", "v"]),
+                ("axy", ["", "a"], ["x", "ab"]),
+                ("vax", ["v", "va"], ["", "a", "vx"]),
+                ("vtax", ["vt", "tv"], ["", "v", "va", "ta"])):
+            for shown in valid + invalid:
+                with self.subTest(contributors=contributors, shown=shown):
+                    c = bench.compare_reports(dict(violations=[neck(shown)]), dict(violations=[neck(contributors)]),
+                                              scope, board_text=board)
+                    self.assertEqual((c["both"], c["missed"], c["extra"]),
+                                     (1, 0, 0) if shown in valid else (0, 1, 1))
+
+    def test_only_repeated_zone_witnesses_are_ambiguous(self):
+        board = """(kicad_pcb (layers (0 F.Cu signal) (4 In1.Cu power GND1) (2 B.Cu signal))
+                    (zone (uuid a) (layer In1.Cu)) (zone (uuid b) (layer In1.Cu))
+                    (zone (uuid x) (layer In1.Cu)) (footprint X (zone (uuid x) (keepout))))"""
+        scope = bench.checked_uuids(board)
+        zone = dict(type="zones_intersect", severity="error", layer="In1.Cu", items=[dict(uuid="a"), dict(uuid="b")])
+        name = "a (quoted 'rule')"
+        text = "Copper connection too narrow (rule '%s' minimum connection width 0.2100 mm; actual 0.1500 mm) (GND1)"
+        neck = dict(type="connection_width", severity="warning", layer="In1.Cu", items=[dict(uuid="a")],
+                    description=text % name, rule=name, required=0.21, actual=0.15)
+        sliver = dict(type="copper_sliver", severity="warning", layer="In1.Cu", items=[], description="Copper sliver (GND1)")
+        for f in (zone, neck, sliver):
+            for excluded in (False, True):
+                report = dict(violations=[dict(f, excluded=excluded)])
+                comparison = bench.compare_reports(report, report, scope, board_text=board)
+                self.assertEqual((comparison["both"], comparison["severity_diff"]), (1, 0))
+        for f in (zone, neck):
+            with self.assertRaisesRegex(ValueError, "duplicate zone identifier"):
+                bench.compare_reports({}, dict(violations=[f]), scope, board_text=board.replace("uuid x", "uuid a"))
+        old = "(kicad_pcb (zone (tstamp FAB) (layer F.Cu)))"
+        self.assertEqual(bench.zone_layers(old)[0], {"00000000-0000-0000-0000-000000000fab": {"F.Cu"}})
 
     def test_directed_angles(self):
         def angle(a, b, value, severity="error"):
@@ -1244,7 +1355,7 @@ class CheckKicadTests(unittest.TestCase):
         try:
             with open(os.path.join(tmp, "a.kicad.json"), "w") as f:
                 json.dump({"violations": [{"type": "clearance", "severity": "error"},
-                                          {"type": "connection_width", "severity": "warning"}]}, f)
+                                          {"type": "solder_mask_bridge", "severity": "warning"}]}, f)
             self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error"}]}),
                              {"clearance/error": 1})
             self.assertEqual(check_kicad.counts({"violations": [{"type": "clearance", "severity": "error", "excluded": True, "comment": "c"}]}),
@@ -1664,8 +1775,8 @@ class LedgerTests(unittest.TestCase):
                 # a checked type with no items
                 {"type": "hole_clearance", "severity": "warning", "items": []},
                 # types hyperdrc doesn't check
-                {"type": "connection_width", "severity": "warning", "items": [{"uuid": "v1"}]},
-                {"type": "connection_width", "severity": "error", "items": [{"uuid": "v1"}]},
+                {"type": "solder_mask_bridge", "severity": "warning", "items": [{"uuid": "v1"}]},
+                {"type": "solder_mask_bridge", "severity": "error", "items": [{"uuid": "v1"}]},
                 {"type": "silk_overlap", "severity": "warning", "items": [{"uuid": "s1"}, {"uuid": "s2"}]},
                 {"type": "made_up_type", "items": [{"uuid": "x"}]},     # no severity
                 {"severity": "error", "items": []},                    # no type
@@ -1700,8 +1811,8 @@ class LedgerTests(unittest.TestCase):
         led = bench.ledger(k, self.SCOPE)
         self.assertEqual(led["by_type"], {
             "clearance": {"error": 1}, "hole_clearance": {"warning": 1}, "made_up_type": {"unknown": 1},
-            "silk_overlap": {"warning": 1}, "unconnected_items": {"error": 1}, "unknown": {"error": 1},
-            "connection_width": {"warning": 1, "error": 1}})
+            "silk_overlap": {"warning": 1}, "solder_mask_bridge": {"warning": 1, "error": 1},
+            "unconnected_items": {"error": 1}, "unknown": {"error": 1}})
         self.assertEqual(list(led["by_type"]), sorted(led["by_type"]))   # stable order
         self.assertEqual(led["total"], 8)
         self.assertEqual(led["floor_types"], [])
@@ -1710,7 +1821,7 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(bench.ledger({}, set()), {"total": 0, "by_type": {}, "floor_types": []})
 
     def test_ledger_marks_counts_at_kicads_limit(self):
-        isolated = [{"type": "connection_width", "severity": "warning", "items": [{"uuid": "v%d" % i}]}
+        isolated = [{"type": "solder_mask_bridge", "severity": "warning", "items": [{"uuid": "v%d" % i}]}
                     for i in range(bench.KICAD_LIMIT)]
         # 498 unconnected items is under the extended limit; clearance counts every finding,
         # in scope or not, toward its limit of 499.
@@ -1718,7 +1829,7 @@ class LedgerTests(unittest.TestCase):
         clearance = [{"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "t2"}]}] * 498
         clearance.append({"type": "clearance", "severity": "error", "items": [{"uuid": "t1"}, {"uuid": "out"}]})
         led = bench.ledger({"violations": isolated + clearance, "unconnected_items": unconnected}, self.SCOPE)
-        self.assertEqual(led["floor_types"], ["clearance", "connection_width"])
+        self.assertEqual(led["floor_types"], ["clearance", "solder_mask_bridge"])
         self.assertEqual(led["by_type"]["clearance"], {"error": 1})
         self.assertEqual(led["by_type"]["unconnected_items"], {"error": 498})
         led = bench.ledger({"violations": isolated[:-1]}, self.SCOPE)
@@ -1728,15 +1839,15 @@ class LedgerTests(unittest.TestCase):
         rows = [
             {"board": "a", "ledger": bench.ledger(self.kicad(), self.SCOPE)},
             {"board": "b", "ledger": {"total": 1300, "by_type": {"lib_footprint_issues": {"warning": 1100},
-                                                                   "connection_width": {"warning": 200}},
-                                      "floor_types": ["connection_width"]}},
+                                                                   "solder_mask_bridge": {"warning": 200}},
+                                      "floor_types": ["solder_mask_bridge"]}},
             {"board": "c"},                                 # hyperdrc only: no ledger
             {"board": "d", "error": "failed"},
         ]
         t = bench.ledger_table(rows).splitlines()
         self.assertEqual(t[0], "| Family | KiCad types (count) | Total | Boards |")
         self.assertEqual(t[2], "| Library parity | `lib_footprint_issues` 1,100 | 1,100 | 1 |")
-        self.assertEqual(t[3], "| Neck width | `connection_width` ≥202 | ≥202 | 2 |")
+        self.assertEqual(t[3], "| Solder mask | `solder_mask_bridge` ≥202 | ≥202 | 2 |")
         # families of equal total in name order; unknown types under Other
         self.assertEqual(t[4], "| Other | `clearance` 1, `hole_clearance` 1, `made_up_type` 1, `unconnected_items` 1, `unknown` 1 | 5 | 1 |")
         self.assertEqual(t[5], "| Silkscreen | `silk_overlap` 1 | 1 | 1 |")
@@ -2020,6 +2131,80 @@ class RunTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "wrong item count"):
                         read(report)
+
+    def test_zone_report_item_count(self):
+        path = os.path.join(self.out, "b.kicad.json")
+        zone = dict(type="zones_intersect", severity="error", items=[])
+        for count in range(4):
+            zone["items"] = [{"uuid": self.ids["t1"]}] * count
+            with open(path, "w") as f:
+                json.dump(dict(kicad_report(self.board), violations=[zone]), f)
+            if count in (0, 1, 2):
+                bench.read_report(path, kicad_board=self.board)
+            else:
+                with self.assertRaisesRegex(ValueError, "wrong item count"):
+                    bench.read_report(path, kicad_board=self.board)
+
+    def test_zone_counts_and_missing_identifiers(self):
+        board = """(kicad_pcb (layers (0 F.Cu signal) (4 In1.Cu signal) (2 B.Cu signal))
+                    (zone (uuid a) (layers *.Cu)) (zone (uuid b) (layers F&B.Cu))
+                    (footprint X (zone (uuid x) (layers F&B.Cu)) (zone (uuid y) (layers *.Cu))))"""
+        scope = bench.checked_uuids(board)
+
+        def zone(ids, severity="error"):
+            return dict(type="zones_intersect", items=[dict(uuid=i) for i in ids], severity=severity, layer="F.Cu")
+
+        def check(k, h, both, missed=0, extra=0, severity=0, capped=0):
+            result = bench.compare_reports(dict(violations=k), dict(violations=h), scope, board_text=board)
+            for key, count in (("both", both), ("missed", missed), ("extra", extra),
+                               ("severity_diff", severity), ("capped", capped)):
+                self.assertEqual(result[key], count, key)
+
+        a, b, blank, warn = zone("ab"), zone("yx"), zone(""), zone("xy", "warning")
+        check([a, blank], [b, a], 2)
+        check([a, b], [b, a], 2)
+        check([a], [a, b], 1, extra=1)
+        check([a, blank], [a], 1, missed=1)
+        check([blank], [a], 0, missed=1, extra=1)
+        check([blank], [zone("ax")], 0, missed=1, extra=1)
+        check([blank, b], [b], 1, missed=1)
+        back = dict(warn, layer="B.Cu")
+        check([blank, b], [back, b], 2, severity=1)
+        check([b, warn], [back, b], 2)
+        check([a, a], [a], 1, missed=1)
+        check([a], [a, dict(a, layer="B.Cu")], 1, extra=1)
+        with mock.patch.dict(bench.KICAD_LIMITS, zones_intersect=1):
+            check([a], [a, dict(a, layer="B.Cu")], 1, capped=1)
+        check([zone("a")], [zone("ax")], 1)
+        check([zone("a")], [zone("bx")], 0, missed=1, extra=1)
+        check([zone("a")], [b], 0, missed=1, extra=1)
+        check([zone("a")], [a], 0, missed=1, extra=1)
+        check([a, zone("a"), blank], [a, b, zone("ax")], 3)
+        with self.assertRaisesRegex(ValueError, "duplicate zone intersection"):
+            check([a, a], [a, zone("ba")], 0)
+        for layer in ("In1.Cu", "In2.Cu", ""):
+            with self.subTest(layer=layer), self.assertRaisesRegex(ValueError, "shared enabled"):
+                check([a], [dict(a, layer=layer)], 0)
+        with self.assertRaisesRegex(ValueError, "duplicate zone identifier"):
+            bench.zone_layers("(kicad_pcb (zone (uuid a)) (zone (uuid a)))")
+        self.assertEqual(bench.zone_layers("(kicad_pcb (zone) (zone (tstamp t) (layer F.Cu)))")[0],
+                         {"t": {"F.Cu"}})
+        check([b], [warn], 1, severity=1)
+        with self.assertRaisesRegex(ValueError, "invalid zone"):
+            check([], [blank], 0)
+        self.assertEqual(bench.ledger(dict(violations=[blank, a, b]), scope)["total"], 0)
+
+    @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
+    def test_zone_details_are_incomplete(self):
+        path = os.path.join(ROOT, "tests", "kicad", "zone_tip.kicad_pcb")
+        result = subprocess.run([os.environ["HD_BIN"], "--input", path, "--report", "-", "-q"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["violations"], [])
+        self.assertTrue(any(n.startswith("zones_intersect not fully checked: 2 zone pair(s)") for n in report["notes"]))
+        self.assertEqual(report["stats"]["zone_pairs_unchecked"], 2)
 
     def test_uuid_case_in_board_and_reports(self):
         a, b = self.ids["t1"], self.ids["t2"]
@@ -2645,7 +2830,8 @@ CHECKED = {"zones_not_checked": 0, "net_lengths_unchecked": 0, "pair_gaps_unchec
            "pair_lengths_unchecked": 0, "track_lengths_unchecked": 0,
            "track_joints_unchecked": 0, "annular_widths_unchecked": 0, "parity_unchecked": 0,
            "pads_not_checked": 0, "net_ties_not_checked": 0, "courtyards_not_checked": 0,
-           "items_not_checked": 0, "copper_graphics_not_checked": 0, "text_thickness_unchecked": 0}
+           "items_not_checked": 0, "copper_graphics_not_checked": 0, "text_thickness_unchecked": 0,
+           "connection_width_unchecked": 0, "zone_pairs_unchecked": 0, "sliver_layers_unchecked": 0}
 
 
 class SeededTests(unittest.TestCase):
@@ -3108,6 +3294,7 @@ class PrivateSummaryTests(unittest.TestCase):
     def test_witness_counts(self):
         cases = [("missing_tuning_profile", {0}), ("length_out_of_range", {1, 2}),
                  (bench.UNCOUPLED, {1, 2}), ("too_many_vias", {1, 2, 3}),
+                 ("connection_width", {1, 2, 3}), ("copper_sliver", {0}), ("zones_intersect", {2}),
                  ("track_on_post_machined_layer", {2, 3}), ("track_not_centered_on_via", {2}),
                  ("unconnected_items", {2}), ("skew_out_of_range", {1}),
                  ("missing_footprint", {0}), ("duplicate_footprints", {2}),
@@ -3255,48 +3442,100 @@ class PrivateSummaryTests(unittest.TestCase):
         self.assertEqual(report["stats"]["copper_graphics_not_checked"], 6)
         with mock.patch.object(bench, "bench_board", return_value=dict(hyperdrc_exit_code=proc.returncode)), \
                 mock.patch.object(bench, "read_report", return_value=report):
-            self.assertEqual(private_summary.comparison(path),
-                             (False, "Comparison incomplete. Unchecked copper graphics 6."))
+            ok, result = private_summary.comparison(path)
+            self.assertFalse(ok)
+            self.assertIn(f"Exit code {proc.returncode}.", result)
+            self.assertIn("Unchecked items 9. Unchecked copper graphics 6.", result)
 
-    def test_partial_comparisons_publish_only_valid_graphics_totals(self):
-        secret = "synthetic-private-text"
-        stats = dict(items_not_checked=5, copper_graphics_not_checked=0)
-        report = dict(complete=False, checks=ALL_CHECKS, stats=stats, source=secret,
-                      notes=["footprint graphics on copper layers not checked yet " + secret,
-                             "creepage not fully checked: 42 graphics or text item(s) on copper layers " + secret],
-                      custom_rules=dict(rules=[dict(name=secret)]), violations=[])
-        finding = dict(type="track_dangling", severity="warning", pos=[123, 456],
-                       items=[dict(net=secret, uuid=secret)], rule=secret)
-        live = dict(report, stats=dict(stats, copper_graphics_not_checked=5), violations=[finding])
+    def test_private_comparison_diagnostics(self):
+        secret = "PRIVATE_NET|1.234|secret-path\n### Pinned\nMatched 123"
+        stats = dict(CHECKED, items_not_checked=5, connection_width_unchecked=1, zone_pairs_unchecked=7,
+                     sliver_layers_unchecked=3, pairs_tested=123456, **{secret: 234567})
+        report = dict(complete=False, checks=ALL_CHECKS, stats=stats, source=secret, notes=[secret],
+                      custom_rules=dict(rules=[dict(name=secret)]), violations=[
+                          dict(type="connection_width", severity="warning", pos=[123, 456],
+                               items=[dict(net=secret, uuid=secret)], rule=secret)])
         row = dict(hyperdrc_exit_code=3)
+        live = dict(report, stats=dict(stats, copper_graphics_not_checked=5))
+        expected = ("Comparison incomplete. Exit code 2. Unchecked sliver layers 3. "
+                    "Unchecked connection width 1. Unchecked zone pairs 7. Unchecked items 5.")
 
-        def compare(first, pinned):
+        def compare(first=row, pinned=report):
             out = io.StringIO()
+
+            def run(*args, **kwargs):
+                self.assertTrue(kwargs["no_creepage"])
+                print(secret)
+                print(secret, file=sys.stderr)
+                item = next(rows)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            rows = iter([first, dict(hyperdrc_exit_code=2)])
+            reports = [live] if isinstance(first, Exception) or not isinstance(first, dict) or "error" in first else [pinned, live]
             with mock.patch.object(private_summary.Path, "rglob", return_value=[private_summary.Path(secret)]), \
-                    mock.patch.object(bench, "bench_board", side_effect=[first, dict(hyperdrc_exit_code=2)]), \
-                    mock.patch.object(bench, "read_report", side_effect=[pinned, live]), \
+                    mock.patch.object(bench, "bench_board", side_effect=run), \
+                    mock.patch.object(bench, "read_report", side_effect=reports), \
                     redirect_stdout(out), redirect_stderr(out):
                 self.assertEqual(private_summary.main("compare"), 1)
             self.assertNotIn(secret, out.getvalue())
-            return out.getvalue().splitlines()
+            header, summary, second, detail = out.getvalue().splitlines()
+            self.assertEqual((header, second, detail), ("### Pinned", "### Live", expected + " Unchecked copper graphics 5."))
+            return summary
 
-        self.assertEqual(compare(row, report), [
-            "### Pinned", "Comparison incomplete. Unchecked copper graphics 0.",
-            "### Live", "Comparison incomplete. Unchecked copper graphics 5."])
-        for key in stats:
-            for bad in (None, False, -1, 1.5, secret, 2**64):
-                invalid = dict(report, stats=dict(stats, **{key: bad}))
-                self.assertEqual(compare(row, invalid)[0], "Pinned check failed.")
-            missing = dict(report, stats={k: v for k, v in stats.items() if k != key})
-            self.assertEqual(compare(row, missing)[0], "Pinned check failed.")
-        inconsistent = dict(report, stats=dict(stats, copper_graphics_not_checked=6))
-        self.assertEqual(compare(row, inconsistent)[0], "Pinned check failed.")
-        for bad in (dict(row, error=secret), *(dict(hyperdrc_exit_code=c) for c in (0, 1, 2.0, 5, False, None))):
-            self.assertEqual(compare(bad, report)[1], "Comparison incomplete.")
+        self.assertEqual(compare(), expected.replace("Exit code 2", "Exit code 3"))
+        self.assertEqual(compare(pinned=dict(report, stats=CHECKED)), "Comparison incomplete. Exit code 3.")
+        failure = "Report validation failed. Exit code 3."
+        self.assertEqual(set(creepage_summary.UNCHECKED), set(CHECKED))
+        for key, label in creepage_summary.UNCHECKED.items():
+            valid = dict(CHECKED, **{key: 1})
+            if key == "copper_graphics_not_checked":
+                valid["items_not_checked"] = 1
+            self.assertIn(label + " 1.", compare(pinned=dict(report, stats=valid)))
+            for bad in (None, False, True, -1, 1.5, secret, [secret], {secret: 1}, 2**64):
+                self.assertEqual(compare(pinned=dict(report, stats=dict(stats, **{key: bad}))), failure)
+            self.assertEqual(compare(pinned=dict(report, stats={k: v for k, v in stats.items() if k != key})), failure)
         for invalid in (dict(report, complete=0), dict(report, checks=None), dict(report, baseline={}),
-                        dict(report, checks=dict(ALL_CHECKS, not_checked=[secret])),
-                        dict(report, checks=dict(ALL_CHECKS, checked=["track_width"]))):
-            self.assertEqual(compare(row, invalid)[1], "Comparison incomplete.")
+                        dict(report, checks=dict(ALL_CHECKS, not_checked=[secret])), dict(report, stats=None),
+                        dict(report, checks=dict(ALL_CHECKS, checked=["track_width"])),
+                        dict(report, stats=dict(stats, copper_graphics_not_checked=6)), ValueError(secret)):
+            self.assertEqual(compare(pinned=invalid), failure)
+        for bad in (dict(row, error=secret), None, RuntimeError(secret)):
+            self.assertEqual(compare(first=bad), "Compare error.")
+        for code in (0, 1, 2.0, 5, -42, 256, True, None, secret):
+            suffix = f" Exit code {code}." if type(code) is int and code in (1, 5) else ""
+            self.assertEqual(compare(first=dict(hyperdrc_exit_code=code)), "Report validation failed." + suffix)
+
+    def test_copper_witnesses_and_exclusions(self):
+        for kind, n in (("connection_width", 4), ("zones_intersect", 2), ("copper_sliver", 0)):
+            items = [dict(uuid=str(i)) for i in range(n)]
+            for severity in ("warning", "error"):
+                for rule in ("board setup constraints", "netclass 'Default'", "rule (a's)"):
+                    finding = dict(type=kind, severity=severity, rule=rule, items=items)
+                    report = dict(complete=True, checks=ALL_CHECKS, stats=CHECKED, exclusions=NO_EXCLUSIONS,
+                                  counts={kind: 1}, violations=[finding], custom_rules=None)
+                    self.assertTrue(creepage_summary.complete(report, 2))
+                    self.assertFalse(creepage_summary.complete(report, 0))
+                    unconfirmed = dict(report, violations=[dict(finding, exclusion_unconfirmed=True)],
+                                       exclusions=dict(NO_EXCLUSIONS, in_project=1, unconfirmed=1))
+                    self.assertTrue(creepage_summary.complete(unconfirmed, 2))
+                    self.assertFalse(creepage_summary.complete(dict(unconfirmed, exclusions=NO_EXCLUSIONS), 2))
+                    excluded = dict(report, violations=[dict(finding, excluded=True, comment=rule)], counts={},
+                                    exclusions=dict(NO_EXCLUSIONS, in_project=1, excluded=1))
+                    self.assertTrue(creepage_summary.complete(excluded, 0))
+                    self.assertFalse(creepage_summary.complete(excluded, 2))
+                    if n:
+                        for bad in ([items[0]] * n, [dict(uuid=[])] * n, [dict(uuid="")] * n):
+                            self.assertFalse(creepage_summary.valid_witnesses(dict(finding, items=bad)))
+                    if kind == "connection_width":
+                        custom = dict(complete=True, rules=[dict(name=rule, status="applied", severity="exclusion")], errors=[])
+                        self.assertTrue(creepage_summary.complete(dict(excluded, custom_rules=custom,
+                                                                      exclusions=dict(NO_EXCLUSIONS, excluded=1)), 0))
+            checked = [t for t in bench.TYPES if t != kind]
+            for wrong in (checked, checked + [checked[0]], checked + [kind, kind]):
+                self.assertFalse(creepage_summary.unfiltered(dict(checks=dict(ALL_CHECKS, checked=wrong))))
+            self.assertTrue(creepage_summary.unfiltered(dict(checks=dict(ALL_CHECKS, checked=checked + [kind]))))
 
     def test_comparison_rejects_bad_results_and_keeps_the_next_row(self):
         secret = "synthetic-private-text"
@@ -3484,7 +3723,7 @@ class PrivateSummaryTests(unittest.TestCase):
                     mock.patch.object(bench, "bench_board", return_value=excluded_row):
                 self.assertIn("Matched 3", check("compare", 0))
                 excluded_row["hyperdrc_exit_code"] = 2
-                self.assertIn("incomplete", check("compare", 1))
+                self.assertIn("Report validation failed.", check("compare", 1))
             for change in (dict(type=None), dict(type=secret), dict(severity=secret), dict(items=[]),
                            dict(items=[{"uuid": "a"}]), dict(items=None), dict(items=[{"uuid": "a"}, {}]),
                            dict(items=[{"uuid": ""}, {"uuid": "b"}])):
@@ -3505,19 +3744,19 @@ class PrivateSummaryTests(unittest.TestCase):
                         mock.patch.dict(report, counts={kind: 1}):
                     for mode in ("compare", "creepage"):
                         output = check(mode, int(n < 2))
-                        self.assertEqual("incomplete" in output, n < 2)
+                        self.assertEqual(("incomplete" if mode == "creepage" else "Report validation failed.") in output, n < 2)
             with mock.patch.dict(report["timing"], creepage=True):
                 self.assertIn("check failed", check("creepage", 1))
             with mock.patch.dict(report, complete=False):
-                self.assertIn("incomplete", check("compare", 1))
+                self.assertIn("Comparison incomplete.", check("compare", 1))
                 self.assertIn("incomplete", check("creepage", 1))
             for key in CHECKED:
                 with mock.patch.dict(report, stats={k: v for k, v in report["stats"].items() if k != key}):
-                    self.assertIn("incomplete", check("compare", 1))
+                    self.assertIn("Report validation failed.", check("compare", 1))
                     self.assertIn("incomplete", check("creepage", 1))
             for key in CHECKED:
                 with mock.patch.dict(report["stats"], {key: 1}):
-                    self.assertIn("incomplete", check("compare", 1))
+                    self.assertIn("Report validation failed.", check("compare", 1))
                     self.assertIn("incomplete", check("creepage", 1))
             for code, partial in ((0, {}), (2, None), (3, report), (0, report),
                                   (2, dict(report, counts={})), (0, {"complete": True})):
@@ -3528,12 +3767,12 @@ class PrivateSummaryTests(unittest.TestCase):
             with mock.patch.dict(report["timing"], creepage=-1):
                 self.assertIn("check failed", check("creepage", 1))
             counts["both"] = secret
-            self.assertIn("check failed", check("compare", 1))
+            self.assertIn("Report validation failed.", check("compare", 1))
             counts["both"] = 0
             report["seconds"] = secret
-            self.assertIn("check failed", check("compare", 1))
+            self.assertIn("Report validation failed.", check("compare", 1))
             with mock.patch.object(bench, "bench_board", side_effect=RuntimeError(secret)):
-                self.assertIn("check failed", check("compare", 1))
+                self.assertIn("Compare error.", check("compare", 1))
 
 
 class CreepageSummaryTests(unittest.TestCase):

@@ -111,10 +111,10 @@ def measurement(value):
 
 
 def witness_count(kind, n):
-    """HyperDRC lists all selected items for a via count. KiCad lists only one."""
-    if kind in ("missing_tuning_profile", "missing_footprint"):
+    """HyperDRC lists all items for a via count or a narrow connection."""
+    if kind in ("missing_tuning_profile", "missing_footprint", "copper_sliver"):
         return n == 0
-    if kind == "too_many_vias":
+    if kind in ("too_many_vias", "connection_width"):
         return n > 0
     if kind == "track_on_post_machined_layer":
         return n >= 2  # One track can end on several bored vias and pads.
@@ -133,6 +133,11 @@ def valid_witnesses(finding):
         return False
     if not all(isinstance(i, dict) for i in items):
         return False
+    if kind in ("zones_intersect", "connection_width"):
+        # Only KiCad omits footprint zones. The native report always
+        # includes both zones and every contributor to a connection.
+        ids = [i.get("uuid") for i in items]
+        return all(isinstance(u, str) and u for u in ids) and len(set(ids)) == len(ids)
     if kind == "invalid_outline":
         # A missing outline names the board itself. Only this item has no UUID.
         if len(items) == 1 and items[0].get("kind") == "board":
@@ -174,6 +179,28 @@ def unfiltered(report):
             and sorted(checks["checked"]) == sorted(bench.TYPES))
 
 
+# Keys to validate and the only labels allowed in a private failure report.
+UNCHECKED = {
+    "sliver_layers_unchecked": "Unchecked sliver layers",
+    "connection_width_unchecked": "Unchecked connection width",
+    "zone_pairs_unchecked": "Unchecked zone pairs",
+    "items_not_checked": "Unchecked items",
+    "copper_graphics_not_checked": "Unchecked copper graphics",
+    "zones_not_checked": "Unchecked zones",
+    "net_lengths_unchecked": "Unchecked net lengths",
+    "pair_gaps_unchecked": "Unchecked pair gaps",
+    "pair_lengths_unchecked": "Unchecked pair lengths",
+    "track_lengths_unchecked": "Unchecked track lengths",
+    "track_joints_unchecked": "Unchecked track joints",
+    "annular_widths_unchecked": "Unchecked annular widths",
+    "parity_unchecked": "Unchecked parity",
+    "pads_not_checked": "Unchecked pads",
+    "net_ties_not_checked": "Unchecked net ties",
+    "text_thickness_unchecked": "Unchecked text thickness",
+    "courtyards_not_checked": "Unchecked courtyards",
+}
+
+
 def complete(report, code):
     """Validate the full, unfiltered report requested by both summary commands."""
     if type(code) is not int or code not in (0, 2):
@@ -190,13 +217,7 @@ def complete(report, code):
     stats, counts, findings = report.get("stats"), report.get("counts"), report.get("violations")
     if (not isinstance(stats, dict) or not isinstance(counts, dict) or not isinstance(findings, list)
             or any(type(stats.get(k)) is not int or stats[k] != 0
-                   for k in ("zones_not_checked", "net_lengths_unchecked",
-                             "pair_gaps_unchecked", "pair_lengths_unchecked",
-                             "track_lengths_unchecked", "track_joints_unchecked",
-                             "annular_widths_unchecked", "parity_unchecked",
-                             "pads_not_checked", "net_ties_not_checked",
-                             "items_not_checked", "copper_graphics_not_checked",
-                             "text_thickness_unchecked", "courtyards_not_checked"))
+                   for k in UNCHECKED)
             or any(k not in bench.TYPES or type(n) is not int or n < 0 for k, n in counts.items())):
         return False
     exclusions = report.get("exclusions")

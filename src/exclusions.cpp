@@ -118,7 +118,9 @@ std::optional<Exclusion> parse_exclusion(std::string_view text) {
         main = f[5];  // after a layer name and the kind of marker, from KiCad 9.0.4
         aux = f[6];
     } else if (e.type == "copper_sliver" || e.type == "generic_warning" || e.type == "generic_error") {
-        aux = kNilUuid;  // a layer name
+        // PCB_MARKER::DeserializeFromString reads field 4 as a layer name (defaulting to F.Cu).
+        e.layer = marker_layer(f[4]) ? std::string(f[4]) : "F.Cu";
+        aux = kNilUuid;
     }
     e.main = canonical_uuid(main);
     e.aux = canonical_uuid(aux);

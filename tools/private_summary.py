@@ -18,32 +18,50 @@ import creepage_summary
 from creepage_summary import complete, measurement
 
 
+def incomplete(report, code):
+    """Only print known counters from an unfiltered, incomplete run."""
+    failure = "Report validation failed."
+    status = " Exit code %d." % code if type(code) is int and 0 < code <= 255 else ""
+    if (type(code) is not int or code not in (2, 3) or not isinstance(report, dict)
+            or report.get("complete") is not False or not creepage_summary.unfiltered(report)):
+        return False, failure + status
+    stats = report.get("stats")
+    if (not isinstance(stats, dict) or any(type(stats.get(key)) is not int or not 0 <= stats[key] < 2**64
+                                          for key in creepage_summary.UNCHECKED)
+            or stats["copper_graphics_not_checked"] > stats["items_not_checked"]):
+        return False, failure + status
+    detail = "".join(" %s %d." % (label, stats[key]) for key, label in creepage_summary.UNCHECKED.items() if stats[key])
+    return False, "Comparison incomplete." + status + detail
+
+
 def comparison(board):
     with tempfile.TemporaryDirectory() as folder:
-        row = bench.bench_board(str(board), "build/hyperdrc", folder, "kicad-cli", no_creepage=True)
-        report = bench.read_report(os.path.join(folder, board.stem + ".hyperdrc.json"))
-    code = row.get("hyperdrc_exit_code")
-    # An unrelated omission (e.g. copper text) need not hide the graphics total.
-    # A filtered run may never have read the graphics. Never infer zero from notes.
-    ok = complete(report, code)
-    partial = (type(code) is int and code in (2, 3) and isinstance(report, dict)
-               and report.get("complete") is False and creepage_summary.unfiltered(report))
-    if "error" in row or not (ok or partial):
-        return False, "Comparison incomplete."
+        try:
+            row = bench.bench_board(str(board), "build/hyperdrc", folder, "kicad-cli", no_creepage=True)
+        except Exception:
+            # Even a parser error can contain a path or a complete finding.
+            return False, "Compare error."
+        if not isinstance(row, dict) or "error" in row:
+            return False, "Compare error."
+        code = row.get("hyperdrc_exit_code")
+        try:
+            report = bench.read_report(os.path.join(folder, board.stem + ".hyperdrc.json"))
+        except Exception:
+            return incomplete(None, code)
+    if not complete(report, code):
+        return incomplete(report, code)
     stats = report["stats"]
-    graphics, items = stats["copper_graphics_not_checked"], stats["items_not_checked"]
-    if type(graphics) is not int or type(items) is not int or not 0 <= graphics <= items < 2**64:
-        raise ValueError("invalid graphics count")
-    total = " Unchecked copper graphics %d." % graphics
-    if not ok:
-        return False, "Comparison incomplete." + total
-    c = row["compare"]
-    counts = (c["both"], c["missed"], c["extra"], c["severity_diff"], c["capped"], c["overlap"],
-              c["creepage_unchecked"], report["threads"], stats["pairs_tested"])
-    times = (row["hyperdrc_s"], row["kicad_s"], report["seconds"])
-    if (not all(type(n) is int and n >= 0 for n in counts) or report["threads"] == 0
-            or not all(measurement(t) for t in times)):
-        raise ValueError("invalid summary")
+    total = " Unchecked copper graphics %d." % stats["copper_graphics_not_checked"]
+    try:
+        c = row["compare"]
+        counts = (c["both"], c["missed"], c["extra"], c["severity_diff"], c["capped"], c["overlap"],
+                  c["creepage_unchecked"], report["threads"], stats["pairs_tested"])
+        times = (row["hyperdrc_s"], row["kicad_s"], report["seconds"])
+        if (not all(type(n) is int and 0 <= n < 2**64 for n in counts) or report["threads"] == 0
+                or not all(measurement(t) for t in times)):
+            return incomplete(report, code)
+    except (KeyError, TypeError):
+        return incomplete(report, code)
     return True, ("Matched %d, missed %d, extra %d, severity differences %d, beyond limit %d, "
                   "overlaps %d, creepage findings excluded %d, threads %d, pairs tested %d. "
                   "HyperDRC %.3f s, KiCad %.3f s, check %.3f s." % (counts + times) + total)

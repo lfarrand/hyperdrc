@@ -257,6 +257,40 @@ TEST_CASE("kicad_int: a ring excludes the interior and a large arc uses its two 
     CHECK_FALSE(arc_collision(ring, point, 0, 0));
 }
 
+TEST_CASE("kicad_int: the corner radius closes the arc for a round rectangle", "[kicad_int]") {
+    // The opening is 254663 nm. At equality the arc stays open. One nm
+    // more makes KiCad test the disc against each side (arc_roundrect_tie).
+    const auto points = hd::shape_arc_points(hd::drawn_arc({-100000, 1000000}, {50000, -1500000}, {-354663, 1000000}));
+    auto arc = stroke(points.start, points.end, 50000);
+    arc.curved = hd::make_kicad_arc(arc.a, points.mid, arc.b, arc.arc);
+    REQUIRE(hd::kicad_ring_sweep(arc.arc));
+    const auto box = hd::rect_polygon({137330, 237164}, 381030, 665086, 0);
+    hd::CoreShape pad;
+    pad.poly = &box;
+    pad.rect = true;
+    pad.r = 190515;
+    const double gap = hd::closest_cores(arc, pad).dist - arc.r - pad.r;
+    CHECK_FALSE(collision(arc, pad, gap, 64148));  // Use the ordinary gap.
+    const auto inside = collision(arc, pad, gap, 64149);
+    REQUIRE(inside);
+    CHECK_FALSE(inside->hit);  // Both ends of every side are too far inside the disc.
+    for (bool flip : {false, true}) {
+        const auto hit = flip ? collision(arc, pad, gap, 199500) : collision(pad, arc, gap, 199500);
+        REQUIRE(hit);
+        CHECK(hit->hit);
+        CHECK(hit->actual == 0);
+    }
+    arc.r = 250000;
+    const auto core = collision(arc, pad, gap - 200000, 64149);
+    REQUIRE(core);
+    CHECK(core->hit);
+    CHECK(core->actual > 18000);
+    CHECK(core->actual < 19000);
+    arc.r = 50000;
+    pad.r = 0;
+    CHECK_FALSE(collision(arc, pad, gap + 190515, 199500));
+}
+
 TEST_CASE("kicad_int: two polygons and a segment use different projections", "[kicad_int]") {
     // The projection of (7,-2) on (0,0)-(10,20) is (0.6,1.2).
     // Rounded point (1,1): 6^2 + 3^2 = 45. Rounded square: 51.2 -> 51.

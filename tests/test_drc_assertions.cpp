@@ -47,6 +47,7 @@ DrcResult check_text(const Board& b, const std::string& rules_text, int threads 
     r.clearance = 0;
     r.hole_to_hole = r.hole_clearance = r.edge_clearance = 0;
     r.severities[vt::kInvalidOutline] = "ignore";
+    r.severities[vt::kZonesIntersect] = "ignore";
     if (!severity.empty()) r.severities["assertion_failure"] = severity;
     std::vector<std::vector<std::string>> layers;
     for (const auto& l : b.copper_layers) layers.push_back({l});

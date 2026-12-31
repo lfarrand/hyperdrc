@@ -1,5 +1,24 @@
 # Benchmarks
 
+## Copper graphics, zone outlines and necks on 2026-12-31
+
+On Ubuntu 26.04 x86-64, Callgrind 3.26.0 counted instructions for one
+Release run per board and build. Both builds used GCC 13.4.0, one checker
+thread, `--all-track-errors` and `--creepage-kicad`. The budgets did not change.
+
+| Board | Before the fixes (`dabcf628`) | With the fixes | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 597,641,266 | 598,822,530 | +0.198% | −17.93% |
+| vme-wren | 6,383,100,031 | 6,384,179,451 | +0.017% | −2.77% |
+| jetson-agx-thor-baseboard | 6,047,375,945 | 6,046,077,421 | −0.021% | −0.62% |
+
+KiCad 10.0.9 and HyperDRC matched 8,367 findings on 327 fixtures and 13 demos,
+including 15 schematic checks. There were no missed findings, extra findings
+or severity differences. KiCad's limits prevented comparison of 233 more
+findings. The report check matched 6,983 entries in this run. The cluster
+check matched 1,554 copper clusters on split nets.
+The 1,054 reports at one and eight threads agreed after removal of the run fields.
+
 ## Open-hardware corpus, 2026-12-30
 
 On Ubuntu 26.04 x86-64 with KiCad 10.0.9, all 37 boards had zero missed
@@ -970,7 +989,7 @@ checking, writing the report. *Check* is hyperdrc's checker alone.
 
 *Both*, *missed* and *extra* count findings in the scope of
 [`tools/bench.py`](../tools/bench.py). The [roadmap](ROADMAP.md) lists all
-54 checked types. The comparison uses the type and item UUIDs. UUIDs are
+57 checked types. The comparison uses the type and item UUIDs. UUIDs are
 case-insensitive. For track angles the comparison keeps both directions and
 the number of occurrences. It checks the angle at the precision that KiCad
 prints. For outline findings, it also checks the position where KiCad can
@@ -999,6 +1018,13 @@ This run compared filled board rectangles for missing connections only.
 
 The demo rows are from 2026-12-25 against KiCad 10.0.9. The MPS_Switching_Cell row is from
 2026-11-17 against KiCad 10.0.8, before the four types of 2026-12-24 were in scope.
+
+For zone intersections, the comparison counts each occurrence for a pair. KiCad can
+omit the layer. Each HyperDRC layer must be enabled, common to both zones and
+unique for the pair. KiCad can omit the identifier of each footprint zone. Match
+full pairs first. A finding with one identifier must match that board zone and a
+footprint zone. A finding without identifiers requires two footprint zones.
+This checks the count. It cannot confirm an identifier or layer that KiCad omits.
 
 | Board | Both | Missed | Extra | Beyond KiCad's limit |
 |---|---:|---:|---:|---:|
@@ -1738,10 +1764,104 @@ variation between runs. Other builds ran at the same time.
 | vme-wren | 515.692 | 520.154 | +0.9% |
 | jetson-agx-thor-baseboard | 473.420 | 476.361 | +0.6% |
 
+## Batch 7 (items 18, 80 and 83)
+
+### Batch 7 after the custom pad and arc fixes, 2026-12-31
+
+We built the parent and Batch 7 with GCC 13.4.0 in Release mode on Ubuntu
+26.04 x86-64. Callgrind 3.26.0 counted one run per KiCad 10.0.9 demo with
+one checker thread. The input hashes matched `tools/perf_budget.json`.
+The budget uses GCC 13.3.0 and Callgrind 3.22.0.
+
+| Board | Parent `91b89f44` | Batch 7 | Change from parent | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 681,470,547 | 597,552,397 | −12.31% | −18.10% |
+| vme-wren | 6,463,784,204 | 6,383,063,029 | −1.25% | −2.79% |
+| jetson-agx-thor-baseboard | 5,411,504,788 | 6,047,547,064 | +11.75% | −0.59% |
+
+Jetson used 636,042,276 more instructions than the parent. Its count was
+36,032,819 instructions below the budget before the 2% allowance. Other
+jobs shared the machine, so we did not compare elapsed times.
+
+On the 13 demos and 320 fixtures, 8,332 findings matched. There were no
+missed or extra findings and no severity differences. KiCad's limits
+prevented comparison of 233 more findings. The report check matched
+6,947 entries. An earlier run matched 6,946. KiCad named a different
+item for one `track_on_post_machined_layer` finding on `backdrill`.
+All 1,040 Linux reports for the fixtures and 200 generated boards were
+identical with one and eight threads after removal of the run details.
+
+The seven seeds that failed on 2026-12-31 and their reduced boards matched
+KiCad 10.0.9. On the first run, 199 of the 200 fixed seeds and 161 of
+the 166 saved seeds matched. For seeds 104090000 to 104090499, 498 of
+500 matched on the first run. For each of the other eight seeds, KiCad
+gave different results on repeated runs. One of those results matched
+the original HyperDRC report in each case.
+
+The 333 boards left 2,721 of 32,400 lines of `src` untested with GCC 13.4.0.
+The baseline is 2,742 lines with GCC 13.3.0. The tests covered 32,908 of
+34,066 C++ lines (96.60%) and 14,477 of 14,569 Python statements (99.37%).
+For the changes from `91b89f44`, the tests covered 4,292 of 4,471 C++ lines
+and 658 of 660 Python statements.
+
+### Batch 7 before the custom pad and arc fixes, 2026-12-31
+
+We built both revisions with GCC 13.4.0 in Release mode on Ubuntu 26.04
+x86-64. Callgrind 3.26.0 counted one run per KiCad 10.0.9 demo with one
+checker thread. The input files matched the hashes in `tools/perf_budget.json`.
+The budget uses GCC 13.3.0 and Callgrind 3.22.0.
+
+| Board | Parent `91b89f44` | Batch 7 | Change from parent | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 681,499,997 | 599,064,782 | −12.10% | −17.90% |
+| vme-wren | 6,463,810,836 | 6,383,822,382 | −1.24% | −2.78% |
+| jetson-agx-thor-baseboard | 5,411,408,766 | 6,047,764,742 | +11.76% | −0.59% |
+
+Jetson used 636,355,976 more instructions than the parent. The count was
+157,486,738 instructions below the 2% failure threshold. The budgets did
+not change. On Jetson the Clipper2 function `ExecuteInternal` used
+376,594,867 instructions and `copper_necks` used 334,554,185. These are
+counts in the functions themselves, excluding calls.
+
+The 13 demos and 314 fixtures matched 8,305 findings with no missed or
+extra findings and no severity differences. KiCad’s limits prevented
+comparison of 233 more findings. The report check matched 6,921 entries.
+The 327 boards left 2,724 lines of `src` untested with GCC 13.4.0.
+
+### Before the rebase, 2026-12-30
+
+On 2026-12-30, we ran Callgrind on x86-64 Ubuntu 24.04 with GCC 13.3.0,
+Valgrind 3.22.0 and KiCad 10.0.9 demo boards. The counts include the new
+checks and the changes to the board reader and polygon operations.
+The differences below use the budgets in `tools/perf_budget.json`.
+
+| Board | Instructions | Difference from budget |
+|---|---:|---:|
+| video | 620,682,723 | −14.93% |
+| vme-wren | 6,514,752,297 | −0.79% |
+| jetson-agx-thor-baseboard | 6,200,623,216 | +1.92% |
+
+On Jetson, a single union of all copper on each layer used 8,531,419,603
+instructions in the trial build. The final build shares scan lines between
+copper groups, reuses edge storage and reads consecutive footprint lines
+in one pass. It used 6,843,429 more instructions than the first Batch 7 build
+on Jetson (+0.11%). The budgets did not change.
+
+On native Ubuntu x86-64, the 13 demos and 272 fixtures gave 7,987 matched
+findings. There were no missed findings, extra findings or severity
+differences. The report comparison checked 6,642 findings. The 285 boards
+left 2,727 lines of `src` untested with GCC 13.4.0. The baseline is 2,742
+lines with GCC 13.3.0. The compiler version can affect this count.
+
+The report check uses the HyperDRC report as a baseline for `neck_graphics`,
+`curved_slivers` and `zone_footprints`. It compares the number, severity and
+exclusion status of the new types in SARIF with KiCad. Each result must have
+the state `unchanged`. The coverage check runs the same commands.
+
 ## Polygon sets (item 79)
 
 The [polygon union report](research/polygon-union/README.md) gives the processor times
-and the point and area comparisons with KiCad 10.0.9. No DRC check uses the module yet.
+and the point and area comparisons with KiCad 10.0.9. The connection width and copper sliver checks use this module.
 
 On 2026-12-25 we ran `tools/bench.py --no-kicad` on vme-wren on a busy M5 Max.
 For three runs of each Apple Clang 21 Release build, median wall time was 14.614 s
@@ -1779,7 +1899,9 @@ the `kicad-compare` job's summary and artifact carry it on every run. From run 4
 `6d4ceb6` (KiCad 10.0.8, 13 demo boards and 11 fixture boards). KiCad stops at 199 findings
 per type per board (499 for `clearance` and `unconnected_items`), so a count that includes a
 board at the limit is a floor, marked ≥. This table predates the checks for
-`via_dangling`, `track_dangling`, `unconnected_items`, `isolated_copper` and `starved_thermal`.
+`via_dangling`, `track_dangling`, `unconnected_items`, `isolated_copper`,
+`starved_thermal`, `zones_intersect` and `connection_width`. The rows
+"Zone outlines" and "Neck width" below refer to the earlier run.
 
 | Family | KiCad types (count) | Total | Boards |
 |---|---|---:|---:|

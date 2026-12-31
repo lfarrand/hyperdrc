@@ -15,6 +15,7 @@
 // (5 µm by default) smaller than KiCad's on those corners.
 
 #include <cmath>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -34,6 +35,7 @@ struct PadPrimitive {
     Vec a, b, mid;            // Line a-b; Arc a-mid-b; Circle centre a, a point on it b; Rect corners a, b
     std::vector<Vec> pts;     // Poly
     std::vector<Vec> chords;  // Poly with arcs: the corners KiCad gives it (pts follows the arcs more closely)
+    std::vector<Vec> sliver_pts;  // Poly with arcs: stored points for copper_sliver
     double width = 0;         // stroke width
     bool filled = false;      // Circle, Rect, Poly
     bool proxy = false;       // gr_bbox, gr_vector: not copper, but KiCad's mask margin check sees it
@@ -53,6 +55,7 @@ struct PadGeom {
     unsigned chamfers = 0;    // bit 0 top left, 1 top right, 2 bottom left, 3 bottom right
     PadShapeKind anchor = PadShapeKind::Circle;  // custom pads: Circle or Rect
     int custom_spokes = 0;    // gr_vector proxies
+    bool sliver_incomplete = false;  // unsupported custom pad primitive for copper_sliver
     std::vector<PadPrimitive> primitives;        // custom pads
 };
 
@@ -80,6 +83,7 @@ struct PadCopper {
     std::vector<PadPart> parts;
     std::vector<Polygon> polys;
     BBox box;                 // of all parts, radii included
+    std::shared_ptr<const PadGeom> custom;  // anchor and primitives before placement
 };
 
 // How far solid copper reaches from a part's core. A filled circle with a stroke is a disc and a

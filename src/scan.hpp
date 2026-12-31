@@ -23,7 +23,7 @@
 
 namespace hd::scan {
 
-inline bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
+inline constexpr bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'; }
 
 // Is the '"' at `at` the start of a quoted string? Only at the start of a token, as in KiCad's
 // lexer: in ab"c it is a part of the atom. `string_end` is the position after the last string.

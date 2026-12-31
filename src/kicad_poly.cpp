@@ -12,7 +12,6 @@
 #include <map>
 #include <numbers>
 #include <numeric>
-#include <set>
 
 #include "kicad_arc.hpp"
 #include "kicad_int.hpp"
@@ -994,55 +993,6 @@ std::vector<std::pair<Vec, Vec>> Region::sides() const {
     return boundary_sides(cells_);
 }
 
-std::vector<std::pair<Vec, Vec>> Region::cuts() const {
-    // One slab's part of a hole's left side, and the copper on the left of it.
-    struct Left {
-        Vec top, bottom;            // the hole's side at y0 and at y1
-        double copper0, copper1;    // where the copper starts at y0 and at y1
-    };
-    std::vector<std::pair<Vec, Vec>> out;
-    for (int component = 0; component < components_; ++component) {
-        std::vector<std::vector<Gap>> gaps;
-        const std::vector<Cell> own = cells_of(component, gaps);
-        std::map<int, std::vector<Left>> holes;
-        std::size_t i = 0;
-        for (const auto& slab : gaps) {
-            // Gap k is on the right of cell k - 1. The last gap is always outside.
-            for (std::size_t k = 1; k + 1 < slab.size(); ++k) {
-                const Cell& c = own[i + k - 1];
-                if (slab[k].set != 0) holes[slab[k].set].push_back({rounded({c.r0, c.y0}), rounded({c.r1, c.y1}), c.l0, c.l1});
-            }
-            i += slab.size() - 1;
-        }
-        for (const auto& [set, sides] : holes) {
-            const double top = sides.front().top.y;  // slabs go up in y
-            double x = kInf;
-            for (const Left& s : sides) x = std::min({x, s.top.x, s.bottom.x});
-            // The corners at x, from the top down. Where one upright side goes on in the next
-            // slab, there is no corner.
-            std::set<double> corners, starts, ends;
-            for (const Left& s : sides) {
-                if (s.top.x == x) corners.insert(s.top.y);
-                if (s.bottom.x == x) corners.insert(s.bottom.y);
-                if (s.top.x != x || s.bottom.x != x || s.top.y == s.bottom.y) continue;
-                starts.insert(s.top.y);
-                ends.insert(s.bottom.y);
-            }
-            std::erase_if(corners, [&](double y) { return starts.count(y) && ends.count(y); });
-            // Clipper gives a hole's corners from its top down the left side, with the top one
-            // last, and Fracture takes the first of the leftmost corners.
-            const double y = corners.size() > 1 && *corners.begin() == top ? *std::next(corners.begin()) : *corners.begin();
-            double to = -kInf;
-            for (const Left& s : sides) {
-                if (s.top.x == x && s.top.y == y) to = std::max(to, s.copper0);
-                if (s.bottom.x == x && s.bottom.y == y) to = std::max(to, s.copper1);
-            }
-            out.emplace_back(rounded({to, y}), Vec{x, y});
-        }
-    }
-    return out;
-}
-
 double annulus_edges(const std::vector<std::pair<Vec, Vec>>& edges, Vec a, Vec b, double radius) {
     using kicad_int::P;
     const P slot_a = ip(a), slot_b = ip(b);
@@ -1091,22 +1041,13 @@ double annulus_edges(const std::vector<std::pair<Vec, Vec>>& edges, Vec a, Vec b
     return static_cast<double>(kicad_shapes::norm_int({best_a.x - best_b.x, best_a.y - best_b.y}));
 }
 
-std::optional<double> annulus(const Rings& copper, Vec a, Vec b, double radius) {
+double annulus(const Rings& copper, Vec a, Vec b, double radius) {
+    // Keep every directed edge, including both sides of each cut. A
+    // trapezoid that crosses itself also keeps its original sides.
     std::vector<std::pair<Vec, Vec>> edges;
-    if (copper.size() == 1) {
-        // KiCad makes no union of one polygon: a trapezoid that crosses itself keeps its sides.
-        const std::vector<Vec>& pts = copper[0].pts;
-        edges.reserve(pts.size());
-        for (std::size_t i = 0; i < pts.size(); ++i) edges.emplace_back(pts[i], pts[(i + 1) % pts.size()]);
-    } else {
-        const Region region(copper);
-        if (!region.complete()) return std::nullopt;
-        const auto sides = region.sides();
-        const auto cuts = region.cuts();
-        edges.reserve(sides.size() + cuts.size());
-        for (const auto& [p, q] : sides) edges.emplace_back(rounded(p), rounded(q));
-        for (const auto& [p, q] : cuts) edges.emplace_back(p, q);
-    }
+    for (const auto& ring : copper)
+        for (std::size_t i = 0; i < ring.pts.size(); ++i)
+            edges.emplace_back(ring.pts[i], ring.pts[(i + 1) % ring.pts.size()]);
     return annulus_edges(edges, a, b, radius);
 }
 

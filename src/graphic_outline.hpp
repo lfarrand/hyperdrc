@@ -16,4 +16,7 @@ struct GraphicOutline {
     void arc(Vec start, Vec mid, Vec end, double error = kOutlineArcError);
 };
 
+// Keep the corner arcs for the stroke of an unfilled rounded rectangle.
+GraphicOutline rect_chain(Vec corner, Vec opposite, double radius, double max_error);
+
 }  // namespace hd

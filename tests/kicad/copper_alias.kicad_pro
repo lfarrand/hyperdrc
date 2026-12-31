@@ -1,0 +1,52 @@
+{
+  "board": {
+    "design_settings": {
+      "rules": {
+        "min_clearance": 0.0,
+        "min_copper_edge_clearance": 0.0,
+        "min_hole_clearance": 0.0,
+        "min_hole_to_hole": 0.0,
+        "min_through_hole_diameter": 0.0,
+        "min_track_width": 0.0,
+        "min_via_annular_width": 0.0,
+        "min_via_diameter": 0.0,
+        "min_connection": 0.2
+      },
+      "drc_exclusions": [
+        [
+          "copper_sliver|9000000|14500000|00000000-0000-0000-0000-000000000000|In1.Cu",
+          "tip"
+        ],
+        [
+          "connection_width|7000000|8075000|66e129ed-9444-5c67-9b21-74ee88e399d2|00000000-0000-0000-0000-000000000000",
+          "neck"
+        ],
+        [
+          "zones_intersect|29500000|10000000|bf0dc0ab-e668-548d-ba03-ee7b63e30afd|9c14f5ac-c22c-5c0d-8949-57e3161a8de4",
+          "overlap"
+        ]
+      ]
+    }
+  },
+  "meta": {
+    "filename": "copper_alias.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "clearance": 0.2,
+        "track_width": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "diff_pair_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "priority": 2147483647
+      }
+    ],
+    "meta": {
+      "version": 4
+    }
+  }
+}

@@ -12,7 +12,9 @@ runs it on the open board in one click.
 graphics and zone fills against each other, the board outline and rule areas: copper clearance (net
 classes, diff pair gaps, tuning profiles, pad and footprint overrides, net ties), shorts,
 crossing tracks, hole clearance, hole to hole, co-located holes, copper to edge, track width,
-via diameter, drill size (vias and pads), annular ring (vias and pads), dangling tracks and
+via diameter, drill size (vias and pads), annular ring (vias and pads), copper slivers
+(`copper_sliver`), zones of one net and one priority that overlap or touch on each shared
+enabled layer (`zones_intersect`), narrow copper connections (`connection_width`), dangling tracks and
 vias, missing connections, isolated copper, starved thermal reliefs, pad definitions
 and net-tie copper (`padstack`, `padstack_invalid`, `through_hole_pad_without_hole`),
 footprint definitions (`footprint`, `footprint_type_mismatch`), board outline validity
@@ -97,14 +99,16 @@ If the live board project has the defect table described in `docs/CI.md`,
 a separate step checks each defect on a temporary copy. The step fails if a tool
 misses a defect or if other changes differ. The job reports only counts.
 
-The [speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8. On the same machine,
+The [original speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8 before the connection width check. On the same machine,
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
 KiCad must still check silkscreen, solder mask and the copper geometry of text.
 Copper graphics and text on the board or in footprints make creepage checks incomplete.
-Use HyperDRC after each edit and KiCad's DRC for the final check. See the
-[roadmap](docs/ROADMAP.md) for the next steps.
+The copper sliver check joins all copper on each layer using KiCad 10.0.9's default
+limits of 20 degrees and 80 µm. It includes rounded rectangles and treats hatched graphics as
+solid. Unread copper, such as text, makes that layer incomplete. Use HyperDRC after each edit and KiCad's DRC for the final
+check. See the [roadmap](docs/ROADMAP.md) for the next steps.
 
 The physical creepage model uses the minimum groove width from the project.
 Use `--creepage-groove-um N` to set it in micrometres for one run. Alternatively,
@@ -120,7 +124,8 @@ See `docs/CI.md` for setup instructions and a GitHub Actions example.
 
 Needs CMake 3.20+ and a C++20 compiler (GCC 11+, Clang 14+, MSVC 2022). Tests use Catch2,
 fetched automatically if it isn't installed. The source tree includes Clipper2 2.0.1
-from KiCad 10.0.9. The build needs no separate installation of Clipper2.
+from KiCad 10.0.9 with [changes to the edge sort and containment tests](docs/research/polygon-union/README.md#edge-order).
+The build needs no separate installation of Clipper2.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -192,6 +197,7 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | `--netclass NAME=N` | | Clearance of net class NAME (`Default` sets the Default class). Repeatable. |
 | `--net-class NET=NAME` | | Assign net NET to class NAME. Repeatable. |
 | `--netclass-pattern PAT=NAME` | | Nets matching PAT (whole-name wildcard with `*` and `?`, or a regular expression; case-sensitive, like KiCad) are in class NAME. Repeatable. See [limits on long patterns](docs/USER_GUIDE.md). |
+| `--min-connection-um N` | 0 (off) | Minimum width of a copper connection. A custom `connection_width` rule can override this value. |
 | `--min-track-width-um N` | 0 (off) | Minimum track width. |
 | `--min-via-diameter-um N` | 0 (off) | Minimum via diameter. |
 | `--min-drill-um N` | 0 (off) | Minimum via drill (KiCad's minimum through hole). |
@@ -253,6 +259,10 @@ or another graphic as beyond KiCad's limit. KiCad checks graphics against tracks
 arcs and vias earlier, so the comparison still checks those pairs.
 
 The comparison checks exclusions and their comments. It lists unconfirmed exclusions separately.
+KiCad's JSON report gives only the layer and severity of a copper sliver. The comparison
+checks the number of slivers of each severity on each layer. HyperDRC also gives the tip
+position in mm and the angle in degrees.
+
 The comparison uses KiCad's creepage model. For a positive project groove width,
 it selects `--creepage-kicad-groove` and sets `EnableCreepageSlot=1` in a temporary
 KiCad configuration. Otherwise it selects `--creepage-kicad`. Equal paths can give
@@ -333,7 +343,7 @@ that the map does not have.
 | `tests/kicad/` | Purpose-made boards, each isolating a case where HyperDRC must agree with KiCad, KiCad's answers on them (`expect.json`), and the scripts that make and check them |
 | `schemas/edit_diff.v1.json` | JSON schema for the comparison from `tools/edit_diff.py` |
 | `tests/schemas/` | A copy of KiCad's JSON Schema for its DRC report ([origin and licence](tests/schemas/README.md)) |
-| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the netlist reader and schematic parity checks; the outline check (`fuzz_outline`); the polygon kernel, polygon sets, area tests and KiCad polygons (`fuzz_kicad_poly`); the creepage engine and groove model (`fuzz_kicad_groove`); the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
+| `fuzz/` | libFuzzer harnesses: board and project readers and the checker; custom rules; the netlist reader and schematic parity checks; the outline check (`fuzz_outline`); the polygon kernel, polygon sets, curve conversions, area tests and KiCad polygons (`fuzz_kicad_poly`); the creepage engine and groove model (`fuzz_kicad_groove`); the ports of KiCad's integer, arc and pad geometry; the scan and the parallel reader of large files (`-DHD_FUZZ=ON`, Clang). `sexpr_mutator.hpp`: the board reader's mutator, which changes full S-expressions. Seed corpora, including a board for each kind of item and inputs that once failed, in `fuzz/corpus*` |
 | `tools/` | `edit_diff.py` compares all findings on two saved boards. `bench.py`: speed, peak memory and findings against `kicad-cli pcb drc`, and the ledger of what KiCad finds outside HyperDRC's scope; `bench_history.py`: the benchmark record of each commit, and the instruction budget that CI holds it to (`perf_budget.json`; `perf_slowdown.c` is the slowdown put in on purpose that tests the gate); `stage_compare.py`: the stage times and the reports of two builds; `compare_builds.py`: compares two builds on speed and findings; `thread_sweep.py`: sweeps 1 to N threads, measures per-stage speedups and shares, and flags non-scaling stages; `metamorphic.py`: tests by transformation (the same findings on a board that is moved, turned, mirrored or written in a different sequence); `compared_coverage.py`: the lines of `src` that no board compared with KiCad runs, and the gate on their number (`compared_coverage.json`); `corpus.py` compares the boards in `corpus.json` and `kicad_qa.json` each week; `shrink_board.py`: shrinks any real `.kicad_pcb` board (top-level items, Edge.Cuts, footprint children, and `.kicad_dru` rules) while preserving a parity difference or HyperDRC crash, with a privacy warning for boards not in `tools/corpus.json`; `kicad_io_timing.py`: KiCad's load and save times; `kicad_version.py`: the KiCad release check; `kicad_types.py`: the scope map and its comparison with KiCad; `plan_graph.py`: makes the dependency graph in `docs/PLAN.md` from the plan's own tables (`--write`, `--check`); `release_gate.py`: the release workflow's check for a green `ci` run; `parity_fuzz.py`: randomised parity against KiCad (generator, comparison, shrinker, the nightly issue, boards for the reader's fuzz corpus; `parity_fuzz_ignore.json` lists documented KiCad nondeterminism, with its reason); `old_formats.py`: boards in the formats of KiCad 6 to 9 against their upgraded copies; `platform_reports.py`: writes the reports of one platform and compares those of all platforms; `creepage_summary.py`: creepage in both models with time and peak memory, as summary numbers only (CI's private board); `dump_pads.cpp` (the `hd_dump_pads` developer tool, built alongside `hyperdrc` and not installed): pad shapes as read, for `tests/kicad/check_pads.py` |
 | `kicad_plugin/` | KiCad action plugin (one-click check from the PCB editor) |
 | `docs/` | User guide, architecture, roadmap, benchmark results |

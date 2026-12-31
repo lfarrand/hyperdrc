@@ -512,7 +512,7 @@ void GraphicOutline::arc(Vec start, Vec mid, Vec end, double error) {
     }
 }
 
-static GraphicOutline rect_chain(Vec corner, Vec opposite, double radius, double max_error) {
+GraphicOutline rect_chain(Vec corner, Vec opposite, double radius, double max_error) {
     GraphicOutline outline;
     const double error = to_int(max_error / 5);  // KiCad draws rounded rectangles finer
     for (const RectPiece& p : round_rect_pieces(corner, opposite, radius)) {
