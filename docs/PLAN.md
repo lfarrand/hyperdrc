@@ -1,4 +1,4 @@
-# HyperDRC: the plan (items 1 to 128)
+# HyperDRC: the plan (items 1 to 160)
 
 Use section 4 for the status on `main` and the order of work. Section 5 gives the tests
 for each item. A check can be in the scope map before its item passes all the tests.
@@ -8,7 +8,9 @@ The first plan covered items 1 to 20 on 2026-11-18 (`d1eb284`). The revision of
 available at those dates. The revision of 2026-12-27 covers all 123 items after
 pull request #57 (`271cac2c`). The review of 2026-12-29 adds items 124 and 125
 after pull request #58 (`e53e08c`). The audit of 2026-12-30 closes item 13 and
-adds items 126 to 128 after pull request #60 (`5f07aab`).
+adds items 126 to 128 after pull request #60 (`5f07aab`). The roadmap revision of
+2026-12-31 adds items 129 to 160 (Groups U, V, W and X) after pull request #71
+(`a613c45`).
 
 **Keeping this file current:** the pull request that completes an item does three things.
 
@@ -350,6 +352,33 @@ On 2026-12-30, an audit checked all 52 pull requests (#1 to #61) and all 3 issue
 - **Issue #22.** The audit found four seeds missing from the list. Item 24 now
   includes all four. Three consecutive scheduled runs must still pass.
 
+### 1.14 Short-, medium- and longer-term roadmap research on 2026-12-31
+
+On 2026-12-31, six independent deep-research studies (two parallel models per horizon:
+short-term, medium-term and longer-term) surveyed gaps beyond KiCad 10.0.9 and KiCad 11
+parity against `main` (`91b89f4`, items 1 to 128). A companion audit of `lfarrand/hyperroute`
+(`781b00cf`, same `AGPL-3.0-or-later` licence) also identified strictly DRC-oriented
+read-only C++ audit modules and out-of-process Local AI companion components that can be
+reused without turning HyperDRC into a router or duplicating model weights. The combined
+synthesis adds 32 non-overlapping items (129 to 160) across four new groups (Groups U, V,
+W and X) with explicit dependency constraints onto items 1 to 128 and across horizons.
+
+All 32 items obey five standing rules:
+
+- **Default KiCad parity stays pure.** Every new check is opt-in (enabled only by an
+  explicit flag, rule deck or profile) so default `hyperdrc --input board.kicad_pcb` runs
+  keep zero missed findings, zero extra findings and zero instruction-budget regression.
+- **No silent approximations.** Missing profiles, unread layers, scaled footprints or
+  unbounded models fail closed (`complete: false`, exit code `3`).
+- **No embedded vendor or copyrighted tables.** Users supply explicit numeric limits or
+  external rule decks.
+- **Deterministic and local.** Reports, witnesses and certificates stay byte-identical
+  across thread counts and platforms with zero cloud dependencies.
+- **DRC authority stays deterministic.** Any opt-in Local AI companion (Group X) runs
+  out-of-process, shares HyperRoute's signed `.hrpack` model packs with zero weights in
+  Git, never mutates board files and never alters deterministic pass/fail verdicts or
+  exit codes.
+
 ## 2. Rules for the implementer
 
 The standing rules (gates, how work is done, the report format, traps) are in
@@ -385,7 +414,7 @@ Use each decision below. For an open question, use the working assumption.
 | Schematic parity (item 60): KiCad needs the schematic. | HyperDRC reads a netlist that `kicad-cli sch export netlist` writes. It does not read schematic files. | Lee wants HyperDRC to read `.kicad_sch` files, or wants no schematic parity. |
 | Library parity (`lib_footprint_issues`, `lib_footprint_mismatch`) | Out of scope, as before. It needs the footprint libraries. | Lee wants it. It then becomes a new group. |
 | Which width applies to a groove in the physical model (item 99)? | **Lee confirmed the IEC 60664-1 values on 2026-12-24.** Use the project width from item 98 by default. If the user selects pollution degree 1, 2 or 3, use 0.25 mm, 1.0 mm or 1.5 mm respectively. Include the insulating link across the tip of a V-groove in the path length. | Lee changes the default. |
-| Air clearance through a slot, in three dimensions | Not planned. Creepage is a distance on the surface, and KiCad has no such check. | Lee wants it. |
+| Air clearance through a slot, in three dimensions | Planned as opt-in items 137 and 147 (2026-12-31); awaits Lee's confirmation before implementation. Default KiCad parity remains 2D/2.5D. | Lee approves items 137 and 147, or removes them. |
 | Who sends the package of item 50 to KiCad's official repository, and who pushes the tag of item 111? | Lee. The agent builds and tests the package and prepares the release notes. | — |
 | Does the `mps-board` job stay report-only? | Yes (`continue-on-error`), as today. | Lee wants a difference on that board to fail the run. |
 | How should HyperDRC handle text without valid saved glyphs (item 11)? | **Lee decided on 2026-12-27.** Add `-DHD_OUTLINE_FONTS=ON` for exact font files with FreeType, HarfBuzz and Fontconfig. Keep the default `OFF`. Link no font libraries in the default build. | — |
@@ -541,6 +570,38 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 126 | Separate unplated floating-pad copper by face in physical creepage | agent | `src/drc.cpp`, `tests/test_drc_creepage.cpp` | 15 | done 2026-12-30 |
 | 127 | Preserve material islands nested inside cutouts in creepage | agent, CI | `src/creepage_board.cpp`, `src/drc.cpp`, `tests/test_drc_creepage.cpp`, `tests/kicad` | 15 | done 2026-12-30 |
 | 128 | Seeded defect check on a temporary copy of a private board | agent, CI | `tools/private_summary.py`, `.github/workflows/ci.yml`, `tests/python/test_tools.py` | 2 | in progress |
+| 129 | Rule coverage audit, vacuous-rule gate and monotonic floor-rule decks | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `src/margins.cpp`, `src/drc.cpp`, `src/report.cpp`, `src/cli.cpp` | 4, 7, 32, 69, 104 | not started |
+| 130 | Headless zone-fill freshness check (`--check-zone-freshness`) | agent, CI | `src/zone_freshness.cpp` (new), `src/drc.cpp`, `src/cli.cpp`, `src/report.cpp` | 7, 9, 18, 25, 79, 83 | not started |
+| 131 | Finished-hole fit, SMT stencil paste, via-in-pad wicking and passive tombstoning (`--dfa`) | agent, CI | `include/hd/dfa.hpp` (new), `src/dfa.cpp` (new), `src/board.cpp`, `src/cli.cpp`, `src/report.cpp` | 10, 20, 58, 79, 81, 83, 84 | not started |
+| 132 | Assembly variant, BOM, placement and test-fixture reuse checks (`--verify-assembly`) | agent | `include/hd/assembly_parity.hpp` (new), `src/assembly_parity.cpp` (new), `src/cli.cpp`, `fuzz/fuzz_assembly.cpp` (new) | 7, 13, 20, 59, 60, 66, 79, 86, 106 | not started |
+| 133 | Exported Gerber X2 and Excellon drill verification against board netlist (`--verify-fab`) | agent, CI | `include/hd/fab_verify.hpp` (new), `src/fab_verify.cpp` (new), `src/gerber_reader.cpp` (new), `src/excellon_reader.cpp` (new), `src/cli.cpp`, `fuzz/fuzz_fab_verify.cpp` (new) | 25, 58, 60, 79, 84, 106 | not started |
+| 134 | Net-tie bridge isolation, Kelvin sense taps and power-corridor necks (`--power-audit`) | agent, CI | `include/hd/power_audit.hpp` (new), `src/power_audit.cpp` (new), `src/connectivity.cpp`, `src/cli.cpp` | 7, 10, 18, 58, 79 | not started |
+| 135 | Spatial queries, clearance-slack witnesses and read-only `probe` ops in `--serve`, `capi.h` and MCP | agent | `src/check_runner.cpp`, `include/hd/capi.h`, `src/capi.cpp`, `docs/PROTOCOL.md`, `tools/hyperdrc_mcp.py` (new) | 4, 16, 41, 109 | not started |
+| 136 | Closest-point and 3D creepage witness SVGs and offline HTML review dossier | agent | `src/drc.cpp`, `src/report.cpp`, `src/creepage.cpp`, `tools/render_witness.py` (new), `docs/CI.md` | 15, 99, 103, 114, 124 | not started |
+| 137 | Certified 3D air clearance and solid insulation (DTI) under manufacturing tolerances | agent, CI, needs Lee | `include/hd/insulation3d.hpp` (new), `src/insulation3d.cpp` (new), `src/step_mesh.cpp` (new), `src/board.cpp`, `fuzz/fuzz_insulation3d.cpp` (new) | 4, 14, 15, 61, 79, 84, 102, 121, 126, 127 | not started |
+| 138 | Conductive anodic filament (CAF) weave-bias and partial-discharge field-crowding screening | agent | `include/hd/hv_reliability.hpp` (new), `src/hv_reliability.cpp` (new), `src/dru.cpp`, `fuzz/fuzz_hv_reliability.cpp` (new) | 4, 15, 28, 79, 80, 84, 137 | not started |
+| 139 | 2.5D DC sheet-resistance, electrothermal ampacity, Kelvin error and single-via survival solver | agent | `include/hd/dc_drop.hpp` (new), `src/dc_drop.cpp` (new), `src/kelvin_sense.cpp` (new), `fuzz/fuzz_dc_drop.cpp` (new) | 7, 8, 9, 10, 18, 58, 60, 72, 79, 84, 91, 134 | not started |
+| 140 | Reference-plane return-current continuity, stitching-via and decoupling loop-inductance checks | agent | `include/hd/return_path.hpp` (new), `src/return_path.cpp` (new), `src/decap_loop.cpp` (new), `fuzz/fuzz_return_path.cpp` (new) | 7, 8, 60, 66, 67, 72, 79, 84, 93 | not started |
+| 141 | 2D quasi-static cross-section impedance, crosstalk window and dynamic phase-skew engine | agent | `include/hd/impedance.hpp` (new), `src/impedance.cpp` (new), `src/crosstalk.cpp` (new), `fuzz/fuzz_impedance.cpp` (new) | 4, 72, 74, 76, 77, 78, 79, 84, 140 | not started |
+| 142 | Post-CAM package (IPC-2581C, ODB++, Gerber X2/X3) netlist and lifted net-tie equivalence | agent, CI | `include/hd/cam_verify.hpp` (new), `src/cam_ipc2581.cpp` (new), `src/cam_odb.cpp` (new), `src/cam_equiv.cpp` (new), `fuzz/fuzz_cam.cpp` (new) | 10, 54, 58, 60, 79, 83, 84, 131, 133, 134 | not started |
+| 143 | Multi-board, connector and cable-harness electrical verification | agent | `include/hd/system_net.hpp` (new), `src/system_net.cpp` (new), `src/cli.cpp`, `fuzz/fuzz_system_net.cpp` (new) | 7, 60, 66, 67, 132 | not started |
+| 144 | Declarative relational and worst-case tolerance rule engine (stratified Datalog and exact rational simplex) | agent | `include/hd/rel_rules.hpp` (new), `src/rel_rules.cpp` (new), `src/rational_simplex.cpp` (new), `rules/dfm_assembly.hdrc` (new), `fuzz/fuzz_rel_rules.cpp` (new) | 16, 20, 32, 60, 66, 67, 79, 84, 91, 92, 106, 129, 131 | not started |
+| 145 | Proof-carrying physical DRC certificates (`.hdcert`) and independent small-kernel verifier | agent, CI | `include/hd/cert.hpp` (new), `src/cert.cpp` (new), `tools/hd_cert_check.cpp` (new), `schemas/hdcert.v1.json` (new) | 14, 15, 28, 79, 114, 136 | not started |
+| 146 | Cross-EDA physical equivalence across KiCad, Altium, Allegro and CAM exports | agent, CI | `include/hd/eda_equiv.hpp` (new), `src/eda_equiv.cpp` (new), `src/cam_equiv.cpp` | 114, 142, 145 | not started |
+| 147 | 3D multi-board, enclosure, heatsink, conformal-coating and potting safety solver | agent, CI, needs Lee | `include/hd/assembly3d.hpp` (new), `src/clearance3d.cpp` (new), `src/creepage3d.cpp` (new), `src/step_mesh.cpp` | 136, 137, 143, 145 | not started |
+| 148 | Bounded-error 3D dielectric field and partial-discharge solver with optional GPU acceleration | agent | `include/hd/field3d.hpp` (new), `src/field3d.cpp` (new), `docs/BENCHMARKS.md` | 39, 138, 147 | not started |
+| 149 | Correlated manufacturing tolerance-envelope DRC and deterministic yield bounds | agent, CI | `include/hd/fab_envelope.hpp` (new), `src/fab_envelope.cpp` (new), `schemas/fab_envelope.v1.json` (new), `src/margins.cpp`, `src/machining.cpp` | 114, 131, 137, 144, 145 | not started |
+| 150 | Rigid-flex 3D fold kinematics, neutral-axis bend strain and swept-collision verification | agent, CI | `include/hd/rigid_flex.hpp` (new), `src/rigid_flex.cpp` (new), `src/fold_kinematics.cpp` (new), `fuzz/fuzz_rigid_flex.cpp` (new) | 13, 20, 54, 79, 84, 87, 137, 143 | not started |
+| 151 | Multi-scale (1 pm) embedded-die, cavity, RDL and glass-core TGV substrate verification | agent, CI | `include/hd/substrate.hpp` (new), `src/substrate.cpp` (new), `src/tgv.cpp` (new), `src/hier_grid.cpp` (new), `include/hd/geometry.hpp` | 4, 33, 58, 79, 84, 91, 149 | not started |
+| 152 | Multi-state SMT electrical safety, galvanic-isolation cut-sets and power-sequencing verification | agent, CI | `include/hd/electrical.hpp` (new), `src/smt_contracts.cpp` (new), `src/isolation_cut.cpp` (new), `schemas/electrical_contracts.v1.json` (new) | 60, 139, 140, 143, 144 | not started |
+| 153 | Copy-on-write speculative transactions, lawful free-space oracle and verified fix certificates | agent | `include/hd/txn.hpp` (new), `src/txn.cpp` (new), `src/free_space.cpp` (new), `schemas/repair_policy.v1.json` (new), `include/hd/capi.h`, `src/capi.cpp` | 16, 41, 43, 44, 109, 135, 145 | not started |
+| 154 | Machine-readable safety assurance dossier bundling certificates and evidence | agent, CI | `tools/dossier.py` (new), `schemas/dossier.v1.json` (new), `docs/CI.md` | 106, 136, 145, 146, 147, 149, 152, 153 | not started |
+| 155 | Shared offline AI worker client, signed `.hrpack` loader and hardware backend selector | agent | `include/hd/ai_worker.hpp` (new), `src/ai_worker.cpp` (new), `src/ai_hrpack.cpp` (new), `src/cli.cpp`, `fuzz/fuzz_ai_proto.cpp` (new) | 106, 114 | not started |
+| 156 | Board-first instant facts (`< 5 ms`) and contextual DRC violation explainer (`--explain`, plugin `?`) | agent | `include/hd/ai_explain.hpp` (new), `src/ai_explain.cpp` (new), `kicad_plugin/hyperdrc`, `src/cli.cpp` | 47, 105, 136, 155 | not started |
+| 157 | Host-gated AI answer verifier and hash-chained per-claim provenance ledger | agent | `include/hd/ai_verify.hpp` (new), `src/ai_verify.cpp` (new), `src/ai_provenance.cpp` (new), `schemas/ai_provenance.v1.json` (new) | 106, 114, 155, 156 | not started |
+| 158 | Grammar-constrained (GBNF) `.kicad_dru` rule author and debugger verified by HyperDRC | agent, CI | `include/hd/ai_dru_author.hpp` (new), `src/ai_dru_author.cpp` (new), `src/cli.cpp` | 69, 70, 129, 155, 157 | not started |
+| 159 | Pure-C++ offline PDF datasheet extractor and BOM citation bridge for DRC | agent | `include/hd/pdf_datasheet.hpp` (new), `src/pdf_datasheet.cpp` (new), `src/bom_citations.cpp` (new), `fuzz/fuzz_pdf_datasheet.cpp` (new) | 59, 60, 66, 157 | not started |
+| 160 | Debounced DRC Watch Mode badge and signed Hardware Design Review Pack exporter | agent | `include/hd/watch_review.hpp` (new), `src/watch_review.cpp` (new), `src/cli.cpp`, `docs/CI.md` | 16, 124, 136, 154, 157, 159 | not started |
 
 Use one branch and pull request per group unless the order of work combines groups.
 
@@ -566,6 +627,10 @@ Use one branch and pull request per group unless the order of work combines grou
 | R | 98 to 103, 121, 122, 126, 127 | Creepage, second round |
 | S | 104 to 111, 124 | Reports and integration |
 | T | 112 to 120, 125, 128 | Test depth |
+| U | 129 to 136 | Short-term verification and tooling |
+| V | 137 to 144 | Medium-term physical, electrical and manufacturing analysis |
+| W | 145 to 154 | Longer-term frontier assurance, 3D assemblies and advanced substrates |
+| X | 155 to 160 | Opt-in Local AI DRC companion |
 
 ### Order of work
 
@@ -649,6 +714,16 @@ open requirement separately.
    boards (125) beside the weekly corpus of item 116. Neither blocks Batches 5 to 8.
 7. The private seeded-defect check (128) runs independently of Batches 5 to 8.
    Publish only privacy-safe counts and remove temporary board copies after each run.
+8. **Post-v0.2.0 horizons (Groups U, V, W and X, items 129 to 160).** Start Group U
+   (short-term, 129 to 136) after its core dependencies land on `main`. Group V
+   (medium-term, 137 to 144) builds on Group U and the KiCad 10/11 engines; item 137
+   needs Lee's decision on 3D air clearance first. Group W (longer-term, 145 to 154)
+   adds proof-carrying certificates, cross-EDA equivalence, 3D assembly safety,
+   correlated tolerance envelopes, rigid-flex kinematics, 1 pm advanced substrates,
+   formal SMT electrical safety, speculative free-space transactions and the unified
+   safety assurance dossier (154). Group X (opt-in Local AI DRC companion, 155 to 160)
+   runs out-of-process on HyperRoute's shared local worker and `.hrpack` bundles,
+   starting with item 155 (ready now) and keeping all deterministic verdicts untouched.
 
 **Lee's actions and external requirements**
 
@@ -682,7 +757,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-128 items: 65 done, 26 in progress, 1 ready, 36 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 121, 122, 128. Ready now: 87.
+160 items: 65 done, 26 in progress, 3 ready, 66 waiting. In progress: 4, 5, 7, 8, 9, 10, 11, 15, 24, 26, 27, 34, 63, 64, 69, 72, 73, 74, 75, 76, 77, 78, 113, 121, 122, 128. Ready now: 87, 133, 155.
 
 ```mermaid
 flowchart LR
@@ -858,6 +933,46 @@ flowchart LR
     i125["125 KiCad's own DRC regression boards"]:::done
     i128["128 Seeded defect check on a temporary copy of a..."]:::busy
   end
+  subgraph gU ["U: Short-term verification and tooling"]
+    i129["129 Rule coverage audit, vacuous-rule gate and..."]:::waiting
+    i130["130 Headless zone-fill freshness check..."]:::waiting
+    i131["131 Finished-hole fit, SMT stencil paste..."]:::waiting
+    i132["132 Assembly variant, BOM, placement and..."]:::waiting
+    i133["133 Exported Gerber X2 and Excellon drill..."]:::ready
+    i134["134 Net-tie bridge isolation, Kelvin sense taps..."]:::waiting
+    i135["135 Spatial queries, clearance-slack witnesses..."]:::waiting
+    i136["136 Closest-point and 3D creepage witness SVGs..."]:::waiting
+  end
+  subgraph gV ["V: Medium-term physical, electrical and manufacturing analysis"]
+    i137["137 Certified 3D air clearance and solid..."]:::waiting
+    i138["138 Conductive anodic filament (CAF) weave-bias..."]:::waiting
+    i139["139 2.5D DC sheet-resistance, electrothermal..."]:::waiting
+    i140["140 Reference-plane return-current continuity..."]:::waiting
+    i141["141 2D quasi-static cross-section impedance..."]:::waiting
+    i142["142 Post-CAM package (IPC-2581C, ODB++, Gerber..."]:::waiting
+    i143["143 Multi-board, connector and cable-harness..."]:::waiting
+    i144["144 Declarative relational and worst-case..."]:::waiting
+  end
+  subgraph gW ["W: Longer-term frontier assurance, 3D assemblies and advanced substrates"]
+    i145["145 Proof-carrying physical DRC certificates..."]:::waiting
+    i146["146 Cross-EDA physical equivalence across KiCad..."]:::waiting
+    i147["147 3D multi-board, enclosure, heatsink..."]:::waiting
+    i148["148 Bounded-error 3D dielectric field and..."]:::waiting
+    i149["149 Correlated manufacturing tolerance-envelope..."]:::waiting
+    i150["150 Rigid-flex 3D fold kinematics, neutral-axis..."]:::waiting
+    i151["151 Multi-scale (1 pm) embedded-die, cavity, RDL..."]:::waiting
+    i152["152 Multi-state SMT electrical safety..."]:::waiting
+    i153["153 Copy-on-write speculative transactions..."]:::waiting
+    i154["154 Machine-readable safety assurance dossier..."]:::waiting
+  end
+  subgraph gX ["X: Opt-in Local AI DRC companion"]
+    i155["155 Shared offline AI worker client, signed..."]:::ready
+    i156["156 Board-first instant facts (< 5 ms) and..."]:::waiting
+    i157["157 Host-gated AI answer verifier and..."]:::waiting
+    i158["158 Grammar-constrained (GBNF) .kicad_dru rule..."]:::waiting
+    i159["159 Pure-C++ offline PDF datasheet extractor and..."]:::waiting
+    i160["160 Debounced DRC Watch Mode badge and signed..."]:::waiting
+  end
   i1 --> i2
   i2 --> i3
   i1 --> i4
@@ -984,6 +1099,209 @@ flowchart LR
   i15 --> i126
   i15 --> i127
   i2 --> i128
+  i4 --> i129
+  i7 --> i129
+  i32 --> i129
+  i69 --> i129
+  i104 --> i129
+  i7 --> i130
+  i9 --> i130
+  i18 --> i130
+  i25 --> i130
+  i79 --> i130
+  i83 --> i130
+  i10 --> i131
+  i20 --> i131
+  i58 --> i131
+  i79 --> i131
+  i81 --> i131
+  i83 --> i131
+  i84 --> i131
+  i7 --> i132
+  i13 --> i132
+  i20 --> i132
+  i59 --> i132
+  i60 --> i132
+  i66 --> i132
+  i79 --> i132
+  i86 --> i132
+  i106 --> i132
+  i25 --> i133
+  i58 --> i133
+  i60 --> i133
+  i79 --> i133
+  i84 --> i133
+  i106 --> i133
+  i7 --> i134
+  i10 --> i134
+  i18 --> i134
+  i58 --> i134
+  i79 --> i134
+  i4 --> i135
+  i16 --> i135
+  i41 --> i135
+  i109 --> i135
+  i15 --> i136
+  i99 --> i136
+  i103 --> i136
+  i114 --> i136
+  i124 --> i136
+  i4 --> i137
+  i14 --> i137
+  i15 --> i137
+  i61 --> i137
+  i79 --> i137
+  i84 --> i137
+  i102 --> i137
+  i121 --> i137
+  i126 --> i137
+  i127 --> i137
+  i4 --> i138
+  i15 --> i138
+  i28 --> i138
+  i79 --> i138
+  i80 --> i138
+  i84 --> i138
+  i137 --> i138
+  i7 --> i139
+  i8 --> i139
+  i9 --> i139
+  i10 --> i139
+  i18 --> i139
+  i58 --> i139
+  i60 --> i139
+  i72 --> i139
+  i79 --> i139
+  i84 --> i139
+  i91 --> i139
+  i134 --> i139
+  i7 --> i140
+  i8 --> i140
+  i60 --> i140
+  i66 --> i140
+  i67 --> i140
+  i72 --> i140
+  i79 --> i140
+  i84 --> i140
+  i93 --> i140
+  i4 --> i141
+  i72 --> i141
+  i74 --> i141
+  i76 --> i141
+  i77 --> i141
+  i78 --> i141
+  i79 --> i141
+  i84 --> i141
+  i140 --> i141
+  i10 --> i142
+  i54 --> i142
+  i58 --> i142
+  i60 --> i142
+  i79 --> i142
+  i83 --> i142
+  i84 --> i142
+  i131 --> i142
+  i133 --> i142
+  i134 --> i142
+  i7 --> i143
+  i60 --> i143
+  i66 --> i143
+  i67 --> i143
+  i132 --> i143
+  i16 --> i144
+  i20 --> i144
+  i32 --> i144
+  i60 --> i144
+  i66 --> i144
+  i67 --> i144
+  i79 --> i144
+  i84 --> i144
+  i91 --> i144
+  i92 --> i144
+  i106 --> i144
+  i129 --> i144
+  i131 --> i144
+  i14 --> i145
+  i15 --> i145
+  i28 --> i145
+  i79 --> i145
+  i114 --> i145
+  i136 --> i145
+  i114 --> i146
+  i142 --> i146
+  i145 --> i146
+  i136 --> i147
+  i137 --> i147
+  i143 --> i147
+  i145 --> i147
+  i39 --> i148
+  i138 --> i148
+  i147 --> i148
+  i114 --> i149
+  i131 --> i149
+  i137 --> i149
+  i144 --> i149
+  i145 --> i149
+  i13 --> i150
+  i20 --> i150
+  i54 --> i150
+  i79 --> i150
+  i84 --> i150
+  i87 --> i150
+  i137 --> i150
+  i143 --> i150
+  i4 --> i151
+  i33 --> i151
+  i58 --> i151
+  i79 --> i151
+  i84 --> i151
+  i91 --> i151
+  i149 --> i151
+  i60 --> i152
+  i139 --> i152
+  i140 --> i152
+  i143 --> i152
+  i144 --> i152
+  i16 --> i153
+  i41 --> i153
+  i43 --> i153
+  i44 --> i153
+  i109 --> i153
+  i135 --> i153
+  i145 --> i153
+  i106 --> i154
+  i136 --> i154
+  i145 --> i154
+  i146 --> i154
+  i147 --> i154
+  i149 --> i154
+  i152 --> i154
+  i153 --> i154
+  i106 --> i155
+  i114 --> i155
+  i47 --> i156
+  i105 --> i156
+  i136 --> i156
+  i155 --> i156
+  i106 --> i157
+  i114 --> i157
+  i155 --> i157
+  i156 --> i157
+  i69 --> i158
+  i70 --> i158
+  i129 --> i158
+  i155 --> i158
+  i157 --> i158
+  i59 --> i159
+  i60 --> i159
+  i66 --> i159
+  i157 --> i159
+  i16 --> i160
+  i124 --> i160
+  i136 --> i160
+  i154 --> i160
+  i157 --> i160
+  i159 --> i160
 ```
 
 <!-- plan-graph:end -->
@@ -5090,6 +5408,720 @@ clearance.
 **Done when:** `circle_in_rect` matches KiCad 10.0.9 with 0 missed, 0 extra and 0 severity
 differences.
 
+### Group U — Short-term verification and tooling
+
+#### 129. Rule coverage audit, vacuous-rule gate and monotonic floor-rule decks
+
+**Why:** A syntactically valid `.kicad_dru` rule can match zero items because of a typo,
+renamed net pattern or shadowing by a later rule. Designers also need to apply a
+fabrication-house floor rule deck in CI without loosening project rules or editing board
+files.
+
+**Do:**
+- Record deterministic per-rule match counts and effective-rule provenance on items and
+  pairs during evaluation, without changing default DRC results.
+- Add `--fail-vacuous-rules` to exit `3` (`complete: false`) when any custom rule matches
+  zero items or pairs (with explicit opt-out annotations for intentionally conditional
+  rules).
+- Add `--floor-rules <file>` to overlay a read-only monotonic fabrication-capability deck
+  that tightens minimum clearances, widths, drills and annular rings without ever
+  loosening project or board rules.
+
+**Tests:** Unit tests in `tests/test_dru.cpp` and `tests/test_drc.cpp` covering vacuous
+rules, shadowed minimums, monotonic floor-rule clamping, determinism across threads and
+zero impact when flags are off.
+
+**Done when:** Match counts are deterministic across platforms, `--fail-vacuous-rules`
+catches zero-match rules with exit `3`, and `--floor-rules` enforces monotonic bounds
+without mutating inputs or changing default Callgrind budgets.
+
+**HyperRoute reuse:** `lfarrand/hyperroute` (`781b00cf`) already implements read-only
+`rule_coverage.hpp`, `dual_limit_drc.hpp` and `fab_profile_audit.hpp` under the same
+`AGPL-3.0-or-later` licence; lift and adapt their coverage and monotonic floor logic.
+
+#### 130. Headless zone-fill freshness check (`--check-zone-freshness`)
+
+**Why:** HyperDRC checks stored zone fills as saved. Manual edits, scripts or automated
+agents can move tracks, add vias or change rules without refilling zones, causing stale
+copper to pass DRC and reach fabrication.
+
+**Do:**
+- Implement a headless check (`--check-zone-freshness`) that compares stored zone fill
+  polygons against current copper obstacles, outlines, keepouts, clearance rules, thermal
+  settings and zone priorities using `hd::polyset`.
+- Report stale or unrefilled zones with deterministic witness coordinates and fail closed
+  (exit `3`) on unread zone options or unmodelled fill settings.
+
+**Tests:** Unit tests with planted stale-fill mutations (moved track, added via, changed
+clearance, shrunk outline, changed thermal/priority) and a CI check against freshly filled
+KiCad 10.0.9 demo boards.
+
+**Done when:** Freshly filled demo boards pass with zero findings, every planted stale
+mutation is detected, and unmodelled zone options fail closed.
+
+**HyperRoute reuse:** Adapt `zone_fill_check.hpp` and `zone_signature.hpp` from
+`lfarrand/hyperroute` (`781b00cf`) onto HyperDRC's `hd::polyset` and board representation.
+
+#### 131. Finished-hole fit, SMT stencil paste, via-in-pad wicking and passive tombstoning (`--dfa`)
+
+**Why:** Standard KiCad DRC checks nominal copper and mask clearances but misses assembly
+yield failures: connector lead-to-hole interference under fab tolerances, stencil
+apertures below release area/aspect ratios, QFN exposed-pad paste over-coverage, open
+via-in-pad solder wicking and 0201/0402 pad thermal asymmetry.
+
+**Do:**
+- Add an opt-in `--dfa` pass reading explicit user-supplied assembly/foil limits (no
+  hardcoded vendor tables).
+- Check permitted finished-hole range against component lead dimensions and fab drill
+  tolerances.
+- Compute IPC-7525C stencil aperture area and aspect ratios, usable foil thickness range
+  and QFN exposed-pad paste window coverage from effective paste polygons.
+- Detect uncovered vias inside solderable pads (solder wicking) and asymmetric copper
+  connection mass on small two-terminal chip passives (tombstoning risk).
+
+**Tests:** Analytic unit tests in `tests/test_dfa.cpp` matching hand-calculated area
+ratios, hole-fit bounds, coverage percentages and asymmetry ratios to `1e-4`, plus
+fail-closed tests on scaled or unread footprints.
+
+**Done when:** All analytic DFA tests pass, unread geometry exits `3`, and default runs
+show zero instruction regression.
+
+**HyperRoute reuse:** Lift and adapt `dfa_solder_audit.hpp` (including its `Sourced<T>`
+explicit-limit pattern with zero hardcoded vendor tables) and `aperture_check.hpp` from
+`lfarrand/hyperroute` (`781b00cf`).
+
+#### 132. Assembly variant, BOM, placement and test-fixture reuse checks (`--verify-assembly`)
+
+**Why:** Item 60 checks schematic netlist parity against `.kicad_pcb`, not the exported
+BOM CSV, pick-and-place (`.pos` / CPL) files or assembly variants uploaded to an
+assembler. Board revisions can also shift fiducials, tooling holes or testpoints and break
+an existing bed-of-nails production test fixture.
+
+**Do:**
+- Parse KiCad design variants, exported BOM CSV and pick-and-place files in
+  `src/assembly_parity.cpp` with a libFuzzer target (`fuzz/fuzz_assembly.cpp`).
+- Cross-check reference designators, DNP/DNI exclusions, `unspecified` footprint
+  attributes omitted from CPL, part values, rotations and board sides.
+- Add an opt-in test-fixture reuse check comparing fiducials, tooling holes, probe
+  testpoints and probe keepouts against a saved fixture manifest.
+
+**Tests:** Unit tests with 15 planted assembly and fixture faults, malformed-file
+fail-closed tests (exit `3`) and `fuzz_assembly` under ASan/UBSan.
+
+**Done when:** All planted assembly and test-fixture faults are detected deterministically
+and `fuzz_assembly` passes in CI.
+
+**HyperRoute reuse:** Adapt `assembly_placement_audit.hpp`, `pick_and_place_audit.hpp`,
+`test_access_audit.hpp` and `plm_bom_reconcile.hpp` from `lfarrand/hyperroute` (`781b00cf`).
+
+#### 133. Exported Gerber X2 and Excellon drill verification against board netlist (`--verify-fab`)
+
+**Why:** A clean board DRC does not guarantee that exported fabrication files match the
+design: plot settings can omit layers, invert polarity, drop drills or break intentional
+net-tie bridges.
+
+**Do:**
+- Implement deterministic Gerber X2 and Excellon drill readers (`src/gerber_reader.cpp`,
+  `src/excellon_reader.cpp`) with a libFuzzer target (`fuzz/fuzz_fab_verify.cpp`).
+- Reconstruct fabricated copper and drill connectivity (including slots and backdrills)
+  and compare against `.kicad_pcb` and the netlist, failing closed on unsupported Gerber
+  or Excellon constructs.
+
+**Tests:** Unit tests with planted shorts, opens, missing drills, wrong polarity and
+unplotted net-tie bridges, plus CI verification on `kicad-cli` exports of public demo
+boards.
+
+**Done when:** Clean demo exports pass with zero false positives, all planted CAM faults
+are caught with exact witnesses, unsupported syntax exits `3`, and `fuzz_fab_verify`
+passes in CI.
+
+**HyperRoute reuse:** Reference `tools/verify_gerber_netlist.py` and
+`non_pad_aperture_verify.hpp` in `lfarrand/hyperroute` (`781b00cf`) for fault mutants and
+net-tie verification logic.
+
+#### 134. Net-tie bridge isolation, Kelvin sense taps and power-corridor necks (`--power-audit`)
+
+**Why:** KiCad's net-tie check verifies only copper inside a single net-tie footprint and
+misses external copper paths that bypass the bridge, shared force/sense copper that ruins
+four-wire Kelvin current sensing, and narrow power-pour bottlenecks between source and
+load.
+
+**Do:**
+- Add `--power-audit` (`src/power_audit.cpp`) on top of the connectivity graph and
+  `hd::polyset`.
+- Detect copper paths that connect net-tie nets outside the net-tie footprint
+  (`net_tie_bypass`).
+- Verify four-wire Kelvin sense connections against user-annotated shunt resistors so
+  sense traces tap only the designated sense pads without shared high-current copper.
+- Identify minimum-width copper corridors and via choke points between declared power
+  sources and loads.
+
+**Tests:** Unit tests and KiCad fixtures for bypassed net ties, shared force/sense shunts
+and narrow power corridors, plus runtime check on demo boards.
+
+**Done when:** All three power-topology fault classes are detected deterministically with
+exact witness coordinates and zero effect on default DRC runs.
+
+**HyperRoute reuse:** Adapt `ground_join_audit.hpp` and `antipad_sliver_audit.hpp` from
+`lfarrand/hyperroute` (`781b00cf`).
+
+#### 135. Spatial queries, clearance-slack witnesses and read-only `probe` ops in `--serve`, `capi.h` and MCP
+
+**Why:** `--serve` (item 41) and `capi.h` (item 109) return only full violation lists.
+Interactive routers (such as HyperRoute) and layout review agents need fast read-only
+what-if probes (`probe_via`, `probe_track`) and nearest-obstacle clearance-slack queries
+without mutating board state.
+
+**Do:**
+- Extend `--serve` (`docs/PROTOCOL.md` and JSON Schemas) and `include/hd/capi.h` with
+  read-only `probe_via`, `probe_track` and `clearance_slack` operations that reuse the
+  in-memory spatial index and constraint cache.
+- Add a thin local MCP stdio server (`tools/hyperdrc_mcp.py`) exposing only read-only
+  check, diff and probe operations over `--serve`.
+
+**Tests:** Differential tests confirming `probe_via` and `probe_track` agree 100% with
+full `run_drc` insertion verdicts across 100 random boards, schema validation tests and
+Python tests for `tools/hyperdrc_mcp.py`.
+
+**Done when:** Probes match full `run_drc` on 100 random boards, 100 candidate via probes
+on `vme-wren` complete in under 5 ms (*target*), and all schemas pass validation.
+
+**HyperRoute reuse:** Lift the progressive `< 3,000` `o200k_base`-token `tools/list` +
+`describe_tool` stdio MCP pattern and read-only path sandboxing from
+`tools/hyperroute_mcp_server.py` and `tools/design_query_mcp.py` in `lfarrand/hyperroute`
+(`781b00cf`).
+
+#### 136. Closest-point and 3D creepage witness SVGs and offline HTML review dossier
+
+**Why:** Text and JSON reports list a single marker point, which can lie on a polygon
+corner rather than the narrowest gap. Engineers reviewing pull requests and high-voltage
+safety clearances need visual overlays showing exact closest-point pairs and multi-face
+creepage paths that cross board edges or slots.
+
+**Do:**
+- Add opt-in exact closest-point pairs (`closest_points`) and ordered 3D creepage path
+  steps (`path_steps`) to the report schema without changing default KiCad parity output.
+- Add `tools/render_witness.py` to generate deterministic, zero-network SVG overlays and
+  a self-contained offline HTML review dossier (combining findings, `edit_diff.py` deltas
+  and creepage tables).
+
+**Tests:** Unit tests validating emitted closest-point and path-step distances against
+reported values on fixture boards, plus byte-identical SVG/HTML output tests across
+threads and platforms.
+
+**Done when:** Emitted witnesses match measured distances on all fixture boards and
+`tools/render_witness.py` produces deterministic, offline-only SVG and HTML outputs.
+
+### Group V — Medium-term physical, electrical and manufacturing analysis
+
+#### 137. Certified 3D air clearance and solid insulation (DTI) under manufacturing tolerances
+
+**Why:** Insulation standards (IEC 60664-1, IEC 62368-1) treat surface creepage, 3D air
+clearance and solid Distance Through Insulation (DTI) as separate barriers. A milled slot
+lengthens surface creepage while leaving a shorter straight-line air path across the slot,
+and lamination thickness tolerances reduce internal DTI between layers.
+
+**Do:**
+- Confirm Lee's decision in Section 3 before starting implementation.
+- Add an opt-in 3D air-clearance and solid-DTI engine (`src/insulation3d.cpp`,
+  `src/step_mesh.cpp`) reading stackup dielectric thicknesses, manufacturing tolerances
+  and optional 3D component bounding envelopes.
+- Compute certified lower/upper distance bounds through slots, over board edges and
+  through solid dielectric layers, failing closed on missing stackup or 3D envelope data.
+
+**Tests:** Analytic 3D air-clearance and DTI benchmarks accurate to `1 um`, fuzz target
+`fuzz_insulation3d` under ASan/UBSan/TSan and zero regression on default KiCad runs.
+
+**Done when:** Analytic benchmarks match within `1 um`, missing inputs fail closed with
+exit `3`, and `fuzz_insulation3d` passes in CI.
+
+#### 138. Conductive anodic filament (CAF) weave-bias and partial-discharge field-crowding screening
+
+**Why:** High-voltage SiC and GaN power boards can fail in service from Conductive Anodic
+Filament (CAF) growth along glass-fibre bundles between drilled holes and from local
+electric-field crowding at sharp copper features, even when isotropic clearance passes.
+
+**Do:**
+- Add an opt-in high-voltage reliability pass (`src/hv_reliability.cpp`) reading a
+  user-supplied HV net-domain profile (DC/peak voltage, glass-weave orientation, drill
+  wander margin and operating altitude/pressure).
+- Check anisotropic wall-to-wall CAF spacing along weave axes and screen sharp copper
+  corners and narrow gaps for altitude-scaled peak field crowding.
+
+**Tests:** Analytic CAF and pressure-scaled crowding tests, rotation-invariance tests
+across 200 seeds and `fuzz_hv_reliability` under sanitizers.
+
+**Done when:** All analytic and rotation-invariance tests pass, missing profile data fails
+closed, and `fuzz_hv_reliability` passes in CI.
+
+#### 139. 2.5D DC sheet-resistance, electrothermal ampacity, Kelvin error and single-via survival solver
+
+**Why:** Geometric trace-width and thermal-spoke checks do not compute real voltage drop,
+current sharing across via arrays, conductor temperature rise, Kelvin tap resistance error
+or whether a power rail survives a single failed via.
+
+**Do:**
+- Build a deterministic 2.5D finite-volume sheet-resistance and via-barrel DC solver
+  (`src/dc_drop.cpp`, `src/kelvin_sense.cpp`) driven by an explicit user stimulus profile
+  (sources, sinks, currents, copper weights and shunt parameters).
+- Compute rail IR drop, peak current density, conservative electrothermal ampacity bounds,
+  quantitative four-wire Kelvin shunt error and N-1 single-via-failure survival checks.
+
+**Tests:** Analytic resistance, parallel via-sharing, Kelvin-shunt and N-1 fault
+benchmarks, cross-platform byte-identical report checks and `fuzz_dc_drop`.
+
+**Done when:** Analytic benchmarks agree within documented error tolerances, reports match
+across threads and platforms, and `fuzz_dc_drop` passes in CI.
+
+#### 140. Reference-plane return-current continuity, stitching-via and decoupling loop-inductance checks
+
+**Why:** High-speed traces crossing split reference planes or changing layers without a
+nearby return stitching via cause EMI and signal-integrity failures that geometric DRC
+cannot see. Long decoupling-capacitor mounting paths similarly raise power-delivery loop
+inductance.
+
+**Do:**
+- Implement `src/return_path.cpp` and `src/decap_loop.cpp` using the board stackup,
+  connectivity graph and `hd::polyset`.
+- Flag traces crossing reference-plane voids or edges, measure conductive return-via
+  distance at signal layer transitions, and check 1-to-1 pin-to-capacitor decoupling loop
+  length and estimated mounting inductance.
+
+**Tests:** Synthetic split-plane, stitching-via and decoupling-loop fixtures, plus
+`fuzz_return_path` under sanitizers.
+
+**Done when:** All synthetic and analytic return-path and decoupling-loop tests pass,
+missing stackup/netlist context fails closed, and `fuzz_return_path` passes in CI.
+
+**HyperRoute reuse:** Adapt `antipad_sliver_audit.hpp` (`merged_plane_antipad_slot`),
+`signal_boundary_audit.hpp` and the return-via check rules in `docs/RETURN_VIA_AUDIT.md`
+from `lfarrand/hyperroute` (`781b00cf`).
+
+#### 141. 2D quasi-static cross-section impedance, crosstalk window and dynamic phase-skew engine
+
+**Why:** KiCad length and differential-pair checks verify geometry without solving the
+dielectric stackup. Closed-form impedance formulas can err substantially on coupled
+striplines, and equal geometric length can still carry dynamic phase skew across bends,
+vias and asymmetric reference couplings.
+
+**Do:**
+- Build a deterministic 2D transverse electrostatic solver (`src/impedance.cpp`) reading
+  stackup dielectric constants, loss tangents and copper/mask thicknesses.
+- Compute single-ended and differential impedance along routed traces, flag parallel-run
+  crosstalk exposure windows (`src/crosstalk.cpp`) and evaluate dynamic intra-pair phase
+  skew.
+
+**Tests:** Conformal-mapping and reference cross-section benchmarks (within 1.0%),
+segment-split invariance across 200 seeds and `fuzz_impedance`.
+
+**Done when:** Reference cross-sections agree within 1.0%, split invariance holds, missing
+stackup properties fail closed, and `fuzz_impedance` passes in CI.
+
+#### 142. Post-CAM package (IPC-2581C, ODB++, Gerber X2/X3) netlist and lifted net-tie equivalence
+
+**Why:** Item 133 checks basic Gerber X2 and Excellon exports. Full manufacturing sign-off
+requires verifying complete IPC-2581C, ODB++Design and Gerber X2/X3 + IPC-D-356 packages,
+including dark/clear polarity streams, backdrill depths, mask/paste openings and lifted
+net-tie sneak paths.
+
+**Do:**
+- Add deterministic readers for IPC-2581C, ODB++Design and IPC-D-356 (`src/cam_ipc2581.cpp`,
+  `src/cam_odb.cpp`, `src/cam_equiv.cpp`) with `fuzz/fuzz_cam.cpp`.
+- Verify fabricated copper/drill/mask/paste geometry and extracted netlists (with lifted
+  net ties) against the source design, failing closed on unsupported CAM records.
+
+**Tests:** Clean multi-format exports of KiCad 10.0.9 demo boards, planted CAM fault
+mutants (shorts, opens, backdrill errors, polarity flips, lifted net-tie sneaks) and
+`fuzz_cam` under sanitizers.
+
+**Done when:** Clean demo exports verify with zero false positives, all planted CAM faults
+are caught, and `fuzz_cam` passes in CI.
+
+**HyperRoute reuse:** Reference `tools/verify_mfg_package.py`,
+`tools/verify_gerber_netlist.py` and `non_pad_aperture_verify.hpp` from
+`lfarrand/hyperroute` (`781b00cf`).
+
+#### 143. Multi-board, connector and cable-harness electrical verification
+
+**Why:** Individual boards can each pass DRC while the assembled system swaps power and
+ground across a cable, reverses a differential pair across a mezzanine connector or ties
+two conflicting outputs together.
+
+**Do:**
+- Add a multi-board system manifest reader and net composer (`src/system_net.cpp`,
+  `fuzz/fuzz_system_net.cpp`) joining multiple `.kicad_pcb` / netlist pairs through
+  connector pin maps and cable-harness tables.
+- Verify end-to-end continuity, mating keying/polarity, power-rail short detection and
+  cross-board voltage-domain consistency.
+
+**Tests:** Multi-board fixtures with planted pin swaps, reversed differential pairs,
+supply shorts and missing mating definitions (exit `3`), plus `fuzz_system_net`.
+
+**Done when:** All planted cross-board faults are detected deterministically and
+`fuzz_system_net` passes in CI.
+
+#### 144. Declarative relational and worst-case tolerance rule engine (stratified Datalog and exact rational simplex)
+
+**Why:** KiCad's `.kicad_dru` language evaluates predicates on at most two items `(A, B)`.
+It cannot express multi-hop topological rules (such as isolation-barrier reachability,
+connector-to-protection placement or multi-feature DFM checks) or exact linear tolerance
+stack-ups.
+
+**Do:**
+- Build a deterministic stratified Datalog engine (`src/rel_rules.cpp`) and an exact
+  rational linear-inequality solver (`src/rational_simplex.cpp`) with `fuzz/fuzz_rel_rules.cpp`.
+- Ship an opt-in open DFM/DFA and isolation rule pack (`rules/dfm_assembly.hdrc`) built on
+  facts exported from existing HyperDRC geometry and connectivity engines.
+
+**Tests:** Stratified Datalog semantics tests, exact rational-simplex tests, five-category
+rule-pack fixtures, cross-platform byte-identical counterexample tests and `fuzz_rel_rules`.
+
+**Done when:** All Datalog, simplex and rule-pack tests pass, reports are byte-identical
+across Linux, Windows and macOS, and `fuzz_rel_rules` passes in CI.
+
+### Group W — Longer-term frontier assurance, 3D assemblies and advanced substrates
+
+#### 145. Proof-carrying physical DRC certificates (`.hdcert`) and independent small-kernel verifier
+
+**Why:** Safety-critical domains (DO-254, ISO 26262 TCL2/TCL3, high-voltage power
+conversion) require high confidence without qualifying a large multithreaded engine. A
+proof-carrying checker emits compact mathematical pass/fail witnesses checked by a tiny
+independent verifier.
+
+**Do:**
+- Define a deterministic certificate schema (`schemas/hdcert.v1.json`) and emit dual
+  pass/fail geometric witnesses (`src/cert.cpp`) for clearance, hole and creepage checks
+  (separating lines/corridors for pass; closest points/paths for fail).
+- Implement an independent, minimal single-threaded verifier (`tools/hd_cert_check.cpp`)
+  with zero shared solver code.
+
+**Tests:** Certificate generation and independent verification on all complete
+`tests/kicad` fixtures and 200 `parity_fuzz` seeds, plus mutation tests confirming
+`hd_cert_check` rejects every forged or tampered witness.
+
+**Done when:** `.hdcert` files are byte-identical across platforms, verify all fixture and
+fuzz boards, and reject 100% of tampered certificates.
+
+#### 146. Cross-EDA physical equivalence across KiCad, Altium, Allegro and CAM exports
+
+**Why:** Teams migrating boards across EDA tools or verifying supplier-compensated CAM
+data need an EDA-independent proof that two representations define the same physical
+copper, drills, solder mask and electrical connectivity.
+
+**Do:**
+- Build canonical physical-equivalence comparison (`src/eda_equiv.cpp`) over the item 142
+  CAM readers (IPC-2581C, ODB++, Gerber X2/X3) and KiCad boards, supporting explicit
+  tolerance bands for documented fabrication compensation (etch factor, tear-drops,
+  mask swell).
+- Emit machine-checkable equivalence certificates via item 145.
+
+**Tests:** Differential equivalence tests across multi-EDA/CAM reference exports with
+planted copper/drill/connectivity deltas and compensation-tolerance boundary cases.
+
+**Done when:** Equivalent packages verify cleanly with certificates and all planted
+non-equivalent deltas are caught with exact witnesses.
+
+#### 147. 3D multi-board, enclosure, heatsink, conformal-coating and potting safety solver
+
+**Why:** High-voltage systems (1.5 kV to 2 kV power stages) fail along 3D paths between
+stacked boards, metal enclosures, heatsinks and coated or potted boundaries that single-board
+2.5D creepage cannot model.
+
+**Do:**
+- Confirm Lee's decision in Section 3 and build on items 137 and 143.
+- Compute certified `[d_lo, d_hi]` 3D air-clearance and geodesic surface-creepage paths
+  across multi-board assemblies, enclosures, heatsinks, Type 1 conformal coatings and
+  Type 2 potting regions (`src/clearance3d.cpp`, `src/creepage3d.cpp`).
+- Emit visual 3D witnesses (item 136) and certificates (item 145).
+
+**Tests:** Analytic multi-body 3D air and geodesic creepage benchmarks, single-board
+regression parity with item 14 and fail-closed tests on unmodelled meshes or coating gaps.
+
+**Done when:** All analytic benchmarks fall inside certified `[d_lo, d_hi]` bounds,
+single-board runs match item 14, and missing 3D data exits `3`.
+
+#### 148. Bounded-error 3D dielectric field and partial-discharge solver with optional GPU acceleration
+
+**Why:** High-voltage insulation coordination above 1 kV depends on peak 3D electric field
+intensity around sharp conductors, voids and triple junctions, not geometry alone.
+
+**Do:**
+- Implement a local 3D electrostatic field and partial-discharge inception solver
+  (`src/field3d.cpp`) around candidate high-stress regions selected by items 138 and 147,
+  computing explicit dual discretization error bounds.
+- Run a go/no-go benchmark (following item 39's discipline) before enabling any optional
+  deterministic GPU backend; keep CPU deterministic and default.
+
+**Tests:** Analytic sphere/cylinder/triple-junction electrostatic benchmarks verifying
+true fields lie inside reported dual bounds, plus CPU/GPU bitwise-tolerance equivalence if
+GPU is enabled.
+
+**Done when:** Dual error bounds bracket all analytic benchmarks deterministically and
+any GPU backend passes the documented speed gate without breaking determinism.
+
+#### 149. Correlated manufacturing tolerance-envelope DRC and deterministic yield bounds
+
+**Why:** High-reliability (IPC-6012F Class 3, ECSS-Q-ST-70-12C) boards fail from correlated
+fabrication tolerances: sequential lamination scaling/shift, drill wander, trapezoidal
+etch, solder-mask shift and two-sided backdrill Z-depth windows.
+
+**Do:**
+- Implement worst-case tolerance-envelope checking and deterministic quasi-Monte-Carlo
+  yield estimation (`src/fab_envelope.cpp`, `schemas/fab_envelope.v1.json`) driven by
+  explicit user fabrication capability files.
+- Emit worst-case boundary witnesses compatible with item 145 certificates.
+
+**Tests:** Exact agreement between worst-case envelopes and brute-force boundary
+enumeration on 500 random boards, plus byte-identical yield confidence intervals across
+Linux, Windows and macOS.
+
+**Done when:** Worst-case checks match brute-force enumeration 100% and yield mode is
+byte-identical across platforms and thread counts.
+
+#### 150. Rigid-flex 3D fold kinematics, neutral-axis bend strain and swept-collision verification
+
+**Why:** Rigid-flex boards (IPC-2223F, IPC-6013F) fail when traces cross bend zones at
+acute angles, stack directly over each other (I-beam stiffness), exceed copper neutral-axis
+strain limits, or collide with stiffeners, components or enclosures during or after folding.
+
+**Do:**
+- Read per-zone sub-stackups and an explicit fold-tree manifest (`src/rigid_flex.cpp`,
+  `src/fold_kinematics.cpp`, `fuzz/fuzz_rigid_flex.cpp`).
+- Verify planar bend-zone rules (trace entry angle, I-beam overlap, via/pad keepouts,
+  neutral-axis bend strain) and continuous 3D fold-trajectory collisions and folded
+  clearances.
+
+**Tests:** Analytic planar bend-strain benchmarks (to `1e-6` strain), static and swept 3D
+fold collision benchmarks (to `1 um`), fail-closed tests on missing component heights and
+`fuzz_rigid_flex` under sanitizers.
+
+**Done when:** All planar and 3D fold benchmarks pass within tolerance, incomplete models
+exit `3`, and `fuzz_rigid_flex` passes in CI.
+
+#### 151. Multi-scale (1 pm) embedded-die, cavity, RDL and glass-core TGV substrate verification
+
+**Why:** Embedded GaN/SiC power stages and glass-core chiplet substrates combine sub-micron
+redistribution layers (RDL), embedded die cavities and through-glass vias (TGVs) at scales
+and item counts where 1 nm grids and flat broad phases lose precision or memory headroom.
+
+**Do:**
+- Add an opt-in `1 pm` (`int64_t`) multi-scale coordinate kernel and hierarchical cell
+  broad phase (`src/hier_grid.cpp`, `src/substrate.cpp`, `src/tgv.cpp`).
+- Support embedded-die cavity capture, multi-scale RDL rules and glass-core TGV 3D taper
+  and edge-fracture checks, failing closed on overflow or unmodelled substrate layers.
+
+**Tests:** Byte-identical equivalence between hierarchical and flattened runs on 200
+multi-die substrates, 1 pm precision tests and a 250,000-bump / 50,000-TGV glass-core
+scale benchmark (< 2 s and < 512 MB RSS *target* on 8 threads).
+
+**Done when:** Hierarchical and flattened results match byte-for-byte, 1 pm geometry tests
+pass, and the scale benchmark meets its memory and runtime targets.
+
+#### 152. Multi-state SMT electrical safety, galvanic-isolation cut-sets and power-sequencing verification
+
+**Why:** Boards that pass geometric DRC and schematic netlist parity can still suffer
+voltage-domain back-feeding, broken galvanic-isolation barriers or power-up/shutdown
+sequencing damage across active operating states.
+
+**Do:**
+- Define an explicit electrical-contract schema (`schemas/electrical_contracts.v1.json`)
+  describing component electrical roles, voltage ratings, isolation barriers and power
+  states.
+- Build an opt-in multi-state SMT checker (`src/smt_contracts.cpp`) and galvanic-isolation
+  cut-set prover (`src/isolation_cut.cpp`) over the board and multi-board net graphs,
+  failing closed when required component contracts are missing.
+
+**Tests:** Synthetic schematic-plus-layout boards with planted voltage-domain conflicts,
+isolation-barrier sneak paths and power-sequencing faults, plus fail-closed contract tests.
+
+**Done when:** All planted multi-state electrical and isolation faults are caught with
+minimal counterexample traces and missing contracts exit `3`.
+
+#### 153. Copy-on-write speculative transactions, lawful free-space oracle and verified fix certificates
+
+**Why:** Autonomous routers and automated DRC repair tools waste iterations guessing
+coordinates blindly and can silently introduce regressions (such as hijacking a return
+via) when fixing a violation.
+
+**Do:**
+- Add copy-on-write speculative edit transactions (`src/txn.cpp`) to incremental `--serve`
+  and `capi.h` so callers can branch, evaluate and roll back candidate edits in memory.
+- Add an exact lawful free-space query (`src/free_space.cpp`) returning feasible `PolySet`
+  envelopes for candidate placements/routes.
+- Add a hard repair-policy gate (`schemas/repair_policy.v1.json`) that emits a
+  machine-checkable fix certificate (item 145) proving a proposed repair removes target
+  violations with zero non-regression breaches.
+
+**Tests:** Byte-identical equivalence between CoW transaction trees and fresh full runs
+across 1,000 random edit trees under TSan, 100% interior/exterior agreement between
+free-space envelopes and `run_drc` to 1 nm, and repair-policy rejection tests.
+
+**Done when:** Transaction equivalence passes under TSan, free-space envelopes match
+`run_drc` to 1 nm, and fix certificates verify independently under `hd_cert_check`.
+
+#### 154. Machine-readable safety assurance dossier bundling certificates and evidence
+
+**Why:** Safety assessors and hardware release gates need one reproducible, auditable
+evidence bundle linking board revision hashes, tool versions, DRC/SARIF reports, witness
+visuals, CAM equivalence, 3D insulation bounds, tolerance results and independent
+verification certificates.
+
+**Do:**
+- Define `schemas/dossier.v1.json` and build `tools/dossier.py` to assemble a
+  deterministic, content-addressed safety assurance dossier from HyperDRC reports,
+  `hd_cert_check` verdicts, witness SVGs and electrical/CAM/tolerance evidence.
+- Verify completeness fail-closed: any `complete: false` sub-report, unverified
+  certificate or missing hash marks the dossier incomplete and exits non-zero.
+
+**Tests:** Unit tests in `tests/python/test_dossier.py` covering complete dossier assembly,
+independent hash/signature verification, missing or incomplete evidence rejection and
+byte-identical output across platforms.
+
+**Done when:** `tools/dossier.py` builds and validates complete dossiers deterministically,
+fails closed on any incomplete or tampered artifact, and is documented in `docs/CI.md`.
+
+**HyperRoute reuse:** Reuse the SHA-256 hash-drift refusal and signed approval manifest
+pattern from `gui_order_check_panel.hpp` (Item 789) in `lfarrand/hyperroute` (`781b00cf`).
+
+### Group X — Opt-in Local AI DRC companion
+
+#### 155. Shared offline AI worker client, signed `.hrpack` loader and hardware backend selector
+
+**Why:** Local LLM/ONNX inference should never bloat `hyperdrc`, slow default DRC runs or
+duplicate gigabytes of model weights on machines that already run HyperRoute. An
+out-of-process worker client lets HyperDRC share HyperRoute's existing OS-sandboxed local
+worker and Ed25519-signed `.hrpack` model packs with zero network egress.
+
+**Do:**
+- Lift and adapt HyperRoute's worker wire protocol (`ai_native_worker_protocol.hpp`),
+  Ed25519-signed `.hrpack` chunk verifier (`ai_hrpack_bundle.hpp`), hardware roofline
+  selector (`ai_kv_quant_planner.cpp`, `ai_moe_offload_planner.cpp`, optional loopback-only
+  AMD XDNA2 `flm` NPU provider) and `board_sha256`-keyed KV prefix caching (`--chat-user`
+  trusted framing, `n_ubatch=512`).
+- Keep `hyperdrc` itself free of LLM weights and heavy runtimes: launch or connect to the
+  shared local worker only when an opt-in AI flag or plugin action is invoked.
+- Add `fuzz/fuzz_ai_proto.cpp` to fuzz worker framing and `.hrpack` manifest parsing.
+
+**Tests:** Wire-protocol framing tests, corrupted/unsigned `.hrpack` rejection tests,
+non-loopback refusal tests, zero-impact Callgrind verification when AI flags are off and
+`fuzz_ai_proto` under ASan/UBSan.
+
+**Done when:** HyperDRC communicates deterministically with the shared offline worker,
+rejects unsigned or tampered `.hrpack` bundles, refuses any non-loopback host and adds
+zero overhead to default `hyperdrc` runs.
+
+#### 156. Board-first instant facts (`< 5 ms`) and contextual DRC violation explainer (`--explain`, plugin `?`)
+
+**Why:** Dense DRC findings (custom `.kicad_dru` rule chains, multi-class priorities,
+creepage paths and unconfirmed exclusions) take time to decode manually. Showing exact
+deterministic facts first (`< 5 ms`) followed by an optional local-AI plain-English
+explanation speeds up root-cause triage without delaying the engineer.
+
+**Do:**
+- Adapt HyperRoute's `< 5 ms` Board-First Instant Facts pattern (`ai_fastpath_prefix_delta.cpp`)
+  and contextual violation explainer (`ai_ambient_coach.hpp`, `kicad_plugin/hyperroute_ipc/ai_copilot.py`).
+- Add `--explain` in CLI and a `?` violation explainer action in the KiCad plugin that
+  prints deterministic board/rule/witness facts immediately (even with no AI pack installed),
+  then streams an optional local explanation and manual fix checklist with `Esc` cancel.
+- Never modify `.kicad_pcb`, `.kicad_pro`, `.kicad_dru` or DRC pass/fail exit codes.
+
+**Tests:** Deterministic instant-fact output tests across all finding families, live
+cancellation and missing-worker fallback tests, and plugin unit tests in
+`tests/python/test_plugin.py`.
+
+**Done when:** Deterministic facts print in under 5 ms (*target*) with or without a model
+installed, streaming explanations cancel cleanly, and DRC verdicts and exit codes remain
+unchanged.
+
+#### 157. Host-gated AI answer verifier and hash-chained per-claim provenance ledger
+
+**Why:** A local language model can misread a distance, confuse two nets or invent a
+clearance rule. HyperDRC's fail-closed contract requires every model claim to be checked by
+the host against deterministic solver and datasheet evidence before display.
+
+**Do:**
+- Lift and adapt HyperRoute's host-gated answer verifier (`ai_answer_verifier.hpp`) and
+  per-claim provenance ledger (`ai_provenance_ledger.hpp`, `schemas/ai_provenance.v1.json`).
+- Verify every numeric value, item UUID, net name, rule name and limit emitted by the
+  worker against HyperDRC's own JSON report (`board_sha256` + `rules_sha256` bound).
+- Tag each claim as `VerifiedBySolver`, `CitedDatasheet`, `UnverifiedEstimate` or
+  `Unknown`, enforce fail-closed abstention on missing facts and record an auditable
+  hash-chained review ledger.
+
+**Tests:** Adversarial hallucination-injection tests (wrong gap, swapped net, fabricated
+rule, stale `board_sha256`, missing datasheet fact) confirming every ungrounded claim is
+downgraded or refused deterministically.
+
+**Done when:** Zero ungrounded numeric or rule claims can receive a `VerifiedBySolver`
+badge, stale board digests invalidate prior explanations, and ledger hashes are
+byte-identical across platforms.
+
+#### 158. Grammar-constrained (GBNF) `.kicad_dru` rule author and debugger verified by HyperDRC
+
+**Why:** Writing complex KiCad 10 `.kicad_dru` expressions (`component classes`,
+`fromTo()`, `intersectsArea()`, creepage layers and priorities) is error-prone, and a
+single typo can silently create a vacuous rule that matches nothing.
+
+**Do:**
+- Adapt HyperRoute's GBNF grammar-constrained decoding (`ai_native_runtime.cpp`,
+  `tools/prompt_ai_translator.py`) to translate plain-English DRC intent into a candidate
+  `.kicad_dru` rule block.
+- Immediately pass every candidate rule through HyperDRC's real `.kicad_dru` parser and
+  item 129's vacuous-rule and match-count audit on the target board before showing it,
+  reporting exact matched item/pair counts and any shadowed rules.
+- Emit candidate rules to stdout or a preview file only; never edit `.kicad_dru` in place.
+
+**Tests:** Synthetic natural-language rule prompts covering clearance, creepage,
+keepouts, assertions and component classes, verifying GBNF syntax validity, parser
+acceptance and accurate match-count feedback.
+
+**Done when:** Every emitted `.kicad_dru` draft parses cleanly in HyperDRC and KiCad 10.0.9,
+vacuous drafts are flagged before display, and no user rule file is modified.
+
+#### 159. Pure-C++ offline PDF datasheet extractor and BOM citation bridge for DRC
+
+**Why:** Verifying pin voltage limits, isolation barriers, thermal-pad paste windows and
+connector drill fits often requires checking component PDF datasheets alongside the board.
+
+**Do:**
+- Lift and adapt HyperRoute's pure-C++ PDF 1.5+ datasheet extractor
+  (`native_pdf_datasheet.hpp` supporting `/XRef`, `/ObjStm` and `/ToUnicode` CMap with zero
+  Python dependency) and BOM datasheet indexer (`ai_bom_datasheet_indexer.cpp`).
+- Bind extracted datasheet facts to exact `pdf_sha256`, MPN and page numbers so item 156's
+  explainer and item 157's provenance ledger can emit verifiable `CitedDatasheet` badges
+  and feed item 152's electrical-contract inputs.
+- Add `fuzz/fuzz_pdf_datasheet.cpp` under ASan/UBSan.
+
+**Tests:** Pure-C++ extraction tests on PDF 1.4/1.5+ fixtures with compressed object
+streams, SHA-256 citation verification, corrupted-PDF fail-closed tests and
+`fuzz_pdf_datasheet` in CI.
+
+**Done when:** Datasheets extract deterministically with zero external network or Python
+dependencies, page citations match SHA-256 digests, and `fuzz_pdf_datasheet` passes in CI.
+
+#### 160. Debounced DRC Watch Mode badge and signed Hardware Design Review Pack exporter
+
+**Why:** During active layout and pre-release review, engineers want a quiet, debounced
+status badge that tracks critical findings, advisories and stale revisions, plus a single
+signed review pack combining deterministic DRC evidence, `edit_diff.py` deltas, witness
+SVGs and verified AI/datasheet citations.
+
+**Do:**
+- Adapt HyperRoute's debounced Watch Mode controller and review pack exporter
+  (`ai_watch_review_pack.hpp`) onto HyperDRC's incremental engine (`--serve`, item 16) and
+  revision diffing (`tools/edit_diff.py`, item 124).
+- Track `critical_count`, `advisory_count`, `suppressed_count` and `stale_revision` on
+  saved/live edits without blocking the editor thread.
+- Export a deterministic, content-addressed Hardware Design Review Pack linking item 154's
+  assurance dossier, item 157's hash-chained provenance ledger and item 159's datasheet
+  citations, failing closed on any incomplete check or hash drift.
+
+**Tests:** Debounce and stale-revision state-machine tests, deterministic review-pack
+export and tamper-detection tests, and documentation in `docs/CI.md`.
+
+**Done when:** Watch Mode never publishes stale-revision badges as current, exported review
+packs are byte-identical across platforms and tampered or incomplete evidence fails closed.
+
 
 ## 6. Left out, and findings for elsewhere
 
@@ -5102,9 +6134,10 @@ differences.
 
 Added on 2026-12-22:
 
-- Not planned: air clearance through a slot in three dimensions; the tables of IEC 60664-1 as
-  rule presets; an exact geometry library as a test oracle; speculative parsing of chunks.
-  Section 1.10 gives the reason for each one and what brings it forward.
+- Not planned: the tables of IEC 60664-1 as rule presets (copyright); an exact geometry
+  library as a test oracle; speculative parsing of chunks. Section 1.10 gives the reason
+  for each one and what brings it forward. Air clearance through a slot in three dimensions
+  moved to opt-in items 137 and 147 on 2026-12-31 (still awaiting Lee's decision).
 - For `lfarrand/kicad-packages`: store KiCad 10.0.9 before item 25, and KiCad 11.0.0 before
   item 88.
 - For `lfarrand/shared-github-actions`: items 104, 105 and 108 let the fast tier read KiCad's
@@ -5182,3 +6215,18 @@ Added on 2026-12-30, for the historic pull-request audit and items 13 and 124 to
 - Not run locally: live KiCad 10.0.9 comparisons (`kicad-compare`), `mps-board`, cross-platform
   Windows and Linux builds, sanitizers, libFuzzer and line-coverage jobs. CI runs them on this
   pull request.
+
+Added on 2026-12-31, for items 129 to 160 (Groups U, V, W and X):
+
+- Synthesized from six read-only Parallel CLI deep-research studies (short-term,
+  medium-term and longer-term, two independent models per horizon) run against `main`
+  (`91b89f4`, items 1 to 128), plus a read-only source audit of `lfarrand/hyperroute`
+  (`781b00cf`) and its active Local AI roadmap for strictly DRC-oriented reuse.
+- Checked locally: `python3 tools/plan_graph.py --write`, `tests/python/test_plan_graph.py`,
+  `tests/python/test_docs.py` and `tests/python/test_kicad_types.py`.
+- Not run locally: C++ builds and live KiCad comparisons (this revision edits documentation
+  and the plan-count check in `tests/python/test_docs.py` only; CI runs all jobs on the
+  pull request).
+- As with items 21 to 120, items 129 to 160 are a structured plan, not a commitment. Each
+  item starts with a measurement or a minimal prototype, stays opt-in to protect KiCad
+  parity and instruction budgets, and fails closed on unread inputs.

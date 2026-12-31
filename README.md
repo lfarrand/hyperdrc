@@ -349,7 +349,7 @@ that the map does not have.
 | `docs/` | User guide, architecture, roadmap, benchmark results |
 | `docs/research/` | Reference material on the MPS Switching Cell checks, polygon unions and Backplane |
 | `AGENTS.md`, `CLAUDE.md` | In the repository only: the standing brief for AI agents working on the code (gates, how work is done, traps). `CLAUDE.md` points to `AGENTS.md` |
-| `docs/PLAN.md` | In the repository only: the numbered plan of what is built next (items 1 to 128), with its order of work and a dependency graph, updated by the pull request that completes each item; `tests/python/test_docs.py` checks it and the briefs hold together, and `tests/python/test_plan_graph.py` that the graph is the one its tables give |
+| `docs/PLAN.md` | In the repository only: the numbered plan of what is built next (items 1 to 160), with its order of work and a dependency graph, updated by the pull request that completes each item; `tests/python/test_docs.py` checks it and the briefs hold together, and `tests/python/test_plan_graph.py` that the graph is the one its tables give |
 
 ## Licence
 

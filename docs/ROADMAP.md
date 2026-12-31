@@ -48,7 +48,7 @@ Missed: the Jetson board's 0.6 s target (0.66 s on the 2-core benchmark VM,
 
 ## Next
 
-The working plan is [PLAN.md](PLAN.md): 128 numbered items with what to do, the tests and
+The working plan is [PLAN.md](PLAN.md): 160 numbered items with what to do, the tests and
 what counts as done for each, kept current by the pull request that completes an item. It
 replaces the ten-item list that stood here. Its section 4 gives the order of work and a
 dependency graph of the items; the letters below are names, not the order.
@@ -86,7 +86,7 @@ Items 1 to 20 (planned 2026-11-18):
 - **H. The long tail** (18 to 20): Item 18 checks intersecting zones and copper
   connection width. Silkscreen and solder mask bridges remain open.
 
-See [the plan](PLAN.md) for the status of items 21 to 128.
+See [the plan](PLAN.md) for the status of items 21 to 160.
 
 - **I. Parity upkeep** (21 to 28 and 123). CI checks every seed in
   [the regression list](../tools/parity_seeds.json). On 2026-12-28 the list had
@@ -158,6 +158,37 @@ See [the plan](PLAN.md) for the status of items 21 to 128.
   warnings as errors, and a shrinker for real boards (`tools/shrink_board.py`).
   The weekly job also compares five KiCad regression boards (`tools/kicad_qa.json`, item 125).
   Item 128 adds a seeded defect check on a temporary copy of a private board.
+
+Post-v0.2.0 opt-in roadmap (planned 2026-12-31, keeping default KiCad parity untouched):
+
+- **U. Short-term verification and tooling** (129 to 136): rule coverage and vacuous-rule
+  audit with monotonic floor-rule decks, headless zone-fill freshness, SMT stencil/hole-fit/
+  via-in-pad/tombstoning DFA, assembly variant/BOM/CPL and test-fixture reuse checks,
+  exported Gerber X2 and Excellon netlist checks, net-tie bypass/Kelvin/power-corridor
+  audits, read-only spatial `probe` queries in `--serve`/`capi.h`/MCP, and deterministic
+  closest-point and 3D creepage witness SVGs and offline HTML review dossiers.
+- **V. Medium-term physical, electrical and manufacturing analysis** (137 to 144): certified
+  3D air clearance and solid DTI under tolerances (needs Lee's Section 3 decision), CAF
+  weave-bias and partial-discharge screening, 2.5D DC sheet-resistance/ampacity/Kelvin/N-1
+  via survival solver, return-current and decoupling loop-inductance checks, 2D quasi-static
+  impedance/crosstalk/phase-skew engine, full IPC-2581C/ODB++/Gerber CAM equivalence,
+  multi-board/cable electrical verification, and a stratified Datalog plus exact rational
+  simplex relational rule engine.
+- **W. Longer-term frontier assurance, 3D assemblies and advanced substrates** (145 to 154):
+  proof-carrying `.hdcert` certificates with an independent small-kernel verifier, cross-EDA
+  physical equivalence, 3D multi-board/enclosure/coating/potting safety solver, bounded-error
+  3D dielectric field solver, correlated manufacturing tolerance-envelope DRC and yield
+  bounds, rigid-flex 3D fold kinematics and bend strain, 1 pm multi-scale embedded-die and
+  glass-core TGV substrate verification, multi-state SMT electrical safety and power
+  sequencing, copy-on-write speculative transactions with a lawful free-space oracle and
+  verified fix certificates, and a machine-readable safety assurance dossier.
+- **X. Opt-in Local AI DRC companion** (155 to 160): shared offline out-of-process worker
+  client and Ed25519-signed `.hrpack` loader (reusing HyperRoute's local models with zero
+  weights in Git), `< 5 ms` Board-First instant facts and contextual `?` violation
+  explainer, host-gated answer verifier and hash-chained per-claim provenance ledger,
+  grammar-constrained (GBNF) `.kicad_dru` rule author/debugger verified by HyperDRC,
+  pure-C++ offline PDF datasheet extractor and BOM citation bridge, and debounced Watch
+  Mode badge with signed Hardware Design Review Pack export.
 
 ## KiCad's finding types
 
