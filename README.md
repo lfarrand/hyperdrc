@@ -8,6 +8,8 @@ without waiting for a full DRC each time. The binary is `hyperdrc`. It reads the
 semantics, and reports violations with KiCad's names in a JSON report. A KiCad action plugin
 runs it on the open board in one click.
 
+[Illustrated user guide](docs/USER_GUIDE.md) · [Offline PDF](docs/HyperDRC-User-Guide.pdf)
+
 **Status: in development (after v0.1).** It checks the copper of tracks, arcs, vias, pads,
 graphics and zone fills against each other, the board outline and rule areas: copper clearance (net
 classes, diff pair gaps, tuning profiles, pad and footprint overrides, net ties), shorts,
