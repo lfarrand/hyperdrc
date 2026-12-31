@@ -31,6 +31,7 @@ inline constexpr const char* kHoleClearance = "hole_clearance";
 inline constexpr const char* kHoleToHole = "hole_to_hole";
 inline constexpr const char* kHolesColocated = "holes_co_located";
 inline constexpr const char* kEdgeClearance = "copper_edge_clearance";
+inline constexpr const char* kConnectionWidth = "connection_width";
 inline constexpr const char* kTrackWidth = "track_width";
 inline constexpr const char* kNotAllowed = "items_not_allowed";
 inline constexpr const char* kViaDiameter = "via_diameter";
@@ -43,8 +44,10 @@ inline constexpr const char* kMissingProfile = "missing_tuning_profile";
 inline constexpr const char* kSkew = "skew_out_of_range";
 inline constexpr const char* kDiffPairUncoupled = "diff_pair_uncoupled_length_too_long";
 inline constexpr const char* kDiffPairGap = "diff_pair_gap_out_of_range";
+inline constexpr const char* kCopperSliver = "copper_sliver";
 inline constexpr const char* kTrackAngle = "track_angle";
 inline constexpr const char* kTrackSegmentLength = "track_segment_length";
+inline constexpr const char* kZonesIntersect = "zones_intersect";
 inline constexpr const char* kDisabledLayer = "item_on_disabled_layer";
 inline constexpr const char* kInvalidOutline = "invalid_outline";
 inline constexpr const char* kTextOnEdge = "text_on_edge_cuts";
@@ -103,7 +106,7 @@ struct ItemRef {
 
 struct Violation {
     std::string type;
-    double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it (track_angle:
+    double actual = 0;    // nm: a size, or a distance clamped at 0 as KiCad reports it (track_angle and copper_sliver:
                           // this, gap and required are degrees; starved_thermal and too_many_vias use whole counts)
     double gap = 0;       // nm: the distance before clamping (negative: the items overlap)
     double required = 0; // nm
@@ -136,7 +139,7 @@ struct Violation {
     // the rule and its expression.
     std::string rule_label;
     std::string rule_severity;       // that rule's severity, if it sets one
-    std::vector<Vec> path;           // creepage: the path found, as the points it runs through
+    std::vector<Vec> path;           // creepage path or the two ends of a copper neck
     std::string detail;              // a finding that is not a distance: what is wrong, as KiCad says it
     // Per item: the net it was checked with where that can differ from the file's (a track's,
     // via's or graphic's net after propagation), else -1. The report names these; empty: the
@@ -247,6 +250,7 @@ struct DrcResult {
     // Malformed outlines or overlapping cutouts that the physical model cannot represent
     // (an island of board material or curved walls on a two-sided board).
     std::size_t creepage_outlines_unchecked = 0;
+    std::size_t sliver_layers_unchecked = 0;  // Layers with missing copper geometry.
     // Track joints at a wrong angle that HyperDRC can't tell to be in a pad or out of it, as KiCad
     // does (it reports none in a pad): the track_angle rules are not fully checked.
     bool thermals_unchecked = false;
@@ -286,6 +290,10 @@ struct DrcResult {
     // full, on this board (empty: it was). In both cases creepage is not fully checked.
     std::size_t creepage_groove_unsettled = 0;
     std::string creepage_groove_unchecked;
+    bool connection_width_unchecked = false;  // unsupported geometry or ambiguous rule
+    // Zone pairs with no answer for zones_intersect: an outline has details of 50 nm or less, which
+    // KiCad can drop, or crosses itself within 1 nm of the other (same_in_kicad, zone_outline.hpp).
+    std::size_t zone_pairs_unchecked = 0;
     std::optional<std::string> baseline;  // the report that mark_known compared the findings with
 };
 

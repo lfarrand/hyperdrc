@@ -12,6 +12,7 @@
 
 #include "clipper2/clipper.core.h"
 #include <queue>
+#include <deque>
 #include <functional>
 #include <memory>
 
@@ -58,6 +59,7 @@ namespace Clipper2Lib {
 		OutPt*	prev = nullptr;
 		OutRec* outrec;
 		HorzSegment* horz = nullptr;
+		size_t join_run = 0; // HyperDRC: only used during ProcessHorzJoins.
 
 		OutPt(const Point64& pt_, OutRec* outrec_): pt(pt_), outrec(outrec_) {
 			next = this;
@@ -95,6 +97,11 @@ namespace Clipper2Lib {
 	struct OutRec;
 	typedef std::vector<OutRec*> OutRecList;
 
+	// HyperDRC: conservative bounds in the same order as the splits.
+	struct SplitList : OutRecList {
+		std::vector<Rect64> subtree_bounds;
+	};
+
 	//OutRec: contains a path in the clipping solution. Edges in the AEL will
 	//have OutRec pointers assigned when they form part of the clipping solution.
 	struct OutRec {
@@ -104,7 +111,7 @@ namespace Clipper2Lib {
 		Active* back_edge = nullptr;
 		OutPt* pts = nullptr;
 		PolyPath* polypath = nullptr;
-		OutRecList* splits = nullptr;
+		SplitList* splits = nullptr;
 		OutRec* recursive_split = nullptr;
 		Rect64 bounds = {};
 		Path64 path;
@@ -221,14 +228,21 @@ namespace Clipper2Lib {
 		bool minima_list_sorted_ = false;
 		bool using_polytree_ = false;
 		Active* actives_ = nullptr;
+		Active* free_edges_ = nullptr;
+		Active* NewEdge();
 		Active *sel_ = nullptr;
 		LocalMinimaList minima_list_;		//pointers in case of memory reallocs
 		LocalMinimaList::iterator current_locmin_iter_;
 		std::vector<Vertex*> vertex_lists_;
 		std::priority_queue<int64_t> scanline_list_;
+		const std::vector<int32_t>* extra_lines_ = nullptr;
 		IntersectNodeList intersect_nodes_;
         HorzSegmentList horz_seg_list_;
 		std::vector<HorzJoin> horz_join_list_;
+		// HyperDRC: one operation owns all its output nodes. Appending
+		// to a deque preserves the addresses in the linked rings.
+		std::deque<OutPt> points_;
+		OutPt* DuplicateOp(OutPt* op, bool insert_after);
 		void Reset();
 		inline void InsertScanline(int64_t y);
 		inline bool PopScanline(int64_t &y);
@@ -263,7 +277,7 @@ namespace Clipper2Lib {
 		void DoHorizontal(Active &horz);
 		bool ResetHorzDirection(const Active &horz, const Vertex* max_vertex,
 			int64_t &horz_left, int64_t &horz_right);
-		void DoTopOfScanbeam(const int64_t top_y);
+		void DoTopOfScanbeam(const int64_t top_y, Active* e, bool ordered);
 		Active *DoMaxima(Active &e);
 		void JoinOutrecPaths(Active &e1, Active &e2);
 		void FixSelfIntersects(OutRec* outrec);
@@ -292,7 +306,7 @@ namespace Clipper2Lib {
 		bool ExecuteInternal(ClipType ct, FillRule ft, bool use_polytrees);
 		void CleanCollinear(OutRec* outrec);
 		bool CheckBounds(OutRec* outrec);
-		bool CheckSplitOwner(OutRec* outrec, OutRecList* splits);
+		bool CheckSplitOwner(OutRec* outrec, SplitList* splits);
 		void RecursiveCheckOwners(OutRec* outrec, PolyPath* polypath);
 #ifdef USINGZ
 		ZCallback64 zCallback_ = nullptr;
@@ -303,6 +317,8 @@ namespace Clipper2Lib {
 		void AddPaths(const Paths64& paths, PathType polytype, bool is_open);
 	public:
 		virtual ~ClipperBase();
+		// HyperDRC: sorted scan lines of the other components of this union.
+		void ExtraScanlines(const std::vector<int32_t>* lines) { extra_lines_ = lines; }
 		int ErrorCode() const { return error_code_; }
 		void PreserveCollinear(bool val) { preserve_collinear_ = val; }
 		bool PreserveCollinear() const { return preserve_collinear_;}

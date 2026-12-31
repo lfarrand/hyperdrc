@@ -480,9 +480,19 @@
     "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int, tying two endpoints 0.08 nm apart on opposite sides of .5."
   },
   {
+    "seed": 104062493,
+    "date": "2026-12-27",
+    "cause": "KiCad tests arc hits at a neck with two signed turns. A turn past 180 degrees reverses the sweep."
+  },
+  {
     "seed": 104062562,
     "date": "2026-12-25",
     "cause": "KiCad tests an unflashed NPTH pad's bore against a via's hole."
+  },
+  {
+    "seed": 104062741,
+    "date": "2026-12-27",
+    "cause": "KiCad tests arc hits at a neck with two signed turns. A turn past 180 degrees reverses the sweep."
   },
   {
     "seed": 104063226,
@@ -783,5 +793,40 @@
     "seed": 104089145,
     "date": "2026-12-30",
     "cause": "KiCad indexes the inner rectangle and each stroke separately. The rectangle admits a ring-to-hole check. See ring_pad_search."
+  },
+  {
+    "seed": 104090601,
+    "date": "2026-12-31",
+    "cause": "KiCad exchanges the arc ends and calculates a new midpoint. D64 has one sliver on each inner layer. See sliver_pad_arcs."
+  },
+  {
+    "seed": 104090875,
+    "date": "2026-12-31",
+    "cause": "The cut from the hole in the rectangle splits the left edge. The distance to the oval drill is 75239 nm. See annular_pad_holes."
+  },
+  {
+    "seed": 104090983,
+    "date": "2026-12-31",
+    "cause": "KiCad joins the two strokes to the anchor before rotation. The annular width is exactly 100000 nm. See annular_pad_rotation."
+  },
+  {
+    "seed": 104093212,
+    "date": "2026-12-31",
+    "cause": "KiCad uses the new arc midpoint when it joins the stroke to the two filled polygons. D47 has one sliver on B.Cu. See sliver_pad_arcs."
+  },
+  {
+    "seed": 104093220,
+    "date": "2026-12-31",
+    "cause": "The clearance plus the corner radius exceeds the gap between the arc ends. KiCad tests a disc against the pad strokes and reports a short. See arc_roundrect_tie."
+  },
+  {
+    "seed": 104093687,
+    "date": "2026-12-31",
+    "cause": "KiCad cuts the holes in the pad outline before it rotates D58 by 332 degrees. No sliver remains. See sliver_pad_holes."
+  },
+  {
+    "seed": 104094224,
+    "date": "2026-12-31",
+    "cause": "The cuts in the pad outline add vertices before rotation. D101 has one sliver on F.Cu. See sliver_pad_holes."
   }
 ]

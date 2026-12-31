@@ -7,9 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <stdexcept>
 #include <vector>
 
 #include "polyset_oracle.hpp"
+#include "../src/connection_width.hpp"
 
 namespace {
 using namespace hd::polyset;
@@ -129,7 +131,46 @@ struct Bytes {
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     Bytes b{data, size};
+    // Feed the same bytes to the curve conversions. Keep the dimensions
+    // small so the fuzzer spends time on different shapes.
+    Bytes curves = b;
+    auto point = [&] { return Point{curves.coord(), curves.coord()}; };
+    const Point a = point(), m = point(), c = point(), d = point();
+    const int width = curves.next() * 50;
+    const CurveOptions opt{100 + 20 * curves.next(), curves.next() & 1 ? ErrorSide::Outside : ErrorSide::Inside};
+    const Ring disc = circle(a, width, opt);
+    if (disc.empty() || disc.front() != disc.back()) std::abort();
+    try {
+        const Ring path = arc_chain(a, m, c, width, opt.max_error);
+        if (path.empty() || path.front() != a || path.back() != c) std::abort();
+    } catch (const std::overflow_error&) {
+        // Even small collinear inputs can put the outer radius or the
+        // segment count for a full turn outside the KiCad integer range.
+    }
+    if (stroke_arc(a, m, c, width, opt) != stroke_arc(a, m, c, width, opt)) std::abort();
+    if (round_rect(a, {25499, 30000}, width, curves.next(), opt).empty()) std::abort();
+    const Ring cubic = bezier(a, m, c, d, opt.max_error);
+    if (cubic.empty() || cubic.front() != a) std::abort();
+    if (curves.next() & 1) stroke_bezier(a, m, c, d, width, opt);
+
     const PolySet s = b.set(), t = b.set();
+    // The small random sets rarely produce long lists of horizontal joins.
+    // Join two bars with dividers of different widths. Each gap is a hole.
+    if (size >= 2 && data[0] == 255) {
+        Bytes bars{data + 1, size - 1};
+        const int gaps = 30 + bars.next() % 40;
+        PolySet grille;
+        int right = 0;
+        for (int i = 0; i <= gaps; ++i) {
+            const int x = i * 100;
+            right = x + 1 + bars.next() % 90;
+            grille.push_back({{{x, 10}, {right, 10}, {right, 100}, {x, 100}}, {}});
+        }
+        for (int y : {0, 100}) grille.push_back({{{0, y}, {right, y}, {right, y + 10}, {0, y + 10}}, {}});
+        const PolySet frame = unite(grille);
+        if (frame.size() != 1 || frame.front().holes.size() != static_cast<std::size_t>(gaps)) std::abort();
+        if (frame != unite(grille)) std::abort();
+    }
     // Arbitrary (possibly malformed) inputs with uncontained holes or pinch vertices must never
     // crash, must stay deterministic, and must never leave negative-area outlines at the top
     // level. Check the exact real-number winding oracle only when the input has no vertex-on-edge
@@ -174,6 +215,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     const PolySet off = offset(u, delta, join);
     if (off != offset(u, delta, join)) std::abort();
     check_outlines(off);
+    if (slivers(u) != slivers(u)) std::abort();
+    for (const auto& ring : fracture(s)) {
+        const auto hits = hd::copper_necks(ring, 50000);
+        for (auto hit : hits)
+            if (!(hd::length(hit.a - hit.b) > 0 && hd::length(hit.a - hit.b) < 50000)) std::abort();
+    }
     const PolySet simp = simplify(s);
     if (simp != simplify(s)) std::abort();
     check_outlines(simp);

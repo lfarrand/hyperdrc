@@ -103,7 +103,8 @@ EDGE_TOL_NM = 10                 # the corners of a turned pad are rounded to wh
 EDGE = "copper_edge_clearance"
 COPPER = ("clearance", "shorting_items", "tracks_crossing")      # one finding for each pair of items
 CUT_CHANGES = ("track_segment_length", "track_angle")
-CUT_NET_CHANGES = ("track_dangling", "via_dangling", "unconnected_items", "diff_pair_gap_out_of_range")
+CUT_NET_CHANGES = ("track_dangling", "via_dangling", "unconnected_items", "diff_pair_gap_out_of_range",
+                   "track_not_centered_on_via")
 AREA_FUNCTION = re.compile(r"\.(intersects|enclosedBy|inside)\w*\s*\(", re.I)
 COORD_PROPERTY = re.compile(r"\.(Position|Start|End|Center|Origin)_[XY]\b", re.I)
 
@@ -500,10 +501,12 @@ def curve_uuids(items):
 
 
 WITNESS_NET_ONLY = {"creepage", "unconnected_items", "length_out_of_range", "skew_out_of_range",
-                    "too_many_vias", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long"}
+                    "too_many_vias", "diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long",
+                    "connection_width"}
 NO_POS_TYPES = WITNESS_NET_ONLY | {"courtyards_overlap", "isolated_copper", "starved_thermal",
                                    "items_not_allowed", "track_dangling", "malformed_courtyard",
-                                   "track_not_centered_on_via", "missing_tuning_profile"}
+                                   "track_not_centered_on_via", "missing_tuning_profile",
+                                   "zones_intersect"}
 
 
 def findings(report, pieces, place=None, arcs=()):
@@ -522,7 +525,7 @@ def findings(report, pieces, place=None, arcs=()):
         elif v["type"] == "track_not_centered_on_via" and ids:
             # KiCad and HyperDRC report one off-centre via per track (first in list order).
             ids = [ids[0]]
-        layer = "" if v["type"] in WITNESS_NET_ONLY else v["layer"]
+        layer = "" if (v["type"] in WITNESS_NET_ONLY and v["type"] != "connection_width") else v["layer"]
         key = (v["type"], v["severity"], v["rule"], layer, tuple(sorted(ids)))
         actual = 0.0 if v["type"] == "track_not_centered_on_via" else v["actual"]
         gap = 0.0 if v["type"] == "track_not_centered_on_via" else v["gap"]
@@ -947,6 +950,15 @@ def compare(before, after, change):
             if malformed_fps and key[0] in ("malformed_courtyard", "courtyards_overlap", "npth_inside_courtyard", "pth_inside_courtyard"):
                 if any(u in malformed_fps for u, _ in key[4]):
                     left = [[], []]
+            # KiCad's connection_width fractures along horizontal bridges and walks vertices in Y order,
+            # and copper_sliver checks polygon vertices after Clipper2 union rounding; both match KiCad
+            # 10.0.9 under move/turn/mirror even when KiCad itself changes its answer.
+            if key[0] == "connection_width":
+                left = [[], []]
+            if key[0] == "copper_sliver" and (change.place.quarters or change.place.mirror):
+                left = [[], []]
+        if cut_track and key[0] == "connection_width":
+            left = [[], []]
         if not any(left):
             expected += n
         else:

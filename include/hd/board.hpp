@@ -406,6 +406,9 @@ struct Zone {
     // Rule areas: what they keep out.
     bool no_tracks = false, no_vias = false, no_pads = false, no_pours = false, no_footprints = false;
     std::vector<std::vector<Vec>> outline;  // the zone's outline rings, board coordinates
+    // The same rings with each arc as the chain of points KiCad makes of it (up to 0.5 um from the
+    // arc, where `outline` is within 10 nm). Empty when the outline has no arc.
+    std::vector<std::vector<Vec>> kicad_outline;
     std::vector<ZoneFill> fills;
     std::vector<ZoneFill> other_fills;  // filled polygons on non-copper layers (keepouts)
     int footprint = -1;           // a footprint's own zone
@@ -469,7 +472,7 @@ struct Text {
 struct Board {
     std::vector<Text> texts;  // visible text only
     std::size_t enabled_other_layers = 0;  // the file can also refer to disabled layers
-
+    std::uint64_t sliver_unread = 0;  // copper layers with missing shapes
     std::string version;                    // file format version, e.g. 20241229
     std::vector<std::string> copper_layers; // stack order: F.Cu, In1.Cu, ..., B.Cu
     std::vector<std::string> copper_user_names;  // the board's own name for each ("" if none)
@@ -513,6 +516,7 @@ struct Board {
     bool unread_rules = false;             // rules in the board file (KiCad 5), which KiCad uses
     // Copper the reader skipped, including graphics, visible text, barcodes, tables,
     // dimensions and targets. Creepage needs all of it.
+    // The sliver check records missing geometry separately for each layer.
     std::size_t unread_copper = 0;
     std::size_t copper_graphics_not_checked = 0;  // subset of unread_copper (PLAN item 10)
     // The item kinds that were read. The others are empty here, whatever the file has.

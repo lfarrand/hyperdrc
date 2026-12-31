@@ -59,6 +59,7 @@ private:
     // queries, and horizontal bands of edge lists for point-in-polygon tests.
     struct Index {
         double cell = 1, band = 1;
+        double inv_cell = 1, inv_band = 1;
         std::size_t nx = 1, ny = 1, nbands = 1;
         std::vector<std::uint32_t> cell_start, cell_edges;
         std::vector<std::uint32_t> band_start, band_edges;

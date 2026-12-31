@@ -56,20 +56,24 @@ Usage:
 
 Checks project tuning profiles for missing names, track width, pair gap and clearance.
 Checks tracks, arcs, vias, pads, copper graphics and zone fills against each other,
-the board outline and rule areas (keepouts). Checks footprint courtyards, tracks on
-machined layers and, when enabled, track ends away from via centres. Finds dangling
-tracks and vias and missing connections in each net. Checks for isolated copper and starved
-thermal reliefs in stored fills, minimum and maximum via counts for each net
-selected by a via_count rule, and for differential pairs checks the gap between
-coupled tracks or arcs and the maximum uncoupled length. Checks text height, stroke thickness
-and mirroring. Outline font thickness needs verified saved glyphs in a board text box.
+the board outline and rule areas (keepouts). Checks copper slivers (layer union including
+supported copper graphics), zone intersections (outlines on shared enabled layers) and
+minimum copper connection width (saved fills, tracks, vias and pads of the same net and layer).
+Checks footprint courtyards, tracks on machined layers and, when enabled, track ends away
+from via centres. Finds dangling tracks and vias and missing connections in each net. Checks
+for isolated copper and starved thermal reliefs in stored fills, minimum and maximum via
+counts for each net selected by a via_count rule, and for differential pairs checks the gap
+between coupled tracks or arcs and the maximum uncoupled length. Checks text height, stroke
+thickness and mirroring. Outline font thickness needs verified saved glyphs in a board text box.
 Checks the board outline for gaps, crossings and text, and checks footprint types and net-tie
 pad groups (enable footprint_type_mismatch in the project to check footprint types).
 The report marks the check incomplete for unread copper, missing glyphs when a positive
-minimum applies, unfilled zones, unknown items and scaled footprints. Creepage omits
-graphics and text on copper layers and marks the check incomplete. Length and skew rules
-check each selected net or path in distance units. HyperDRC lists time limits as rules
-it cannot apply. The report also marks a check incomplete
+minimum applies, unfilled zones, unknown items, scaled footprints, copper text or unsupported
+graphics on a sliver layer, unsupported custom pad curves or ambiguous rules at a connection
+neck, and zone pairs where a detail of 50 nm or less or a 1 nm shift at a self-crossing
+can change the result. Creepage omits graphics and text on copper layers and marks the
+check incomplete. Length and skew rules check each selected net or path in distance units.
+HyperDRC lists time limits as rules it cannot apply. The report also marks a check incomplete
 when changing the search order changes the answer to a fromTo() call that a rule evaluates,
 when track order changes a finding through a shared zone intersection,
 for unsupported pad shapes in a combined annular width check,
@@ -110,6 +114,7 @@ Distances are in micrometres.
                             ECMAScript regular expression; case-sensitive) are in class NAME
                             (repeatable). Unsupported wxRE_ADVANCED syntax and patterns beyond
                             256 characters outside the supported subset leave the check incomplete.
+  --min-connection-um N     minimum copper connection width (default 0 = off)
   --min-track-width-um N    minimum track width (default 0 = not checked)
   --min-via-diameter-um N   minimum via diameter (default 0 = not checked)
   --min-drill-um N          minimum via drill (default 0 = not checked)
@@ -268,6 +273,7 @@ struct Options {
 double* rule_field(Rules& r, const std::string& opt) {
     static const std::map<std::string, double Rules::*> fields = {
         {"--clearance-um", &Rules::clearance},          {"--min-clearance-um", &Rules::min_clearance},
+        {"--min-connection-um", &Rules::min_connection},
         {"--min-track-width-um", &Rules::min_track_width}, {"--min-via-diameter-um", &Rules::min_via_diameter},
         {"--min-drill-um", &Rules::min_drill},          {"--min-annular-um", &Rules::min_annular},
         {"--hole-to-hole-um", &Rules::hole_to_hole},    {"--hole-clearance-um", &Rules::hole_clearance},
@@ -886,6 +892,21 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             incomplete = true;
             b.notes.push_back("track_segment_length not fully checked: " + std::to_string(r.track_lengths_unchecked) +
                               " length(s) outside the signed 32-bit range in KiCad");
+        }
+        if (r.connection_width_unchecked) {
+            incomplete = true;
+            b.notes.push_back("connection_width not fully checked: unsupported copper geometry or ambiguous rule at a neck");
+        }
+        if (r.zone_pairs_unchecked) {
+            incomplete = true;
+            b.notes.push_back("zones_intersect not fully checked: " + std::to_string(r.zone_pairs_unchecked) +
+                              " zone pair(s) with an outline detail (an edge, a tip, a neck or a gap) of 50 nm or less, or with an outline "
+                              "that crosses itself and is within 1 nm of a different answer");
+        }
+        if (r.sliver_layers_unchecked) {
+            incomplete = true;
+            b.notes.push_back("copper_sliver not fully checked: missing copper geometry on " +
+                              std::to_string(r.sliver_layers_unchecked) + " layer(s)");
         }
         if (r.track_joints_unchecked) {
             incomplete = true;

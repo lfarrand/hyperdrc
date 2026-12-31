@@ -162,6 +162,15 @@ Use `--severity-exclusions` to count exclusions alone or `--severity-all` to cou
 If HyperDRC cannot confirm an exclusion, the finding keeps its original severity.
 Both KiCad formats send a warning to stderr in this case.
 
+## Private board comparison
+
+The `mps-board` job uses `tools/private_summary.py compare` for the pinned
+and live boards. It checks each board without creepage. Both comparisons
+must finish with complete reports for the command to return 0.
+If a report is incomplete, the summary gives the exit code and the nonzero
+counts of unchecked work. A comparison error or an invalid report gives a
+fixed message. Do not copy board data or exception text into the summary.
+
 ## Private defect table
 
 Put `hyperdrc-defects.json` at the root of the private board repository.

@@ -86,6 +86,7 @@ struct Rules {
     double min_clearance = 0;         // board-wide floor under every class clearance
     double min_text_height = 800000;   // silkscreen only
     double min_text_thickness = 80000;
+    double min_connection = 0;        // minimum width of a copper neck
     double min_track_width = 0;       // 0 = not checked
     int min_resolved_spokes = 2;
     double min_via_diameter = 0;      // 0 = not checked

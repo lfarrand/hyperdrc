@@ -8,7 +8,6 @@
 // checks here do too (padstack.hpp). Coordinates are whole nanometres.
 
 #include <cstddef>
-#include <optional>
 #include <utility>
 #include <vector>
 
@@ -100,10 +99,6 @@ public:
     // of a ring that goes in and out of the other rings gives one side for each part.
     std::vector<std::pair<Vec, Vec>> sides() const;
 
-    // The cuts that SHAPE_POLY_SET::Fracture makes to join each hole to its polygon: a level line
-    // from the hole's leftmost corner to the nearest side on its left, in whole nm.
-    std::vector<std::pair<Vec, Vec>> cuts() const;
-
 private:
     // The space between one component's cells in a slab, and the set of joined spaces it is in.
     struct Gap {
@@ -133,9 +128,9 @@ bool contains(const Rings& rings, Vec p);
 // between the hole's radius and the distance of a side of the copper from the hole's middle line
 // a-b, in KiCad's integer arithmetic (SHAPE_POLY_SET::NearestPoints(SHAPE_SEGMENT*)). For a hole
 // all in the copper it is the narrowest ring. A hole that comes out of the copper can have a
-// large width too. Copper with a hole of its own (only a custom pad has that) has one more side:
-// the cut that joins the hole to the outline. Nothing when the region has too much work.
-std::optional<double> annulus(const Rings& copper, Vec a, Vec b, double radius);
+// large width too. Supply the final outlines in board coordinates. A custom pad's
+// outlines must include the cuts that join the holes to the outer edges.
+double annulus(const Rings& copper, Vec a, Vec b, double radius);
 
 // The same from explicit board-coordinate outline edges (rounded to whole nm).
 double annulus_edges(const std::vector<std::pair<Vec, Vec>>& edges, Vec a, Vec b, double radius);

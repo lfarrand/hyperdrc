@@ -48,7 +48,7 @@ std::string degrees(double x) {
 }
 
 // A violation's actual, gap and required in mm, degrees or whole counts.
-bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle; }
+bool in_degrees(const Violation& v) { return v.type == vt::kTrackAngle || v.type == vt::kCopperSliver; }
 std::string value(const Violation& v, double x, int decimals = 6) {
     if (v.type == vt::kStarved) return std::to_string(static_cast<std::int64_t>(x));
     if (v.type == vt::kViaCount) return std::to_string(std::llround(x));
@@ -306,6 +306,10 @@ Baseline read_baseline(std::string_view json, const std::string& file) {
                            member(v, "tuning_profile", Json::Type::String).string};
         } else if (f.type == vt::kInvalidOutline && f.items.empty()) {
             f.items = {"\x01outline"};
+        } else if (f.type == vt::kCopperSliver && f.items.empty()) {
+            f.items = {"\x01sliver"};
+        } else if (f.type == vt::kZonesIntersect && f.items.empty()) {
+            f.items = {"\x01zones"};
         } else if (f.type == vt::kMissingFootprint && f.items.empty() && v.get("description")) {
             const std::string& desc = member(v, "description", Json::Type::String).string;
             const std::size_t sep = desc.find(": ");
@@ -336,6 +340,10 @@ std::size_t mark_known(const Board& b, DrcResult& r, const Baseline& base) {
             uuids = {profile.net_class, profile.name};
         } else if (v.type == vt::kInvalidOutline && uuids.empty()) {
             uuids = {"\x01outline"};
+        } else if (v.type == vt::kCopperSliver && uuids.empty()) {
+            uuids = {"\x01sliver"};
+        } else if (v.type == vt::kZonesIntersect && uuids.empty()) {
+            uuids = {"\x01zones"};
         } else if (v.type == vt::kMissingFootprint && uuids.empty()) {
             std::string msg;
             msg.reserve(v.message.size());
@@ -386,6 +394,7 @@ std::string describe(const Board& b, const Violation& v) {
     s << v.type << (v.severity == "warning" ? " (warning)" : "") << ": ";
     if (v.type == vt::kMissingProfile) return s.str() + v.rule_label;
     if (v.type == vt::kNotAllowed) s << "barred by " << (v.rule_label.empty() ? std::string("a disallow rule") : v.rule_label);
+    else if (v.type == vt::kZonesIntersect) s << "zones of one net with the same priority overlap or touch";
     else if (v.type == vt::kMirroredFront) s << "mirrored text";
     else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
     else if (v.type == vt::kTextThickness && !v.items.empty() && v.items.front().kind == ItemKind::Text &&
@@ -432,10 +441,12 @@ std::string describe(const Board& b, const Violation& v) {
         s << v.detail;
     } else {
         const char* unit = in_degrees(v) ? " deg" : " mm";
+        // A tip one nm past the limit can round to 20.000 degrees.
         const int digits = v.type == vt::kLength || v.type == vt::kTextHeight || v.type == vt::kTextThickness ||
+                           (v.type == vt::kCopperSliver && v.required - v.actual < 0.0005) ||
                            ((v.type == vt::kDrill || v.type == vt::kMicroviaDrill) && (v.actual < 0 || v.required < 1000)) ? 6 : 3;
         auto actual = value(v, v.actual, digits);
-        auto required = value(v, v.required, digits);
+        auto required = value(v, v.required, v.type == vt::kCopperSliver ? 3 : digits);
         // A difference of one nm can disappear when both lengths round to the same micrometre.
         if (!in_degrees(v) && actual == required && std::abs(v.actual - v.required) >= 1) {
             actual = mm(v.actual);
@@ -444,7 +455,8 @@ std::string describe(const Board& b, const Violation& v) {
         s << actual << unit << (v.actual > v.required ? " > " : " < ") << required << unit;
     }
     if (std::string l = layer_name(b, v.layer); !l.empty()) s << (v.type == vt::kDisabledLayer ? ": " : " on ") << l;
-    s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm:";
+    s << " at (" << mm(v.pos.x, 3) << ", " << mm(v.pos.y, 3) << ") mm";
+    if (v.type != vt::kCopperSliver) s << ":";
     for (std::size_t k = 0; k < v.items.size(); ++k) {
         if (v.type == vt::kViaCount && k > 0) break;
         ItemInfo i = info(b, v.items[k], k < v.nets.size() ? v.nets[k] : -1);
@@ -505,6 +517,9 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"texts\": " << b.texts.size() << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked
        << ", \"track_lengths_unchecked\": " << r.track_lengths_unchecked
        << ", \"annular_widths_unchecked\": " << r.annular_widths_unchecked
+       << ", \"connection_width_unchecked\": " << (r.connection_width_unchecked ? 1 : 0)
+       << ", \"zone_pairs_unchecked\": " << r.zone_pairs_unchecked
+       << ", \"sliver_layers_unchecked\": " << r.sliver_layers_unchecked
        << ", \"outline_items\": " << b.edge_items << ", \"shapes\": " << r.shapes << ", \"pairs_tested\": " << r.pairs_tested
        << ", \"footprints\": " << b.footprints.size() << ", \"pads\": " << b.pads.size()
        << ", \"graphics\": " << b.graphics.size() << ", \"zones\": " << b.zones.size() << ", \"zones_not_checked\": " << zones_not_checked(b)
@@ -516,6 +531,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
        << ", \"min_text_height\": " << mm(rules.min_text_height) << ", \"min_text_thickness\": " << mm(rules.min_text_thickness)
+       << ", \"min_connection\": " << mm(rules.min_connection)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
        << ", \"min_drill\": " << mm(rules.min_drill) << ", \"min_annular\": " << mm(rules.min_annular)
        << ", \"hole_to_hole\": " << mm(rules.hole_to_hole) << ", \"hole_clearance\": " << mm(rules.hole_clearance)

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "kicad_poly.hpp"
+#include "padstack.hpp"
 
 namespace {
 using namespace hd;
@@ -84,7 +85,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     g.chamfers = static_cast<unsigned>(b.small(16));
     g.anchor = b.small(2) ? PadShapeKind::Rect : PadShapeKind::Circle;
     for (int k = b.small(5); k > 0; --k) g.primitives.push_back(b.primitive());
-    Rings rings = pad(g, a, b.small(256) * 1.7, max_error);
+    const double angle = b.small(256) * 1.7;
+    Rings rings = pad(g, a, angle, max_error);
     for (int k = b.small(4); k > 0; --k) graphic(b.primitive(), max_error, b.small(2) ? Error::Inside : Error::Outside, 1, rings);
     for (const Ring& r : rings)
         for (Vec p : r.pts) require(std::isfinite(p.x) && std::isfinite(p.y));
@@ -124,12 +126,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     }
     // Every cell has two sides, and a side is at most as long as the shape.
     require(region.sides().empty() == region.cells().empty());
-    // A cut goes level through copper, from a side to a hole on its right.
-    for (const auto& [p, q] : region.cuts()) {
-        require(p.y == q.y && p.x <= q.x && std::isfinite(p.x));
-        if (q.x - p.x > 8) require(contains(rings, {std::round((p.x + q.x) / 2), p.y}));
-    }
-    const std::optional<double> ring = annulus(rings, a, e, width / 2);
-    require(ring && *ring >= 0 && std::isfinite(*ring));
+    const double ring = annulus(rings, a, e, width / 2);
+    require(ring >= 0 && std::isfinite(ring));
+    // Exercise the same polygon, cuts and rotation as the annular width check.
+    Pad drilled;
+    drilled.at = a;
+    drilled.angle = angle;
+    drilled.drill = {std::max(1.0, width), std::max(1.0, std::abs(e.y))};
+    drilled.oblong = true;
+    if (const auto measured = pad_annulus(drilled, g, max_error))
+        require(*measured >= 0 && std::isfinite(*measured));
     return 0;
 }

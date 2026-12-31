@@ -222,6 +222,12 @@ class GateTests(Tree):
         self.assertEqual(sorted(names), sorted([os.path.basename(d) for d in bench.DEMOS] + ["one", "two"]))
         self.assertCountEqual(self.comparisons, [(b, bench.kicad_report_options(b)) for b in self.boards])
 
+    def test_baseline_reports_use_the_same_board(self):
+        boards = [name + ".kicad_pcb" for name in bench.BASELINE_BOARDS]
+        cc.run_boards("hd", boards + ["another.kicad_pcb"], self.tmp, self.runner, jobs=1)
+        runs = [(b, args[:-1]) for b, args in self.comparisons if "--baseline" in args]
+        self.assertEqual(runs, [(b, bench.BASELINE_OPTIONS) for b in boards])
+
     def test_severity_runs_only_on_the_two_compared_boards(self):
         boards = [name + ".kicad_pcb" for name in bench.SEVERITY_BOARDS]
         cc.run_boards("hd", boards + ["another.kicad_pcb"], self.tmp, self.runner, jobs=1)

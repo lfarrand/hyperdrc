@@ -1255,6 +1255,39 @@ TEST_CASE("Zone outline and fill tests share the first result on each layer", "[
     }
 }
 
+TEST_CASE("Zone assertions share area answers with later clearance and keepout checks", "[drc][area][keepout]") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
+    const auto b = load_board(dir / "zone_query_assertion.kicad_pcb");
+    auto rules = with_rules(b, hd::test::read_file(dir / "zone_query_assertion.kicad_dru"));
+    const auto result = check(b, rules);
+    REQUIRE(barred(result).size() == 1);
+    CHECK(std::count_if(result.violations.begin(), result.violations.end(),
+                        [](const auto& v) { return v.type == vt::kAssertion; }) == 1);
+    DrcOptions opt;
+    opt.checks = CheckSet::none();
+    opt.checks.add(vt::kNotAllowed);
+    CHECK(barred(run_drc(b, rules, opt)).size() == 1);
+    rules.severities["assertion_failure"] = "ignore";
+    CHECK(barred(check(b, rules)).empty());
+
+    // The condition can seed the cache even when the assertion passes.
+    const auto pass = with_rules(b, R"dru((version 1)
+        (rule pass (condition "A.intersectsArea('area3')") (constraint assertion "A.Type == 'Zone'")))dru");
+    CHECK(barred(check(b, pass)).size() == 1);
+    const auto skip = with_rules(b, R"dru((version 1)
+        (rule skip (condition "A.Type == 'Track'") (constraint assertion "!A.intersectsArea('area3')")))dru");
+    CHECK(barred(check(b, skip)).empty());
+
+    // A fill miss from the assertion prevents the later outline query
+    // from relaxing the track clearance from 0.2 mm to 0.12 mm.
+    const auto track = load_board(dir / "zone_query_track.kicad_pcb");
+    const auto fill = with_rules(track, hd::test::read_file(dir / "zone_query_track.kicad_dru") +
+        R"dru((rule fill (condition "A.Type == 'Zone'") (constraint assertion "!A.intersectsKeepout('cut')")))dru");
+    const auto r = check(track, fill);
+    REQUIRE(r.violations.size() == 1);
+    CHECK(r.violations.front().type == vt::kClearance);
+}
+
 TEST_CASE("A failed condition can record a zone query for a later rule", "[drc][area][keepout]") {
     const auto dir = std::filesystem::path(__FILE__).parent_path() / "kicad";
     auto b = load_board(dir / "zone_query_track.kicad_pcb");

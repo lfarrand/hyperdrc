@@ -11,12 +11,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #include "core_shape.hpp"
 #include "hd/polyset.hpp"
 #include "kicad_arc.hpp"
 #include "kicad_int.hpp"
 #include "kicad_poly.hpp"
+#include "sliver.hpp"
 
 namespace hd {
 
@@ -356,32 +358,31 @@ PadFaults check_pad(const Pad& pad, double max_error) { return PadChecker(pad, m
 
 std::optional<double> pad_annulus(const Pad& pad, const PadGeom& g, double max_error) {
     if (!pad.has_hole() || !can_draw(pad, g)) return std::nullopt;
+    Rings board_rings;
+    if (g.shape == PadShapeKind::Custom) {
+        try {
+            for (const auto& region : custom_pad_polygon(g, pad, max_error)) {
+                auto& pts = board_rings.emplace_back().pts;
+                pts.reserve(region.outline.size());
+                for (auto v : region.outline) pts.push_back({double(v.x), double(v.y)});
+            }
+        } catch (const std::invalid_argument&) {
+            return std::nullopt;
+        } catch (const std::runtime_error&) {
+            return std::nullopt;
+        }
+    } else {
+        board_rings = kicad_poly::pad(g, pad.at, pad.angle, max_error);
+    }
     // Bound the actual polygon, including stroked or turned primitives. Relative
     // to the drill centre, the slot ends are within 0.5 m and each vertex must
     // be within 1 m on each axis. Squared distances then fit in int64_t.
-    const Rings board_rings = kicad_poly::pad(g, pad.at, pad.angle, max_error);
     for (const auto& ring : board_rings)
         for (Vec v : ring.pts)
             if (!kicad_poly::fits(v - pad.at)) return std::nullopt;
     if (!kicad_poly::contains(board_rings, pad.at)) return 0;
     const HoleShape slot = effective_pad_hole(pad);
-    const Vec pos{std::round(pad.at.x), std::round(pad.at.y)};
-    if (g.shape != PadShapeKind::Custom) return kicad_poly::annulus(board_rings, slot.a, slot.b, slot.radius);
-    // Custom pad (PAD::TransformShapeToPolygon): merge and fracture in the pad's own frame,
-    // then rotate and move to board coordinates.
-    PadGeom own = g;
-    own.offset = {};
-    const Region region(kicad_poly::pad(own, {}, 0, max_error));
-    if (!region.complete()) return std::nullopt;
-    const Vec shape_pos = pos + kicad_rotate(g.offset, pad.angle);
-    auto to_board = [&](Vec v) { return kicad_rotate({std::round(v.x), std::round(v.y)}, pad.angle) + shape_pos; };
-    std::vector<std::pair<Vec, Vec>> edges;
-    const auto sides = region.sides();
-    const auto cuts = region.cuts();
-    edges.reserve(sides.size() + cuts.size());
-    for (const auto& [p, q] : sides) edges.emplace_back(to_board(p), to_board(q));
-    for (const auto& [p, q] : cuts) edges.emplace_back(to_board(p), to_board(q));
-    return kicad_poly::annulus_edges(edges, slot.a, slot.b, slot.radius);
+    return kicad_poly::annulus(board_rings, slot.a, slot.b, slot.radius);
 }
 
 TieShorts check_net_tie(const Board& board, const Footprint& f, const std::vector<std::uint64_t>& pad_copper, double max_error) {

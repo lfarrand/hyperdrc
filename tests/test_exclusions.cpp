@@ -120,6 +120,13 @@ TEST_CASE("exclusions: one serialized text", "[exclusions]") {
     const auto sliver = parse_exclusion(text("copper_sliver", 1, 2, id(1), "F.Cu"));
     REQUIRE(sliver);
     CHECK(sliver->aux == kNil);
+    CHECK(sliver->layer == "F.Cu");
+    const auto sliver_back = parse_exclusion(text("copper_sliver", 1, 2, kNil, "B.Cu"));
+    REQUIRE(sliver_back);
+    CHECK(sliver_back->layer == "B.Cu");
+    const auto sliver_bad_layer = parse_exclusion(text("copper_sliver", 1, 2, kNil, "Other"));
+    REQUIRE(sliver_bad_layer);
+    CHECK(sliver_bad_layer->layer == "F.Cu");
     const auto thermal = text("starved_thermal", 1, 2, id(1), id(2));
     const auto legacy = parse_exclusion(thermal);
     REQUIRE(legacy);

@@ -804,6 +804,7 @@ TEST_CASE("footprint transforms, newer files and malformed pads", "[board][footp
     CHECK(b.pads[0].at.y == Approx(6e6));
     CHECK(b.footprints.size() == 2);
     CHECK(b.edges.empty());
+    CHECK(b.sliver_unread == UINT64_MAX);
     CHECK(has_note(b, "scaled footprint not read"));
     CHECK(b.scaled_footprints == 1);
     CHECK(has_note(b, "footprints in a board file newer than KiCad 10 read as KiCad 10 writes them"));
@@ -1077,7 +1078,33 @@ TEST_CASE("the sheet of a footprint, and the property that had it before KiCad 8
     CHECK(sheet("20241229", "(property \"Sheetname\" \"/old/\")").empty());  // an ordinary field
     CHECK(sheet("20221018", "(property \"Sheetname\" \"/old/\")") == "/old/");
     CHECK(sheet("20221018", "(property \"Sheet name\" \"/old/\")") == "/old/");
+    CHECK(sheet("20221018", R"((property "Sheetname" "/a/" (layer "F.Fab") (hide yes)))") == "/a/");
+    CHECK(sheet("20221018", R"((property "Sheet name" "/b/" (layer "B.SilkS") (effects (hide yes))))") == "/b/");
     CHECK(sheet("20221018", "(property \"Sheetfile\" \"x.kicad_sch\")").empty());
+}
+
+TEST_CASE("a footprint property is hidden only by its own settings", "[board]") {
+    auto visible = [](const std::string& setting) {
+        Pcb p;
+        p.raw(R"((footprint "L:F" (layer "F.Cu") (at 0 0) (property "Value" "R" (at 1 1) (layer "F.Fab") )"
+              + setting + "))");
+        return read_board(p.str()).texts.size();
+    };
+    CHECK(visible("(effects (hide yes))") == 0);
+    CHECK(visible("(effects (font)) (other (hide yes))") == 1);
+    CHECK(visible("(effects_extra (hide yes))") == 1);
+    // A quotation mark inside a word cannot hide the next list.
+    CHECK(visible(R"((hide yes) x" (hide no) y")") == 1);
+}
+
+TEST_CASE("a segment parse error keeps the file line number", "[board]") {
+    try {
+        read_board("(kicad_pcb\n\n(segment\n (start 0 0)\n (layer \"\xff\")))");
+        FAIL("invalid UTF-8 accepted");
+    } catch (const ParseError& e) {
+        CHECK(e.line() == 5);
+        CHECK_THAT(e.what(), ContainsSubstring("line 5: invalid UTF-8"));
+    }
 }
 
 // ---- the formats of KiCad 5 to 9 (docs/PLAN.md, item 115) ----
@@ -1702,4 +1729,27 @@ TEST_CASE("non-cardinally rotated zero-size fp_rect is empty copper, while empty
         REQUIRE(b.footprints.size() == 1);
         CHECK(b.footprints[0].tie_unread);
     }
+}
+
+TEST_CASE("footprint line filter preserves source lines and copper", "[board][scan]") {
+    const auto drawing = [](const std::string& layer, const std::string& uuid) {
+        return "(fp_line\n\t\t\t(start -1.25 0)\n\t\t\t(end 3 4)\n\t\t\t(stroke\n\t\t\t\t(width 0.1)"
+               "\n\t\t\t\t(type solid)\n\t\t\t)\n\t\t\t(layer \"" + layer + "\")\n\t\t\t(uuid \"" + uuid + "\")\n\t\t)";
+    };
+    const std::string id = "01234567-89ab-cdef-0123-456789abcdef";
+    const std::string start = "(kicad_pcb (version 20241229) (footprint \"R\" (layer \"F.Cu\") (at 0 0) ";
+    for (const std::string layer : {"User.1", "User.12", "F.SilkS", "B.Fab"}) {
+        auto text = start + drawing(layer, id) + "\n\t\t" + drawing("F.Fab", id) + "\n\t\t" + drawing("F.Cu", id) +
+                    ")\n(segment (start 1 1) (end 3 1) (width 0.3) (layer \"F.Cu\")))";
+        const Board board = read_board(text);
+        REQUIRE(board.graphics.size() == 1);
+        REQUIRE(board.tracks.size() == 1);
+        CHECK(board.tracks[0].line == 31);
+    }
+    auto malformed = start + drawing("F.Fab", id);
+    malformed.resize(malformed.find(id) + 12);
+    CHECK_THROWS_AS(read_board(malformed), ParseError);
+    auto extra = start + drawing("User.12", id);
+    extra.insert(extra.size() - 1, "(layer \"F.Cu\")");
+    CHECK(read_board(extra + "))").graphics.size() == 1);
 }

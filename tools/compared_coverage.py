@@ -136,7 +136,12 @@ def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
         # KiCad JSON does not accept --timing. The severity comparison uses
         # the default track and creepage options on its fixtures.
         options = [bench.kicad_report_options(board) + parity]
-        if os.path.splitext(os.path.basename(board))[0] in bench.SEVERITY_BOARDS:
+        name = os.path.splitext(os.path.basename(board))[0]
+        if name in bench.BASELINE_BOARDS:
+            baseline = report + ".baseline"
+            os.replace(report, baseline)
+            options.append(bench.BASELINE_OPTIONS + [baseline])
+        if name in bench.SEVERITY_BOARDS:
             options.extend(args + ["--exit-code-violations"] for args in bench.SEVERITY_OPTIONS)
         options.extend(physical_creepage_options(board))
         for args in options:

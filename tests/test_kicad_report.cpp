@@ -694,3 +694,24 @@ TEST_CASE("kicad report: schematic parity descriptions use KiCad's message verba
     CHECK_THAT(text, ContainsSubstring("[missing_footprint]: Missing footprint R3 (3k3)\n"));
     CHECK_THAT(text, ContainsSubstring("[net_conflict]: Pad net (B) doesn't match net given by schematic (A)\n"));
 }
+
+TEST_CASE("kicad report: footprint zones are omitted from violation items like BOARD::FillItemMap", "[kicad_report]") {
+    Pcb p(false);
+    p.raw(R"((zone (net 1) (net_name "A") (layer "F.Cu") (uuid "d0de6f5f-bfbf-5276-a5f1-9b29f6ebc976")
+               (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5) (xy 0 5))))
+             (footprint "hyperdrc:FP" (layer "F.Cu") (at 0 0) (uuid "b2d384e5-fdf8-57be-ab98-01b0fec938fb")
+               (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+               (zone (net 1) (net_name "A") (layer "F.Cu") (uuid "131406dc-7de4-5248-be42-018b2b7e7964")
+                 (polygon (pts (xy 4 4) (xy 9 4) (xy 9 9) (xy 4 9))))
+               (zone (net 1) (net_name "A") (layer "F.Cu") (uuid "13333a15-cf72-59a9-8ed9-e1f9728cabae")
+                 (polygon (pts (xy 4 4) (xy 9 4) (xy 9 9) (xy 4 9))))))");
+    const Board b = read_board(p.str());
+    REQUIRE(b.zones.size() == 3);
+    Violation mixed = finding(vt::kZonesIntersect, {{ItemKind::Zone, 0}, {ItemKind::Zone, 1}}, 0, 0);
+    Violation both_fp = finding(vt::kZonesIntersect, {{ItemKind::Zone, 1}, {ItemKind::Zone, 2}}, 0, 0);
+    const KicadReport r = report_on(b, quiet_rules(), {mixed, both_fp});
+    REQUIRE(r.violations.size() == 2);
+    REQUIRE(r.violations[0].items.size() == 1);
+    CHECK(r.violations[0].items[0].uuid == "d0de6f5f-bfbf-5276-a5f1-9b29f6ebc976");
+    CHECK(r.violations[1].items.empty());
+}

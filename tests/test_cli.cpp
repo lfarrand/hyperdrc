@@ -1952,3 +1952,12 @@ TEST_CASE("cli emits pair_gaps_unchecked and pair_lengths_unchecked in JSON stat
     CHECK_THAT(inc.out, !ContainsSubstring("\"pair_gaps_unchecked\": 0"));
     CHECK_THAT(inc.out, !ContainsSubstring("\"pair_lengths_unchecked\": 0"));
 }
+
+TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliver]") {
+    Pcb p(false);
+    p.raw(R"((gr_text "RF" (layer "B.Cu")))");
+    auto in = hd::test::write_tmp("sliver_text.kicad_pcb", p.str());
+    Run r = run({"--input", in.string(), "--no-project", "--only", "copper_sliver", "-v"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.err, ContainsSubstring("copper_sliver not fully checked"));
+}

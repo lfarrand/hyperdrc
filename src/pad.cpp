@@ -211,6 +211,7 @@ PadCopper build_pad_copper(const PadGeom& g, Vec pos, double angle) {
         basic_shape(out, g.shape, g);
     }
     PadCopper c = out.take(g.shape);
+    if (g.shape == PadShapeKind::Custom) c.custom = std::make_shared<PadGeom>(g);
     c.size = g.size;
     c.offset = g.offset;
     c.chamfer_ratio = g.chamfer_ratio;

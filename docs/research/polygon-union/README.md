@@ -98,6 +98,100 @@ Keep `-ffp-contract=off` for HyperDRC and Clipper2. The build supplies the
 `Clipper2Lib` directory. The build compiles the engine (3,337 lines, 59 kB in
 the trial) and offset code (661 lines).
 
+### Storage of output points
+
+Each Clipper2 operation stores the points of its output rings in a
+`std::deque`. Each new point keeps its address until the operation ends,
+including when the ring splits. Clipper2 can remove a point from a ring
+without releasing its storage. It clears the deque after it builds the
+paths or tree and disposes of the records. Each checker thread uses its
+own Clipper2 instance.
+
+The comparison used the original paths and polygon trees on both large
+demos, 20,000 random operations and 1,000 tests with horizontal joins.
+The coordinates, their order and the parent of every hole agreed in
+Release and with the address and undefined behaviour sanitizers.
+
+### Edge order
+
+HyperDRC changes how the KiCad 10.0.9 copy of
+[Clipper2](../../../third_party/clipper2/Clipper2Lib/src/clipper.engine.cpp)
+prepares each scan line.
+Clipper2 calculates the x coordinate of each active edge at the next scan line.
+The merge sort adds an intersection only when the right edge has a smaller
+x coordinate than the left edge. Equal values keep their order.
+
+If all the values are in order, HyperDRC keeps the coordinates and skips
+the copy and the sort. It starts the next step at the first edge that ends
+on this line. Earlier edges would only get the same coordinates again.
+If no edge ends here, the checker can proceed to the next local minima.
+
+At the first decrease in x, Clipper2 prepares the full list and uses the
+original sort. Processing an intersection can put its x coordinate in
+both edges. In this case the checker calculates the coordinates again
+in the original order.
+
+We compared the two versions on 5,000 random inputs for each of union,
+intersection, difference and offset. We also compared every polygon result
+on vme-wren and Jetson. The regions, holes and points had the same coordinates
+and order in both versions. See the [Batch 7 instruction counts](../../BENCHMARKS.md#batch-7-items-18-80-and-83).
+
+### Horizontal joins and hole ownership
+
+HyperDRC also changes two containment searches in the KiCad 10.0.9 copy.
+Both use the existing point tests and keep the order of the input.
+
+For 32 or more horizontal joins, the checker divides each affected ring
+into runs of at most 64 vertices. Each link that a join can replace ends
+a run. A join changes the links after its first vertex and before its
+second vertex. If a previous join changed the predecessor of the second
+vertex, that predecessor already ends a run. The vertices within each
+run thus stay together. For a horizontal ray, the test can skip to the
+end of a run if all its vertices are strictly above or strictly below
+the ray and the run does not contain the stopping point. A point at the
+height of the ray still gets the original test.
+
+When a contour splits, Clipper2 can search the resulting contours to find
+the parent of a hole. For lists of 32 or more splits, HyperDRC records
+one box per candidate after the first complete search. The box includes
+all its nested splits. If the box cannot contain the hole's box, neither
+the candidate nor any of its descendants can own the hole. The checker
+uses the original search for unfinished contours, references to other
+contours, new entries and trees that take more than 64 visits to bound.
+
+### Scan lines
+
+On 2026-12-30 we checked the vertices of the full `simplify` operation
+against KiCad 10.0.9 on x86-64 Ubuntu. The order and coordinates agreed
+for all 7,483 net sets and 12 layer sets on vme-wren and 3,000 random sets.
+
+The first version of the cache processed separate groups with local
+scan lines. This changed the vertices of 13 net sets and six layer sets.
+The largest measured displacement was 1.12 nm. The first 281 boards gave
+the same DRC findings with both methods. A smaller test exposed a missed
+sliver.
+
+The board `sliver_scanline` has three triangles. The third triangle adds
+a scan line at 154681380 nm. At this height the rounded positions of two
+edges of the other triangles change order. Their union then has six
+vertices. KiCad checks this contour for slivers. With only five vertices
+the check skipped it.
+
+The sliver check now collects the heights before it separates the groups.
+Between two local scan lines the distance in x between two straight edges
+is linear. A rounded gap of 2 nm or more at both ends keeps the edges in
+order. The checker also recognises vertical edges and edges with a common
+end where rounding cannot reverse the order. In other cases it tests the
+intermediate heights in descending order. It reuses the storage of an edge
+after the edge leaves the active list.
+
+We compared the rings from `simplify_cached` with KiCad 10.0.9 on the same
+7,483 net sets, 12 layers and 3,000 random sets. All rings had the same
+vertices. The sequence of rings or the starting point differed on 1,009
+net sets, 12 layers and 108 random sets. The connection width check still
+uses local scan lines when it joins the copper of each net. Its vertices
+can differ at a rounding limit.
+
 ### Input order
 
 We tried three other orders of the regions. On the top layer, 120 of 1,767 nets

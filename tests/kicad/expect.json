@@ -1,6 +1,47 @@
 {
   "kicad_version": "10.0.9",
   "boards": {
+    "sliver_drawings": {
+      "why": "Hatched copper makes a solid sliver outline. Rounded corners expose tips that a square rectangle covers.",
+      "kicad": {
+        "shorting_items/error": 1,
+        "copper_sliver/warning": 5
+      }
+    },
+    "sliver_odd": {
+      "why": "The last rectangular pad extends 1 nm over the tip when KiCad rounds half the pad width.",
+      "kicad": {
+        "shorting_items/error": 2,
+        "clearance/error": 2,
+        "copper_sliver/warning": 3
+      }
+    },
+    "zone_detail": {
+      "why": "Both outlines have a 30 nm corner. On the front one square crosses the L. On the back two squares meet the copper and one is inside a hole.",
+      "kicad": {
+        "zones_intersect/error": 3,
+        "isolated_copper/warning": 7
+      }
+    },
+    "connection_polygon_arc": {
+      "why": "The custom pad has a semicircular end and a narrow link. KiCad measures the width after it joins the pad primitives.",
+      "kicad": {
+        "connection_width/warning": 1
+      }
+    },
+    "copper_alias": {
+      "why": "KiCad displays GND1 for In1.Cu. Project exclusions cover all three checks.",
+      "kicad": {
+        "isolated_copper/warning": 3,
+        "copper_sliver/warning (excluded)": 1,
+        "zones_intersect/error (excluded)": 1,
+        "connection_width/warning (excluded)": 1
+      }
+    },
+    "connection_silent": {
+      "why": "Three items meet at a neck. The board minimum is smaller than the neck and the graphic rule is ignored.",
+      "kicad": {}
+    },
     "annular_max": {
       "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits. Check the minimum and equality for centred pads, mixed shapes, slots, both offset directions and a 1 nm change in drill diameter.",
       "kicad": {
@@ -89,7 +130,8 @@
       "why": "KiCad clips a straight track to its integer half-width. At 1 nm the resulting polygon is empty and enclosedByArea is false. The rule applies to a 2 nm straight track and a 1 nm arc.",
       "kicad": {
         "track_width/error": 2,
-        "track_dangling/warning": 3
+        "track_dangling/warning": 3,
+        "copper_sliver/warning": 4
       }
     },
     "area_rules": {
@@ -721,7 +763,8 @@
         "via_dangling/warning": 17,
         "unconnected_items/error": 64,
         "isolated_copper/warning": 24,
-        "padstack/warning": 1
+        "padstack/warning": 1,
+        "zones_intersect/error": 1
       }
     },
     "diff_pairs": {
@@ -1067,7 +1110,8 @@
         "via_dangling/warning": 3,
         "isolated_copper/warning": 3,
         "nonmirrored_text_on_back_layer/warning": 1,
-        "courtyards_overlap/error": 1
+        "courtyards_overlap/error": 1,
+        "zones_intersect/error": 1
       }
     },
     "kicad_limits": {
@@ -2053,7 +2097,8 @@
         "padstack/warning": 33,
         "padstack_invalid/error": 13,
         "shorting_items/error": 8,
-        "through_hole_pad_without_hole/error": 3
+        "through_hole_pad_without_hole/error": 3,
+        "copper_sliver/warning": 1
       }
     },
     "footprint_faults": {
@@ -2289,7 +2334,164 @@
       "why": "Seeds 103913726, 104060704, 104062984, 104063258 and 104080082..104084465 (including 104083274). KiCad chooses the arc sweep from its calculated midpoint. Compound round-rect pads and filled-stroked graphics resolve their collision position in KiCad's subshape order, stopping at actual zero before IsNetTieExclusion. SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins. A ring projects its centre onto the pad even on net zero. Includes a rotated zero-height stroked fp_rect (104084135).",
       "kicad": {
         "clearance/error": 10,
+        "shorting_items/error": 2,
+        "copper_sliver/warning": 1
+      }
+    },
+    "connection_width": {
+      "why": "Check the 12 um allowance on both sides of the limit, a layer rule, a track between pads, a pad against a fill, two fills and four thermal spokes.",
+      "kicad": {
+        "connection_width/error": 3,
+        "connection_width/warning": 8,
+        "isolated_copper/warning": 6,
+        "starved_thermal/error": 5,
+        "unconnected_items/error": 2
+      }
+    },
+    "connection_width_custom": {
+      "why": "Seed 42. The rotated through-hole pad has a reversed arc, a rectangle and a circle. KiCad finds 12 narrow connections on each of six copper layers.",
+      "kicad": {
+        "connection_width/warning": 72
+      }
+    },
+    "sliver_limits": {
+      "why": "At 79999, 80000 and 80001 nm, only the last chord is long enough. Moving a tip by 1 nm across 20 degrees gives one more warning. KiCad skips a triangle until a rectangle joins it and gives the outline more than five vertices.",
+      "kicad": {
+        "copper_sliver/warning": 3
+      }
+    },
+    "slivers": {
+      "why": "A front drawing, a front custom pad and a back zone fill each have a tip under 20 degrees. A track, a via, a pad and an arc cover four other tips. The last tip is too wide. The project sets the severity to error. The pad and the drawing overlap on separate unnamed nets.",
+      "kicad": {
+        "copper_sliver/error": 3,
+        "isolated_copper/warning": 1,
+        "shorting_items/error": 1,
+        "track_dangling/warning": 2,
+        "via_dangling/warning": 1
+      }
+    },
+    "zone_footprints": {
+      "why": "KiCad names the board pair. It omits both identifiers for the pair in the footprint.",
+      "kicad": {
+        "zones_intersect/error": 2
+      }
+    },
+    "zone_mixed": {
+      "why": "Only the board zone has an identifier in the KiCad report for this mixed pair.",
+      "kicad": {
+        "zones_intersect/error": 1
+      }
+    },
+    "zone_query_assertion": {
+      "why": "Seed 104063293. The assertion tests the pour outline before the implicit keepout tests the fill. Both report the intersection even though the fill stops at the boundary.",
+      "kicad": {
+        "assertion_failure/error": 1,
+        "isolated_copper/warning": 1,
+        "items_not_allowed/error": 1
+      }
+    },
+    "zone_tip": {
+      "why": "KiCad drops outline details of 50 nm or less before it compares two zones: an 80 nm by 20 nm tip that reaches into the next zone, and a neck 1 mm long and 31 nm wide that another zone crosses. It reports nothing. HyperDRC does not test these two pairs, and its check is incomplete",
+      "kicad": {}
+    },
+    "zones_intersect": {
+      "why": "copper zones of one net (no net is one too) and one priority whose outlines overlap or touch, filled or not: 14 pairs, one finding for each shared layer (one pair shares two). An edge that touches, a corner, one zone inside another and 1 nm of overlap count; 1 nm apart, a zone in the other's hole, and an outline edge with no copper on either side (a hole's edge along the outline, a spike) do not. A hole ring outside its outline is copper, but only in the box of the outline's first ring. An arc is KiCad's chain of points, 0.5 um outside the arc: 0.3 um off the arc touches, 0.8 um does not. Another net, another priority, no shared layer and a teardrop are not reported",
+      "kicad": {
+        "zones_intersect/error": 15
+      }
+    },
+    "neck_graphics": {
+      "why": "Check which copper graphics touch the narrow part of a zone. Include arcs in both directions and shapes at the width limit.",
+      "kicad": {
+        "connection_width/warning": 9,
+        "isolated_copper/warning": 14,
+        "unconnected_items/error": 13
+      }
+    },
+    "curved_slivers": {
+      "why": "Check a curved polygon and a Bezier curve with two changes of curvature. Exclude one sliver on the front layer.",
+      "kicad": {
+        "copper_sliver/warning": 1,
+        "copper_sliver/warning (excluded)": 1
+      }
+    },
+    "annular_pad_holes": {
+      "why": "The cut from the hole in the rectangle splits the left edge. The distance to the oval drill is 75239 nm.",
+      "kicad": {
+        "annular_width/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 1
+      }
+    },
+    "annular_pad_rotation": {
+      "why": "The union of the two strokes and the anchor gives an annular width of 100000 nm after rotation. This is the minimum.",
+      "kicad": {}
+    },
+    "arc_roundrect_core": {
+      "why": "The arc ends are 1 nm closer than the limit for the disc test. The disc misses all four pad strokes. The inner rectangle is within the clearance of the thick arc.",
+      "kicad": {
+        "clearance/error": 1,
+        "footprint/error": 3,
+        "nonmirrored_text_on_back_layer/warning": 1,
         "shorting_items/error": 2
+      }
+    },
+    "arc_roundrect_tie": {
+      "why": "The arc ends are closer than the clearance plus the corner radius. KiCad tests the four strokes of the round rectangle against a disc. It reports one short to the arc and one between pads.",
+      "kicad": {
+        "footprint/error": 3,
+        "nonmirrored_text_on_back_layer/warning": 1,
+        "shorting_items/error": 2
+      }
+    },
+    "sliver_pad_arcs": {
+      "why": "KiCad exchanges the arc ends and calculates a new midpoint. D64 has a sliver on each inner layer. D47 has one on B.Cu.",
+      "kicad": {
+        "copper_sliver/error": 3,
+        "nonmirrored_text_on_back_layer/warning": 1,
+        "padstack/warning": 2,
+        "padstack_invalid/error": 2
+      }
+    },
+    "sliver_pad_holes": {
+      "why": "KiCad joins the holes to the outline before it rotates each pad. D58 has no slivers. D101 has one on F.Cu.",
+      "kicad": {
+        "copper_sliver/error": 1,
+        "nonmirrored_text_on_back_layer/warning": 1,
+        "padstack/warning": 1,
+        "padstack_invalid/error": 1
+      }
+    },
+    "sliver_scanline": {
+      "why": "The third triangle adds a scan line. The union of the other two triangles then has six corners and one sliver.",
+      "kicad": {
+        "copper_sliver/error": 1
+      }
+    },
+    "zone_arc_rounding": {
+      "why": "KiCad rounds the top of the arc to 6001505 nm. The front zones touch. The back zones have a gap of 1 nm.",
+      "kicad": {
+        "zones_intersect/error": 1
+      }
+    },
+    "connection_witnesses": {
+      "why": "KiCad gives no item ID for the footprint zone. At the other two necks, the arc ends are 220000 nm and 220000.36 nm from the marker. Both are within the limit of 220000.5 nm.",
+      "kicad": {
+        "connection_width/warning": 5,
+        "isolated_copper/warning": 2,
+        "track_dangling/warning": 2
+      }
+    },
+    "connection_zone_order": {
+      "why": "Three zones share each neck. KiCad selects two before it removes footprint zone IDs. The first neck can show zero or one ID, and the second can show one or two.",
+      "kicad": {
+        "connection_width/warning": 2,
+        "isolated_copper/warning": 3
+      }
+    },
+    "connection_odd_pads": {
+      "why": "KiCad rounds half the pad height up to a whole nm. Only the two pads with a height of 187998 nm give a warning.",
+      "kicad": {
+        "connection_width/warning": 2
       }
     },
     "creep_groove": {
