@@ -451,7 +451,7 @@ struct SimpleFields {
             ++p;
             while (p < n) {
                 const unsigned char ch = static_cast<unsigned char>(d[p++]);
-                if (ch == '"') return true;
+                if (ch == '"') return p >= n || scan::is_space(d[p]) || d[p] == '(' || d[p] == ')';
                 if (ch >= 0x80 || ch == '\\') return false;
             }
             return false;
@@ -519,11 +519,16 @@ struct SimpleFields {
             } else {  // cls == 3 ('"')
                 if (!scan::starts_string(d, p, string_end)) return false;
                 ++p;
+                bool closed = false;
                 while (p < n) {
                     const std::uint8_t qc = kPropCls[static_cast<unsigned char>(d[p++])];
-                    if (qc == 3) break;
+                    if (qc == 3) {
+                        closed = true;
+                        break;
+                    }
                     if (qc == 4) return false;
                 }
+                if (!closed || (p < n && !scan::is_space(d[p]) && d[p] != '(' && d[p] != ')')) return false;
                 string_end = p;
             }
         }
@@ -574,6 +579,9 @@ bool thieving_zone(const SNode& n) {
     }
     return false;
 }
+
+int keep_nested_kw(std::string_view parent, std::string_view kw, Reads what);
+bool keep_nested(std::string_view parent, std::string_view kw, std::string_view raw, Reads what, bool may_have_properties);
 
 class Loader {
 public:
@@ -2332,15 +2340,38 @@ private:
     }
 
     // A filtered read must give the same warnings even when the selected checks
-    // do not need this item's geometry. Parse only candidates from skipped lists.
+    // do not need this item's geometry. Parse only candidates from skipped lists,
+    // staying monotonic with a full read so skipped non-copper items and skipped
+    // children inside footprints/zones are never parsed more strictly than full reads.
     void inspect_skipped(const SNode& c) {
         const auto raw = text_.substr(c.raw_begin, c.raw_end - c.raw_begin);
-        if ((b_.read & reads::kAll) == reads::kAll) {
+        const FileItemKind* kind = board_item_kind(c.head());
+        const bool kept_in_full = kind && kind->status != KindStatus::NotCopper && c.head() != "segment";
+        if (!kept_in_full || (b_.read & reads::kAll) == reads::kAll) {
             if (!may_have_properties_ || raw.find("custom_property") == raw.npos) return;
         } else if (!may_have_kicad11_fields(raw)) {
             return;
         }
-        const SNode parsed = parse_sexpr_at(raw, c.line);
+        const std::string_view head = c.head();
+        SNode parsed;
+        if (head == "footprint" || head == "zone") {
+            const Reads full_what = b_.read | reads::kAll;
+            ParseFilter filter;
+            filter.parents[0] = "footprint";
+            filter.parents[1] = "zone";
+            filter.nested_kw = [full_what](std::string_view parent, std::string_view kw) {
+                if (parent == "footprint" && kw == "at") return 1;
+                return keep_nested_kw(parent, kw, full_what);
+            };
+            filter.nested = [full_what, may = may_have_properties_](std::string_view parent, std::string_view kw,
+                                                                    std::string_view child_raw) {
+                if (parent == "footprint" && kw == "at") return true;
+                return keep_nested(parent, kw, child_raw, full_what, may);
+            };
+            parsed = parse_sexpr_at(raw, filter, c.line);
+        } else {
+            parsed = parse_sexpr_at(raw, c.line);
+        }
         if (parsed.head() == "footprint" || parsed.head() == "module") {
             Footprint fp;
             if (!read_transform(parsed, fp)) {
@@ -2349,7 +2380,7 @@ private:
                 unchecked("scaled footprint not read (its pads and graphics are not checked)", parsed.line);
             }
             for (const auto& child : parsed.items) {
-                if (!child.is_list || child.head() == "scale") continue;
+                if (!child.is_list || child.skipped || child.head() == "scale") continue;
                 if (footprint_item_kind(child.head())) inspect_item(child, child.head(), true);
                 else unknown_kind(child, " in a footprint");
             }
@@ -4735,10 +4766,10 @@ bool keep_nested(std::string_view parent, std::string_view kw, std::string_view 
                (may_have_properties && raw.find("custom_property") != raw.npos) ||
                ((what & reads::kText) && (raw.find("${") != raw.npos || raw.find("{dollar}") != raw.npos));
     if (kw == "at" || kw == "layer" || kw == "uuid") return !SimpleFields(raw).header(kw);
-    if (kw == "pad" && (what & reads::kPads)) return !SimpleFields(raw).pad();
-    if ((what & reads::kAll) != reads::kAll && may_have_kicad11_fields(raw)) return true;
+    if (kw == "pad") return ((what & reads::kPads) || may_have_kicad11_fields(raw)) && !SimpleFields(raw).pad();
     if (may_have_properties && raw.find("custom_property") != raw.npos) return true;
-    return keep_in_footprint(kw, raw, what);
+    if (keep_in_footprint(kw, raw, what)) return true;
+    return (what & reads::kAll) != reads::kAll && may_have_kicad11_fields(raw) && keep_in_footprint(kw, raw, reads::kAll);
 }
 // As keep_nested, with the footprints' fields.
 

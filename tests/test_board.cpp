@@ -2323,3 +2323,37 @@ TEST_CASE("KiCad 11 custom properties need no version header or minimum file siz
         CHECK(large.notes == small.notes);
     }
 }
+
+TEST_CASE("filtered reads stay monotonic with full reads on skipped items containing KiCad 11 tokens",
+          "[board][kicad11]") {
+    const std::string generator_case =
+        "(kicad_pcb (generator \"pcbnew\"bad (pad \"4\" smd custom (primitives (gr_poly (pts (xy 0 0)))))))";
+    const std::string model_case =
+        "(kicad_pcb (footprint \"U1\" (layer \"F.Cu\") (at 0 0) (model \"m\"bad (scale (xyz 1 1 1)))))";
+    const std::string fill_case =
+        "(kicad_pcb (zone (net 1) (layer \"F.Cu\") (filled_polygon \"bad\"x (scale 2))))";
+    const std::string sheetfile_case =
+        "(kicad_pcb (footprint \"U1\" (layer \"F.Cu\") (at 0 0) (sheetfile \"bad\"x (scale 2))))";
+    const std::string fp_silk_case =
+        "(kicad_pcb (footprint \"U1\" (layer \"F.Cu\") (at 0 0) "
+        "(fp_line (start 0 0) (end 1 0) (layer \"F.SilkS\") \"bad\"x (start_shape arrow))))";
+    const std::string hidden_prop_case =
+        "(kicad_pcb (footprint \"U1\" (layer \"F.Cu\") (at 0 0) "
+        "(property \"Reference\" \"R1\" (layer \"F.Fab\") (hide yes) (foo \"bad\"x) (scale 2))))";
+    const std::string sheetfile_bad_escape =
+        "(kicad_pcb (footprint \"U1\" (layer \"F.Cu\") (at 0 0) (sheetfile \"bad\\z\" (scale 2))))";
+    const std::string fp_silk_bad_escape =
+        "(kicad_pcb (footprint \"U1\" (layer \"F.Cu\") (at 0 0) "
+        "(fp_line (start 0 0) (end 1 0) (layer \"F.SilkS\") \"bad\\z\" (start_shape arrow))))";
+    for (const std::string& text : {generator_case, model_case, fill_case, sheetfile_case, fp_silk_case,
+                                    hidden_prop_case, sheetfile_bad_escape, fp_silk_bad_escape}) {
+        CAPTURE(text);
+        const Board full = read_board(text);
+        for (const Reads what : {reads::kTracks, reads::kVias, reads::kPads, reads::kText, reads::kOutline}) {
+            CAPTURE(what);
+            const Board part = read_board(text, nullptr, 1, what);
+            CHECK(part.items_not_checked == full.items_not_checked);
+            if (text != fill_case) CHECK(part.notes == full.notes);
+        }
+    }
+}
