@@ -29,6 +29,7 @@ add_executable(hd_tests
   test_tuning.cpp
   test_dangling.cpp
   test_drc.cpp
+  test_physical.cpp
   test_drc_pads.cpp
   test_via_centre.cpp
   test_kicad_arc.cpp
@@ -57,6 +58,7 @@ add_executable(hd_tests
   test_via_count.cpp
   test_diffpair.cpp
   test_text.cpp
+  test_outline_font.cpp
   test_creepage.cpp
   test_report.cpp
   test_limits.cpp
@@ -133,6 +135,8 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(python_kicad_report PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_ci COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_ci.py)
   set_tests_properties(python_ci PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
+  add_test(NAME python_rule_parity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_rule_parity.py)
+  set_tests_properties(python_rule_parity PROPERTIES ENVIRONMENT "HD_BIN=$<TARGET_FILE:hyperdrc>")
   add_test(NAME python_docs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_docs.py)
   add_test(NAME python_plan_graph COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/test_plan_graph.py)
   # The scripts of tests/kicad. These tests do not run KiCad.

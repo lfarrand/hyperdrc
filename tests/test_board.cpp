@@ -24,6 +24,24 @@ bool has_note(const Board& b, const std::string& s) {
 }
 }  // namespace
 
+TEST_CASE("item IDs accept UUIDs and short hexadecimal timestamps", "[board]") {
+    const std::string dashed = "01234567-89ab-CDEF-FeDc-bA9876543210";
+    const std::array<unsigned char, 16> expected = {
+        1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10};
+    CHECK(parse_item_id(dashed) == expected);
+    CHECK(parse_item_id("{" + dashed + "}") == expected);
+    CHECK(parse_item_id("0123456789abcdeffedcba9876543210") == expected);
+    CHECK(parse_item_id("abc") == parse_item_id("00000000-0000-0000-0000-000000000abc"));
+    CHECK(parse_item_id("DeAdBeEf") == parse_item_id("000000000000000000000000deadbeef"));
+    CHECK(parse_item_id("0") == std::array<unsigned char, 16>{});
+    for (const auto* bad : {"", "g", "100000000", "{abcd}", "1234567z"}) CHECK_FALSE(parse_item_id(bad));
+    for (std::size_t i = 0; i < dashed.size(); ++i) {
+        auto bad = dashed;
+        bad[i] = bad[i] == '-' ? '0' : '\xff';
+        CHECK_FALSE(parse_item_id(bad));
+    }
+}
+
 TEST_CASE("copper layer order keys", "[board]") {
     int k = 0;
     CHECK(copper_order_key("F.Cu", k));
@@ -447,6 +465,41 @@ TEST_CASE("an outline rectangle with rounded corners", "[board][footprint]") {
         CHECK(b->incomplete_geometry);
         CHECK(has_note(*b, "rounded Edge.Cuts rectangle not fully checked"));
     }
+}
+
+TEST_CASE("the last explicit graphic width wins, including legacy widths", "[board][graphic]") {
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (27 Margin user))
+        (gr_line (start 0 0) (end 1 0) (width 0.4) (stroke (type solid)) (layer Margin))
+        (gr_line (start 0 1) (end 1 1) (width 0.4) (stroke (width 0.8)) (layer Margin))
+        (gr_line (start 0 2) (end 1 2) (stroke (width 0.8)) (width 0.4) (layer Margin))
+        (gr_rect (start 0 3) (end 1 4) (width 0.4) (stroke (width 0)) (fill yes) (layer F.Cu))))");
+    REQUIRE(b.edges.size() == 3);
+    CHECK(b.edges[0].width == 400000);
+    CHECK(b.edges[1].width == 800000);
+    CHECK(b.edges[2].width == 400000);
+    REQUIRE(b.graphics.size() == 1);
+    CHECK(b.graphics[0].geom.width == 0);
+}
+
+TEST_CASE("negative graphic strokes follow KiCad fill and default width rules", "[board][graphic]") {
+    Pcb p;
+    p.raw(R"((gr_line (start 2 3) (end 3 4) (width -0.5) (layer "F.Cu"))
+        (gr_rect (start 5 5) (end 7 7) (stroke (width -0.000001)) (layer "F.Cu"))
+        (gr_rect (start 8 8) (end 9 9) (stroke (width 0)) (layer "F.Cu"))
+        (footprint "test" (at 10 10) (layer "F.Cu")
+          (fp_poly (pts (xy 0 0) (xy 1 0) (xy 0 1)) (stroke (width -0.000001)) (fill yes) (layer "F.SilkS"))))");
+    const auto b = read_board(p.str(), nullptr, 0, reads::kAll | reads::kDrawings);
+    REQUIRE(b.graphics.size() == 3);
+    CHECK(b.graphics[0].geom.width == 100000);
+    CHECK(b.graphics[1].geom.width == 100000);
+    CHECK_FALSE(b.graphics[1].geom.filled);
+    CHECK(b.graphics[2].geom.filled);
+    CHECK(b.graphics[2].geom.width == 0);
+    const auto polygon = std::find_if(b.drawings.begin(), b.drawings.end(), [](const Drawing& g) { return g.kind == "fp_poly"; });
+    REQUIRE(polygon != b.drawings.end());
+    CHECK(polygon->geom.width == 0);
+    CHECK(polygon->geom.filled);
 }
 
 TEST_CASE("board-level errors", "[board]") {

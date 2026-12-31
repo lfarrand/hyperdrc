@@ -1,0 +1,3 @@
+(version 1)
+(rule fill (layer F.SilkS) (condition "A.Line_Width == 0mm") (constraint disallow graphic))
+(rule line (layer F.Fab) (condition "A.Line_Width == 0.1mm") (constraint disallow graphic))

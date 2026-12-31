@@ -86,6 +86,11 @@ class MapTests(unittest.TestCase):
         with open(os.path.join(ROOT, "docs", "PLAN.md"), encoding="utf-8") as f:
             self.plan = f.read()
 
+    def test_physical_constraints_use_existing_finding_types(self):
+        expected = {name: {"status": "checked", "type": kind} for name, kind in bench.PHYSICAL_TYPES.items()}
+        self.assertEqual(self.data["constraints"], expected)
+        self.assertTrue(set(bench.PHYSICAL_TYPES.values()) <= set(bench.TYPES))
+
     def test_each_of_the_67_types_has_a_status(self):
         self.assertEqual(len(self.data["types"]), 67)
         self.assertEqual(sum(len(kt.with_status(self.data, s)) for s in kt.STATUS_FIELD), 67)

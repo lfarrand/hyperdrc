@@ -1,0 +1,8 @@
+(version 1.5)
+  # comment (with unclosed paren
+(rule syntax1 (layer In2.Cu) (condition "A.existsOnLayer('')") (constraint length (min 'text') (max 1mm)))
+(rule syntax2 (layer Rescue) (condition "A.fromTo('', '')") (constraint disallow))
+(rule base (layer F.Cu) (constraint track_width (min 0.35mm)))
+(rule "width #1" (layer "*") (layer outer) (severity exclusion) (condition "A.NetName == 'N1") (constraint track_width (max 0.15mm)))
+(rule "123" (layer F.Cu) (severity warning) (condition "A.Bad") (condition "A.NetName == 'N2'") (constraint track_width (min 1fs + 0.3mm)))
+(rule control (condition "A.NetName == 'CHECK'") (constraint track_width (min 0.5mm)))

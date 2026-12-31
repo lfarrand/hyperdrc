@@ -133,6 +133,30 @@ TEST_CASE("each number in the fixture boards matches strtod", "[numbers]") {
     CHECK(count > 1000);
 }
 
+TEST_CASE("six-place fill decimals validate every digit and keep whole nanometres", "[numbers]") {
+    const auto board = [](const std::string& x, const std::string& y) {
+        return read_board("(kicad_pcb (zone (layer F.Cu) (filled_polygon (layer F.Cu) (pts (xy " +
+                          x + " " + y + ") (xy 0 1) (xy 1 0)))))");
+    };
+    for (const std::string x : {"12.345678", "123.456789", "999.999999", "001.000005", "12.3456789", "12.345678e1"}) {
+        const auto b = board(x, x);
+        double expected = 0;
+        REQUIRE(parse_coord(x, expected) == CoordStatus::Ok);
+        const auto& box = b.zones.at(0).fills.at(0).poly.box();
+        CHECK(box.maxx == expected);
+        CHECK(box.maxy == expected);
+    }
+    for (const std::string x : {"12.345678", "123.456789"}) {
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            for (char c : {'/', ':', '\xff'}) {
+                auto bad = x;
+                bad[i] = c;
+                CHECK_THROWS_WITH(board(bad, "12.345678"), Catch::Matchers::ContainsSubstring("bad coordinate"));
+            }
+        }
+    }
+}
+
 TEST_CASE("the board and fill readers use the same conversion", "[numbers]") {
     Board b = read_board(R"((kicad_pcb
         (segment (start -.000001 +1.) (end 5e-7 1.0000005) (width .25) (layer "F.Cu"))

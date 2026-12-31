@@ -294,6 +294,79 @@ TEST_CASE("a quote inside a footprint graphic atom does not hide a later copper 
     CHECK(got == want);
 }
 
+TEST_CASE("missing outline marker uses the displayed text including an empty marker", "[checks][outline]") {
+    Rules rules;
+    rules.text_variables["LABEL"] = "AA";
+    rules.text_variables["WHEN"] = "${CURRENT_DATE}";
+    auto marker = [&](const std::string& value, bool complete = true) {
+        Pcb p;
+        p.raw("(gr_text \"" + value + R"(" (at 12 14) (layer "F.Fab")
+             (effects (font (size 1 1) (thickness 0.15)) (justify left top))))");
+        const auto result = run_drc(read_board(p.bare()), rules);
+        CHECK(result.outline_not_checked.empty() == complete);
+        for (const auto& v : result.violations)
+            if (v.type == vt::kInvalidOutline) return v.pos;
+        FAIL("missing outline finding absent");
+        return Vec{};
+    };
+    // KiCad 10.0.9 GetBoundingBox().Centre(), in nm.
+    for (const auto* text : {"${DRC_WARNING}", "${DRC_ERROR msg}", ""}) {
+        CAPTURE(text);
+        const Vec p = marker(text);
+        CHECK(p.x == 12225000);
+        CHECK(p.y == 14186750);
+    }
+    const Vec label = marker("${LABEL}");
+    CHECK(label.x == 12982143);
+    CHECK(label.y == 14601750);
+    CHECK(marker("${LAYER}").x == 14125000);
+    CHECK(marker("${BOGUS}").x == 15791667);
+    CHECK(marker("x${DRC_WARNING}").x == 12529762);
+    for (const auto* text : {"${WHEN}", "~{ABC}", "a^{2}", "a_{2}", "@{1+1}", "Ω"}) {
+        CAPTURE(text);
+        marker(text, false);
+    }
+}
+
+TEST_CASE("Margin is checked separately from the outline in a selected edge run", "[checks][edge]") {
+    Pcb p;
+    p.edge_rect(0, 0, 30, 30);
+    p.raw(R"((gr_line (start 2 0.1) (end 10 0.1) (stroke (width 0.4)) (layer "Margin"))
+           (footprint "T" (layer "F.Cu") (at 15 10 90)
+             (fp_line (start 0 0) (end 0 5) (stroke (width 0.6)) (layer "Margin"))))");
+    p.via(5, 0.5, 0.6, 0.3, "GND");
+    p.segment(16, 10.6, 18, 10.6, 0.2, "F.Cu", "GND");
+    Rules rules;
+    rules.edge_clearance = 300000;
+    DrcOptions only;
+    only.checks = CheckSet::none();
+    only.checks.add(vt::kEdgeClearance);
+    for (auto mask : {reads::kAll, only.checks.reads()}) {
+        const Board b = read_board(p.str(), nullptr, 0, mask);
+        CHECK(b.outline.size() == 1);
+        CHECK(b.edge_items == 1);
+        REQUIRE(b.edges.size() == 6);
+        CHECK(b.edges[4].margin_layer >= 0);
+        CHECK(b.edges[5].footprint == 0);
+        auto result = run_drc(b, rules, mask == reads::kAll ? DrcOptions{} : only);
+        std::vector<double> gaps;
+        for (const auto& v : result.violations) {
+            CHECK(v.type != vt::kInvalidOutline);
+            if (v.type == vt::kEdgeClearance) gaps.push_back(v.actual);
+        }
+        std::sort(gaps.begin(), gaps.end());
+        CHECK(gaps == std::vector<double>{0, 200000, 200000});
+    }
+    Pcb margin;
+    margin.raw(R"((gr_curve (pts (xy 10 10) (xy 11 10) (xy 12 10) (xy 13 10))
+                    (stroke (width 0.5)) (layer "Margin")))");
+    const auto b = read_board(margin.bare());
+    REQUIRE(b.edges.size() == 1);
+    CHECK(b.edges[0].a.x == 10000000);
+    CHECK(b.edges[0].b.x == 13000000);
+    CHECK(b.outline.empty());
+}
+
 TEST_CASE("missing outline marker bounds text boxes, tables, and interior dimensions", "[checks][outline]") {
     const std::string hdr = "(kicad_pcb (version 20240108) (layers (0 \"F.Cu\" signal) (37 \"F.SilkS\" user) (44 \"Edge.Cuts\" user)) ";
     DrcOptions o;
@@ -399,7 +472,8 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
     for (const char* fixture : {"tuning", "lengths", "skews", "diff_pairs", "via_counts", "thermals", "via_types",
                                 "courtyards", "post_machining", "via_centre", "assertions", "disabled_layer",
                                 "outline_faults", "outline_none", "padstacks", "footprint_faults",
-                                "slivers", "connection_width", "zones_intersect"})
+                                "slivers", "connection_width", "zones_intersect",
+                                "text_variables", "physical", "disallow_drawings"})
         found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
     const fs::path sp_pcb = hd::test::write_tmp(
         "checks_parity.kicad_pcb",

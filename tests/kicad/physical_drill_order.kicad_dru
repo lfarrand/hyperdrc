@@ -1,0 +1,3 @@
+(version 1)
+(rule silk (layer "F.SilkS") (constraint physical_hole_clearance (min 0.4mm)))
+(rule copper (layer "F.Cu") (constraint physical_hole_clearance (min 0.4mm)))

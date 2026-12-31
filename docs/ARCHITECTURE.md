@@ -17,7 +17,7 @@ nanometre, and every value read from a file is rounded to one).
 | `scan.hpp/.cpp` (internal) | The scan: finds parentheses, quotes and newlines 64 bytes at a time (SSE2, NEON, or 8-byte words), and from them the extent and line of each top-level item, on one or more threads. |
 | `file_text.hpp/.cpp` (internal) | A private copy of the board file, made with checks for a change to the file meanwhile. |
 | `parallel.hpp` (internal) | Runs a few pieces of work on a thread each; the error of the lowest-numbered piece is thrown. |
-| `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Edge.Cuts graphics (including the sides and arcs of rounded rectangles), copper graphics, footprints (placement, attributes, fields, component classes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
+| `board.hpp/.cpp` | The board model: copper stack, nets (KiCad ≤ 9 net table or KiCad 10 names), tracks, exact arcs, vias, Margin and Edge.Cuts graphics (including the sides and arcs of rounded rectangles), copper graphics, footprints (placement, attributes, fields, component classes, net ties, overrides, courtyard graphics), pads (shape, padstack layers, holes and slots, overrides) and zones (outline, fills, rule-area flags). |
 | `item_kinds.hpp/.cpp` (internal) | The item kinds of a board file and of a footprint, each with one status (see *Item kinds* below). |
 | `input.hpp/.cpp` | The text of a board from a stream (`--input -`), given to the same `read_board` as the text of a file. |
 | `pad.hpp/.cpp` | Pad copper and holes as exact shapes in board coordinates: circles and ovals as segments with a radius, rectangles, round-rects, chamfered rects, trapezoids and custom pads as polygons (with a radius where rounded). |
@@ -57,6 +57,7 @@ nanometre, and every value read from a file is rounded to one).
 | `json.hpp/.cpp`, `rules.hpp/.cpp`, `project.hpp/.cpp` | The `.kicad_pro` reader: constraints, net classes, assignments, patterns, priorities, diff pair gaps, tuning profiles and severities. |
 | `checks.hpp/.cpp` | The table of checks: each finding type and the item kinds that its check reads. A selection of checks (`CheckSet`). |
 | `exclusions.hpp/.cpp` | The `drc_exclusions` of the project: the text that KiCad writes for a marker, in both forms. |
+| `outline_font.hpp/.cpp` | Optional KiCad 10.0.9 outline-font renderer (`-DHD_OUTLINE_FONTS=ON`): exact font file and Fontconfig matching, HarfBuzz shaping, FreeType decomposition at 1152 dpi, Bezier flattening, markup and `LinebreakText`. Compiles as a fail-closed stub with zero external dependencies when OFF. |
 | `drc.hpp/.cpp` | The checker. |
 | `connection_width.hpp/.cpp` (internal) | Find narrow copper connections in the polygons of each net and layer. |
 | `zone_outline.hpp/.cpp` (internal) | Zone outlines that intersect: the area that an outline's rings make, whether two of them meet, and KiCad's chain of points for an outline's arc. |
@@ -141,7 +142,7 @@ contraction off on all platforms.
 On large boards the file, not the check, is the cost: 77% of the 85 MB Jetson demo is
 footprints and 16% zone fills. The reader builds only what it uses: top-level `segment`,
 `arc`, `via`, `gr_*`, `footprint`, `group` and `zone` items, and inside footprints only pads, zones,
-fields, groups, text, Edge.Cuts and courtyard graphics and copper-layer items (others are skipped by counting
+fields, groups, text, Margin, Edge.Cuts and courtyard graphics and copper-layer items (others are skipped by counting
 parentheses, respecting quoted strings and counting lines). The reader also skips each item
 kind that no selected check reads (see [Select the checks](#select-the-checks)). A scan uses a
 bit mask for each 64 bytes to find parentheses, quotes and newlines.
@@ -232,9 +233,9 @@ Each kind has one status:
 
 | Status | On the board | In a footprint |
 |---|---|---|
-| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `component_classes`, `stackup`, `tstamp`, `transform` |
+| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup`, `title_block`, `property` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `component_classes`, `stackup`, `tstamp`, `transform` |
 | Noted | `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
+| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
 
 <!-- item-kinds:end -->
 
@@ -273,7 +274,9 @@ the board and of a footprint. It does not have the fields in a pad, a via or a z
 ## Text
 
 The reader keeps visible text on every layer. It includes empty strings and knockout
-text. KiCad restores visibility for board text. It skips hidden footprint fields. The last visibility setting has priority.
+text. KiCad restores visibility for board text. The size and mirror checks skip hidden
+footprint fields. The reader keeps hidden fields for drawing rules and text variables.
+The last visibility setting has priority.
 Without an effects block, a new user field takes the initial layer style.
 A built-in field keeps its original style. A dimension uses its nested text UUID if present. The position is the first dimension
 point. KiCad visits cells of board tables only. Text uses the copper layer indices
@@ -293,19 +296,24 @@ outline font thickness.
 
 KiCad 10.0.9 keeps the `render_cache` of a board text box if its text, angle, font,
 offset and mirror state match. `parseRenderCache` sets the offset to zero and copies
-the mirror state. `ResolveFont` attaches the font to the cache. HyperDRC accepts a
-final cache with the same literal text and angle. Each line must have no spaces.
-Otherwise `LinebreakText` needs font metrics to decide where to break the line.
-Escapes, variables, unsupported outlines and missing glyphs keep a positive minimum
-incomplete. `tools/bench.py` compares thickness for the supported boxes.
+the mirror state. `ResolveFont` attaches the font to the cache. Without an outline font
+renderer, HyperDRC accepts a final cache with the same literal text and angle when each
+line has no spaces. The angle comparison uses the value in the file. In
+`glyph_angles`, 0 and 360 degrees give different cache keys. For lines with spaces,
+`LinebreakText` needs font metrics to decide where to break the line. Without a renderer,
+escapes, variables and missing glyphs keep a positive minimum incomplete.
+`tools/bench.py` compares thickness for the supported boxes. With font options
+it excludes only the items listed in `stats.text_thickness_unchecked_uuids`.
+This keeps resolved items in scope even when a different font is missing.
 
 Each cached polygon is one glyph. Its first point list is the outline. The other
-lists are holes. For a positive minimum, `thin_glyph` follows
+lists are holes. A regenerated glyph (`OUTLINE_GLYPH`) can hold several outlines and holes
+in one `PolySet` (for example `i` or `%`). For a positive minimum, `thin_glyph` follows
 `DRC_TEST_PROVIDER_TEXT_DIMS`. It shrinks the glyph by half the minimum in whole
-nanometres with square joins and simplifies it. A change in the number of outlines
+nanometres with square joins and simplifies it. A change in the total number of outlines
 or holes is a finding. Otherwise it expands the result by the same distance and
 unites the paths with positive winding. For nonzero original area, a change of
-more than 10% is a finding. The first failing glyph gives one finding for the box.
+more than 10% is a finding. The first failing glyph gives one finding for the text item.
 For this check KiCad uses Clipper's polygon tree exactly as returned. When every
 vertex of a hole lies on the outline, Clipper can put that hole at the top level.
 KiCad then sees a change in topology even at a 1 nm minimum, where the offset is
@@ -317,118 +325,32 @@ changing the width in the cache changed the answer for a board text box only.
 On macOS, KiCad selected Andale Mono Regular for FreeMono on `tinytapeout-demo`.
 It reported two warnings for the multiline labels on the front silkscreen.
 
-To regenerate these glyphs, KiCad uses Fontconfig to select a font file and face
-from installed and embedded fonts. The file, face index, style and fallback settings
-can differ by platform. HarfBuzz shapes each run of text. FreeType loads the glyphs
-at 1152 dpi. KiCad applies synthetic styles when necessary, converts the curves
-to contours, places and rotates the points, and assigns holes by containment.
-A missing character can produce a replacement outline. The file alone does not
-specify these results. HyperDRC does not load system fonts or substitute faces.
+The default build (`-DHD_OUTLINE_FONTS=OFF`) does not link FreeType, HarfBuzz or
+Fontconfig. It never loads system fonts or substitutes faces.
 
-## Item kinds
+With `-DHD_OUTLINE_FONTS=ON`, `src/outline_font.cpp` renders outline fonts as KiCad
+10.0.9 does.
 
-`src/item_kinds.cpp` has a list of each keyword that KiCad 10.0.9 accepts directly in
-`(kicad_pcb ...)` and directly in `(footprint ...)`. The source is `parseBOARD_unchecked`,
-`parseHeader` and `parseFOOTPRINT_unchecked` in `pcb_io_kicad_sexpr_parser.cpp` at the tag.
-Each kind has one status:
-
-- **Read:** HyperDRC reads what the checks need.
-- **Not copper:** the item never has copper of its own. The reader skips it.
-- **Noted:** HyperDRC reports missing copper geometry for these items on copper layers.
-  It still checks text size and mirroring.
-
-<!-- item-kinds:begin (tests/python/test_docs.py compares this table with src/item_kinds.cpp) -->
-
-| Status | On the board | In a footprint |
-|---|---|---|
-| Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `stackup`, `tstamp`, `transform` |
-| Noted | `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `title_block`, `property`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `component_classes`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
-
-<!-- item-kinds:end -->
-
-- `module`, `net_class`, `page`, `host`, `tstamp`, `tedit`, the two `autoplace_cost` kinds,
-  `solder_paste_ratio`, `thermal_width` and `thermal_gap` are only in older files. KiCad 10
-  reads them and does not write them. `transform` is only in files newer than KiCad 10.
-- The outline graphics (`gr_*` and `fp_*` on `Edge.Cuts`) and the courtyard graphics are read.
-- `group` and `generated` have no copper of their own: their members are items of their own in
-  the file. HyperDRC reads them, and `sheetname`, for the membership functions of custom rules.
-- The `stackup` of a footprint stays in the tree for the pad checks (item 58). No check uses it yet.
-- A `target` on a copper layer is "noted" because KiCad tests it against zone fills.
-
-KiCad writes `(layers "F.Cu" "F.Mask")` for a graphic with a solder mask opening, and `(layer ...)`
-for the others: the reader looks at the two forms. As in KiCad 10.0.9, board text is never hidden, and
-graphics and board text without a layer are on `F.Cu`. For graphics, a list with no copper
-layer keeps the previous layer. The reader applies each layer field in file order.
-In a list, the last copper layer in KiCad layer ID order takes precedence. The reader
-selects this layer before it checks the board stack. Thus, `*.Cu` and `*In.Cu` select
-`In30.Cu` for a graphic, even when the board has only two copper layers.
-In a layer list, KiCad reads the old names `Inner1.Cu` to `Inner14.Cu` in reverse order.
-They correspond to `In14.Cu` to `In1.Cu`.
-KiCad decodes the escapes in a string before it looks up a layer: `"F\x2eCu"` is `F.Cu`. The
-reader keeps all footprint text. A zone fill with a backslash in its layer name goes
-through the full parser. A fill without a layer
-(KiCad 5) is on the first layer of its zone.
-The file reader uses `FileItemKind` for a keyword and its status. The checker uses `ItemKind`
-for an item in a finding.
-
-A kind that is not in the list gives the note "unknown item kind" with its name, on each
-layer, because its meaning is not known. `Board::items_not_checked` counts the unknown items,
-each noted item on a copper layer, and the scaled footprints. When it is not 0, a run without a
-finding ends with exit code 3. Item 12 of [PLAN.md](PLAN.md) covers copper text geometry.
-The list has only the direct children of
-the board and of a footprint. It does not have the fields in a pad, a via or a zone.
-
-## Text
-
-The reader keeps visible text on every layer. It includes empty strings and knockout
-text. KiCad restores visibility for board text. It skips hidden footprint fields. The last visibility setting has priority.
-Without an effects block, a new user field takes the initial layer style.
-A built-in field keeps its original style. A dimension uses its nested text UUID if present. The position is the first dimension
-point. KiCad visits cells of board tables only. Text uses the copper layer indices
-followed by the other layers. This keeps the copper masks unchanged.
-
-The first font size is the height. For a pen of 0 or 1 nm, KiCad divides the width by
-5 for bold and 8 for normal text. It rounds to whole nm. The maximum pen size is one
-quarter of the smaller dimension, rounded to whole nm. Project minima apply to both
-silkscreen layers. The rule resolver applies the custom bounds in file order on each
-layer. Area conditions need text geometry and keep the check incomplete.
-
-The mirror checks apply to enabled front and back copper, mask, silkscreen and
-fabrication layers. HyperDRC checks height and mirroring even if it cannot check
-outline font thickness.
-
-### Outline font thickness
-
-KiCad 10.0.9 keeps the `render_cache` of a board text box if its text, angle, font,
-offset and mirror state match. `parseRenderCache` sets the offset to zero and copies
-the mirror state. `ResolveFont` attaches the font to the cache. HyperDRC accepts a
-final cache with the same literal text and angle. Each line must have no spaces.
-Otherwise `LinebreakText` needs font metrics to decide where to break the line.
-Escapes, variables, unsupported outlines and missing glyphs keep a positive minimum
-incomplete. `tools/bench.py` compares thickness for the supported boxes.
-
-Each cached polygon is one glyph. Its first point list is the outline. The other
-lists are holes. For a positive minimum, `thin_glyph` follows
-`DRC_TEST_PROVIDER_TEXT_DIMS`. It shrinks the glyph by half the minimum in whole
-nanometres with square joins and simplifies it. A change in the number of outlines
-or holes is a finding. Otherwise it expands the result by the same distance and
-unites the paths with positive winding. For nonzero original area, a change of
-more than 10% is a finding. The first failing glyph gives one finding for the box.
-
-`parsePCB_TEXT` calls `SetVisible` on plain board text. Footprint placement sets the
-text angle. Both operations clear the saved glyphs. In a test with KiCad 10.0.9,
-changing the width in the cache changed the answer for a board text box only.
-On macOS, KiCad selected Andale Mono Regular for FreeMono on `tinytapeout-demo`.
-It reported two warnings for the multiline labels on the front silkscreen.
-
-To regenerate these glyphs, KiCad uses Fontconfig to select a font file and face
-from installed and embedded fonts. The file, face index, style and fallback settings
-can differ by platform. HarfBuzz shapes each run of text. FreeType loads the glyphs
-at 1152 dpi. KiCad applies synthetic styles when necessary, converts the curves
-to contours, places and rotates the points, and assigns holes by containment.
-A missing character can produce a replacement outline. The file alone does not
-specify these results. HyperDRC does not load system fonts or substitute faces.
+- **Exact font files (`--font FACE=FILE`, `--font-file FILE`, `--font-dir DIR`).** Each
+  option loads only the named files or directories into an isolated Fontconfig
+  configuration (`FcConfigCreate`) with no system fonts. A missing, unreadable, corrupt or
+  non-scalable font file fails the run with an error. For `--font-file` and `--font-dir`,
+  matching considers every family name, including aliases in the same language.
+  Cross-family substitution is rejected and the text item stays unchecked (fail closed).
+  For `--font FACE=FILE`, an explicitly mapped substitute file is accepted with KiCad's
+  family-prefix rule for synthetic styles.
+- **System Fontconfig (`--fontconfig`).** This option enables system font matching
+  and substitution (`FcInitLoadConfigAndFonts`). The result depends on the installed fonts.
+- **Shaping and glyph geometry.** HarfBuzz shapes each text run. FreeType loads glyphs at
+  1152 dpi with `faceSize = 1433` (and `917` for sub/superscripts), applies synthetic bold
+  (`FT_Outline_Embolden`) or 12-degree synthetic italic when KiCad does, flattens quadratic
+  and cubic Bezier curves with KiCad's error limit of 2.0, places, mirrors and rotates each
+  contour point with integer truncation, and assigns holes by KiCad's `PointInside` ray
+  test. Board text boxes and table cells run `LinebreakText` before checking whether a
+  saved `render_cache` still matches. The check stays incomplete for dimension text and text with unresolved variables.
+- **Determinism.** Without font options, both builds use only verified saved glyphs. With font options, each `OutlineFontRenderer`
+  owns its FreeType and Fontconfig handles and produces byte-identical reports at any
+  thread count.
 
 ## Connectivity
 
@@ -564,7 +486,7 @@ shapes are too far apart.
 |---|---|---|---|
 | copper / copper | same net (tracks and vias: no net too; pads: a nonzero net), same item, pads of one net tie or one logical pad (those within the larger clearance are shorts) | clearance from the rules, raised by a pad's or footprint's override when the other item is on a copper layer, a zone's own clearance; diff pair gap within a pair | `tracks_crossing` (checked first with KiCad integer segment intersection in UUID order within `m_DRCMaxClearance`), `shorting_items` (touching copper; two pads only when both have a net), else `clearance` (a `SHAPE_CIRCLE` strictly inside an axis-aligned `SHAPE_RECT` pad reports `clearance`, matching KiCad 10.0.9) |
 | copper / hole | same net, the item's own hole, a pad's unflashed layer against another pad | hole clearance (above 0), raised by a pad's or footprint's override when the other item is on a copper layer | `hole_clearance` |
-| copper / outline | non-copper NPTH pads (no annular ring), connector pads and castellated pads; an NPTH slot counts as outline | copper to edge clearance; touching counts | `copper_edge_clearance` (one per via, pad or zone and layer) |
+| copper / outline or Margin | non-copper NPTH pads (no annular ring), connector pads and castellated pads; an NPTH slot counts as outline | copper to edge clearance; touching counts | `copper_edge_clearance` (one per via, pad or zone and layer in each search) |
 | hole / hole | layers don't overlap; two microvias; slots | hole to hole | `holes_co_located`, else `hole_to_hole` |
 
 The effective limit is `max(0, rule - epsilon)`. KiCad's `DRCEpsilon` is 0.5 µm.
@@ -984,6 +906,54 @@ epsilon (a footprint's own keepout never bars that footprint), unless a custom `
 rule matching it comes later. The `vias` of a keepout are through vias only; `via` in a `disallow`
 rule is every kind of via (KiCad 10.0.9).
 
+A `disallow text` or `disallow graphic` rule can also select technical layers.
+The reader keeps the extra drawings when the rule file can use them.
+The checker tests the item layer and its mask opening. For area conditions,
+`text_strokes.hpp` supplies strokes for plain ASCII text. If a condition needs
+unavailable geometry, the report marks the check incomplete.
+
+**Text variables.** `text_vars.cpp` uses the board properties, project variables,
+title block and footprint fields. The field lookup also serves `getField()`.
+A drawing UUID takes precedence over a footprint reference. The reader keeps
+drawing IDs when legacy `%V` or `%R` text or a self-referencing revision can
+get a UUID from the project.
+The checker reads the original marker text for `generic_warning` and
+`generic_error`. It checks the displayed text for `unresolved_variable`.
+The variable check and the font renderer use the same decoder for KiCad
+escape sequences. The `text_stacked_pins` board tests escaped text and
+references to pads that share a symbol pin.
+KiCad 10.0.9 initializes the template and design block paths at startup.
+Only the symbol, footprint, 3D model and third-party paths fall back across
+versions. HyperDRC checks whether an environment name resolves without
+putting its value in the finding.
+The missing outline marker measures the displayed text, including the pen
+bounds of a marker that expands to an empty string. Dynamic values whose
+spelling is unavailable leave the check incomplete.
+The default drawing sheet has no item UUID. KiCad uses that sheet when a
+project names a missing file. For sheet paths, KiCad expands project text
+variables before environment variables, including `${KIPRJMOD}`. A leading
+`${...}` or `$(...)` makes a relative result depend on the working directory.
+Other paths also get a project directory lookup. HyperDRC checks for the
+file when loading the project. An available custom sheet or an indeterminate
+lookup leaves the check incomplete and suppresses the default sheet.
+Custom rule files use one expansion
+per line before the parser reads the tokens.
+
+**Physical clearance.** The checker builds a grid for each selected layer.
+It uses the largest unconditional physical minimum for the initial search.
+If there is none, it includes conditional limits and the implicit barcode limit.
+It checks both drill directions for a pair. The first layer with a finding
+takes precedence. The report uses `clearance` and `hole_clearance`.
+For a positive body clearance, KiCad orders the pair by UUID. Otherwise the
+item on the layer comes before a drill that only pierces it. When both items
+are on the layer, KiCad visits tracks and vias in file order, then board
+drawings, then each footprint's pads and graphics. If a zone fill cannot
+be simplified, the physical check is incomplete.
+The physical provider uses canonical layer numbers for technical shapes.
+The drawing checks use the board's layer table, which also has the display names.
+If a project exclusion names a physical finding, the checker cannot confirm
+the marker position. It keeps the finding active.
+
 **The outline** (`outline.cpp`). The reader keeps every `Edge.Cuts` graphic (`Board::outline`,
 separate from the clearance edges) and every text item on that layer (`Board::edge_texts`).
 `check_outline` chains graphics whose ends are at most 10 µm apart in KiCad's order and
@@ -1319,9 +1289,26 @@ registrations with a local KiCad source tree, run
 `python3 tools/kicad_properties.py --source /path/to/kicad-10.0.9`. Without the source
 tree, the test compares the answered names with `kProps` and the `rule_properties`
 fixture. A C++ test compiles each name with both receivers.
+The list has 263 entries. The evaluator answers 145 entries with 119 distinct
+names. Each of the other 118 entries gives a reason.
+
+**Rule file comparison.** `tools/rule_parity.py` writes a front track and a back
+track. A control rule on the back track shows that KiCad accepted the file.
+The front track tests rule selection, severity, exclusion and the width limit.
+If KiCad rejects the file, both tracks must fail the board minimum of 0.25 mm.
+The comparison reads the findings because KiCad can return success after a
+rule syntax error.
 
 A condition that needs the original item sets `uses_source`. The checker then keeps
-a separate cache entry for each item. Edge clearance uses a zero line width.
+a separate cache entry for each item. Edge clearance searches Edge.Cuts and
+Margin independently. It uses zero line width for Edge.Cuts and the original
+stroke for Margin. The last explicit width wins, whether it appears directly
+on the graphic or in a stroke. In a Margin circle test, KiCad drops the
+stroke against straight tracks and fill edges, and keeps it against vias
+and arc tracks. This applies to both filled and unfilled circles. The reader
+marks Margin pieces so neither the outline nor the creepage graph uses them.
+See `margin_edges` for the two searches and
+`graphic_negative_width` for the legacy stroke defaults.
 For an unfilled rectangle or polygon, each side supplies its own endpoints.
 An assertion uses the original graphic. A footprint rectangle has a signed width,
 which can be −1 nm. Before rotation, KiCad limits the corner radius to half the shorter
@@ -1450,8 +1437,8 @@ checks. Copper clearance and copper hole clearance skip items on the same
 nonzero net as the zone. Physical clearance has no such exclusion. Both hole
 checks require a drill. KiCad also tests each zone alone for physical
 clearance, even when the project disables clearance between items.
-HyperDRC evaluates these conditions for keepouts. It does not check physical
-distances. See `zone_query_holes`.
+HyperDRC uses these conditions for keepouts and checks physical distances
+on each selected layer. See `zone_query_holes` and `physical_zones`.
 
 KiCad also queries zones when it checks connections to pads, measures
 a creepage path or finds an edge within the largest edge clearance.
@@ -1739,6 +1726,10 @@ gives a note, and the board is not fully checked (exit 3):
   into place; `--report` may not name the board or its project.
 - Coordinates beyond ±1 km and negative sizes are rejected as corrupt input.
 - The S-expression and JSON readers cap nesting depth (512 and 256).
+- KiCad 10.0.9 can stop with a segmentation fault during the physical check
+  of a rotated footprint rectangle with zero height (seed 104084135).
+  For footprint rectangles with zero width or height, the generator keeps
+  the copper test and omits the additional physical rule.
 - Randomised parity: `tools/parity_fuzz.py` generates small boards with geometry at the rules'
   thresholds and compares both checkers' findings, 200 fixed seeds and the previous failures in
   `tools/parity_seeds.json` on every pull request and 5,000 new ones nightly ([PLAN.md](PLAN.md), item 3). What it found is in the checker:

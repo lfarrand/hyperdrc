@@ -1,5 +1,47 @@
 # Benchmarks
 
+## Text and physical clearances on 2026-12-31
+
+On Ubuntu 26.04 x86-64, Callgrind 3.26.0 counted one run per board with
+GCC 13.4.0, glibc 2.43 and outline fonts off. Both Release builds used one
+checker thread, `--all-track-errors` and `--creepage-kicad`. The input files
+matched the budget. The budget used GCC 13.3.0, glibc 2.39 and Callgrind 3.22.0.
+All three counts passed the unchanged 2% limit.
+
+| Board | Main (`7eece9db`) | With items 11, 56, 61 and 69 to 71 | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 598,707,390 | 587,396,937 | −1.889% | −19.495% |
+| vme-wren | 6,384,651,280 | 6,259,804,492 | −1.955% | −4.669% |
+| jetson-agx-thor-baseboard | 6,046,279,046 | 5,974,107,180 | −1.194% | −1.799% |
+
+On Jetson, `c522061d` took 6,103,905,837 instructions. Four searches for
+text markers accounted for most of the increase over `7eece9db`. Scanning
+once per marker character saved 17.4 million instructions in `memchr`.
+Decoding UUIDs a byte at a time saved 39.4 million in the parser and
+`isxdigit`. Reading fills took 69.9 million fewer instructions. On
+little-endian machines the reader checks and combines eight digits together
+for coordinates such as `12.345678` and `123.456789`. Signs, exponents and
+other precisions still use the scalar reader.
+
+KiCad 10.0.9 and HyperDRC matched 8,720 findings on 369 fixtures and 13 demos,
+including 16 schematic comparisons. There were no missed findings, extra
+findings or severity differences in scope. KiCad's limits prevented comparison
+of 233 more findings. The report check matched 7,307 entries and the cluster
+check matched 1,601 copper clusters on split nets. All 1,138 reports agreed
+at one and eight threads after removal of the run fields.
+
+All 307 previously complete reports stayed complete on the 340 public boards
+from `7eece9db`. The default build reported 334 of the 382 boards as complete.
+On the separate public corpus, all 37 open hardware and five KiCad QA boards
+matched in scope (4,911 and 11 findings). The same 13 open hardware boards
+were incomplete on both revisions. The keyboard now matches 512 findings.
+The comparison counts a via near both Margin and Edge.Cuts once per search.
+The 63 KiCad 6 to 9 demos had no differences from their upgraded copies
+with their own rules or the strict rules.
+With `--fontconfig`, the optional build matched KiCad on 61 findings across
+nine text and glyph fixtures and 40 on `tinytapeout-demo`. Fontconfig selected
+DejaVu Sans Mono Bold for the missing FreeMono font.
+
 ## Copper graphics, zone outlines and necks on 2026-12-31
 
 On Ubuntu 26.04 x86-64, Callgrind 3.26.0 counted instructions for one
@@ -1082,6 +1124,62 @@ thread. Other jobs ran on the same Mac. The small differences can include noise.
 | text_dims | 3.241 | 3.325 | +2.6% |
 | CM5_MINIMA_3 | 31.026 | 30.810 | −0.7% |
 | tinytapeout-demo | 31.191 | 31.463 | +0.9% |
+
+### Optional outline fonts
+
+On 2026-12-27, we compared the port of item 11 with KiCad 10.0.9 on macOS.
+The default build matched 44 findings on six fixtures and 39 on
+`tinytapeout-demo`. With exact font files, the optional build matched 49 and
+41 respectively. Neither run had a missed finding, an extra finding or a
+severity difference in scope. The fixtures were `text_dims`, `text_properties`,
+`glyph_stroke`, `glyph_angles`, `arc_short_and_glyphs` and `creep_copper_text`.
+We used Arial for `glyph_angles`. We mapped FreeMono to Andale Mono and
+Liberation Mono to Courier New on the demo board. System Fontconfig also
+gave 41 matches on that board.
+
+We alternated three Release builds with Apple Clang 21 on the same Mac.
+Each used one thread, `--all-track-errors` and `--creepage-kicad`. We gave
+no font options to any build. The reports agreed after we removed the run
+fields. The table gives median process CPU time in ms for 11 runs after
+one warm-up per build. It includes startup. Other builds ran at the same
+time, so small differences can include noise.
+
+| Board | Batch 7 (`8cc2bb4b`) | Fonts OFF | Change | Fonts ON | Change |
+|---|---:|---:|---:|---:|---:|
+| text_dims | 2.889 | 3.046 | +5.4% | 7.902 | +173.5% |
+| tinytapeout-demo | 63.618 | 64.031 | +0.6% | 70.712 | +11.2% |
+
+### Outline fonts and physical rules on Ubuntu
+
+On 2026-12-30, we tested items 11, 56, 61 and 69 to 71 on Ubuntu x86-64
+with KiCad 10.0.9. The optional build with `--fontconfig` matched 64 findings
+on nine fixtures and 40 on `tinytapeout-demo`. There were no missed findings,
+extra findings or severity differences in scope. KiCad reported one outline
+font thickness warning on the demo board. HyperDRC matched it. The default
+build listed four text items with unchecked thickness on this board.
+
+We used GCC 13.4.0, Release builds and Callgrind 3.26.0. Each run used one
+thread, `--all-track-errors` and `--creepage-kicad`. The table gives instruction
+counts with outline fonts off. The last column compares the combined build
+with the instruction budget. The limit is 2% above the budget.
+
+| Board | Main (`5f07aab`) | Combined | Change | From budget |
+|---|---:|---:|---:|---:|
+| video | 681,972,393 | 685,678,685 | +0.543% | −6.025% |
+| vme-wren | 6,471,173,638 | 6,587,158,753 | +1.792% | +0.316% |
+| jetson-agx-thor-baseboard | 5,426,384,550 | 5,471,332,742 | +0.828% | −10.064% |
+
+The reader now keeps extra drawing UUIDs only when it needs them for rules
+or text references. It skips variables in 3D model paths. Before this change,
+the combined build at `b3581e8` used 6,693,078,607 instructions on `vme-wren`.
+The new count is 1.58% lower. We did not change the budgets.
+
+After the review fixes, the reader also checks for legacy text codes and
+a revision supplied by the project. With the same build options, Callgrind
+counted 686,874,686 instructions on `video` (+0.174% from the combined build
+above), 6,602,781,795 on `vme-wren` (+0.237%) and 5,488,801,443 on
+`jetson-agx-thor-baseboard` (+0.319%). The count on `vme-wren` was 0.55%
+above its budget. All three passed the 2% gate.
 
 ## Copper graphics, text and routing on Linux
 

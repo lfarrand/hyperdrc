@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Lee Farrand
 #include "hd/cli.hpp"
+#include "text_vars.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -64,7 +65,10 @@ from via centres. Finds dangling tracks and vias and missing connections in each
 for isolated copper and starved thermal reliefs in stored fills, minimum and maximum via
 counts for each net selected by a via_count rule, and for differential pairs checks the gap
 between coupled tracks or arcs and the maximum uncoupled length. Checks text height, stroke
-thickness and mirroring. Outline font thickness needs verified saved glyphs in a board text box.
+thickness and mirroring. Outline font thickness uses verified saved glyphs in a board text box
+or exact font files when built with -DHD_OUTLINE_FONTS=ON.
+Checks unresolved text variables, DRC_WARNING and DRC_ERROR markers. Custom rules can
+set physical clearances or disallow text and graphics on selected layers.
 Checks the board outline for gaps, crossings and text, and checks footprint types and net-tie
 pad groups (enable footprint_type_mismatch in the project to check footprint types).
 The report marks the check incomplete for unread copper, missing glyphs when a positive
@@ -122,7 +126,7 @@ Distances are in micrometres.
   --hole-to-hole-um N       drill to drill, any nets (default 250; 0: no hole to hole
                             test, co-located holes included, unless a custom rule sets one)
   --hole-clearance-um N     drill to other-net copper (default 250)
-  --edge-clearance-um N     copper to board outline (default 500)
+  --edge-clearance-um N     copper to Edge.Cuts and Margin (default 500)
   --epsilon-um N            distance rules are relaxed by this much (default 0.5, KiCad's
                             DRCEpsilon)
 
@@ -142,8 +146,8 @@ KiCad writes (kicad-cli sch export netlist -o board.net board.kicad_sch):
 Other options:
   --report FILE             write the report to FILE ("-" = stdout). In HyperDRC's own format,
                             "complete" is false if a requested check was incomplete.
-                            Protects the board, its adjacent project and rules, and files
-                            given with --project, --rules, --netlist or --baseline
+                            Protects the board, its adjacent project and rules, input fonts
+                            and files given with --project, --rules, --netlist or --baseline
   --format FORMAT           json (default), sarif (SARIF 2.1.0), kicad-json or kicad-report
                             Requires --report. KiCad formats omit exclusions by default
   --baseline FILE           compare with a previous HyperDRC JSON report. Only new findings
@@ -170,6 +174,14 @@ Other options:
   --pollution-degree 1|2|3  set X to 250, 1000 or 1500 micrometres (IEC 60664-1).
                             Use only one of these two physical model options.
   --no-creepage             don't check creepage (its custom rules are then not applied)
+  --font FACE=FILE          map outline font FACE to exact font FILE (repeatable;
+                            requires a build with -DHD_OUTLINE_FONTS=ON)
+  --font-file FILE          add exact outline font FILE without system fonts (repeatable;
+                            requires a build with -DHD_OUTLINE_FONTS=ON)
+  --font-dir DIR            add outline font files from DIR without system fonts (repeatable;
+                            requires a build with -DHD_OUTLINE_FONTS=ON)
+  --fontconfig              resolve outline fonts with system Fontconfig as KiCad 10.0.9 does
+                            (requires a build with -DHD_OUTLINE_FONTS=ON)
   --threads N               threads for reading and checking (default: all cores, up to 8 to
                             read; output is the same for any N)
   --max-print N             violations listed on stdout (default 20, 0 = none)
@@ -261,6 +273,7 @@ struct Options {
     std::optional<double> groove_nm;
     CheckSet checks = CheckSet::all();
     bool selected = false;  // --only or --skip was given
+    FontOptions fonts;
     long max_print = 20;
     std::optional<std::size_t> max_per_type;
     std::optional<unsigned> severities;  // sev:: bits; empty: no --severity option
@@ -391,6 +404,28 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             o.severities = o.severities.value_or(0) | sev::kExclusion;
         } else if (a == "--exit-code-violations") {
             o.exit_code_violations = true;
+        } else if (a == "--font") {
+            if (!value(v)) return usage_error("--font needs FACE=FILE");
+            const auto eq = v.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 == v.size())
+                return usage_error("--font needs FACE=FILE");
+            if (!has_outline_font_support())
+                return usage_error("--font requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.face_files.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+        } else if (a == "--font-file") {
+            if (!value(v) || v.empty()) return usage_error("--font-file needs a file");
+            if (!has_outline_font_support())
+                return usage_error("--font-file requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.font_files.push_back(std::move(v));
+        } else if (a == "--font-dir") {
+            if (!value(v) || v.empty()) return usage_error("--font-dir needs a directory");
+            if (!has_outline_font_support())
+                return usage_error("--font-dir requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.font_dirs.push_back(std::move(v));
+        } else if (a == "--fontconfig") {
+            if (!has_outline_font_support())
+                return usage_error("--fontconfig requires a build with -DHD_OUTLINE_FONTS=ON");
+            o.fonts.use_fontconfig = true;
         } else if (Rules probe; rule_field(probe, a)) {
             double n = 0;
             if (!value(v) || !to_number(v, n) || n < 0 || n > kMaxUm)
@@ -455,6 +490,20 @@ std::string read_rule_text(const fs::path& path) {
     std::ostringstream text;
     text << f.rdbuf();
     return text.str();
+}
+
+// Variables can supply part or all of a constraint name.
+Reads custom_reads(const std::string& text, Reads what) {
+    if (text.find("${") != text.npos || text.find("@{") != text.npos || text.find("{dollar}") != text.npos)
+        return reads::kAll | reads::kPhysical | reads::kDrawings;
+    Reads extra = what == reads::kAll ? 0 : rule_reads(parse_rule_file(text, {}));
+    if (text.find("physical_") != text.npos || text.find("mechanical_") != text.npos)
+        extra |= reads::kAll | reads::kPhysical;
+    // Quoted item names can contain escapes.
+    if (text.find("disallow") != text.npos &&
+        (text.find("graphic") != text.npos || text.find("text") != text.npos || text.find('\\') != text.npos))
+        extra |= reads::kDrawings | reads::kOutline | reads::kText | reads::kCopperGraphics;
+    return extra;
 }
 
 // Read the custom rules, note what can't be applied; true if some can't (or the file is
@@ -682,6 +731,27 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 return kExitUsage;
             }
         }
+#ifdef HD_HAS_OUTLINE_FONTS
+        if (o.fonts.enabled()) {
+            const auto first_font = inputs.size();
+            for (const auto& mapping : o.fonts.face_files) inputs.push_back(mapping.second);
+            inputs.insert(inputs.end(), o.fonts.font_files.begin(), o.fonts.font_files.end());
+            try {
+                // Only an existing file can be a font discovered by Fontconfig.
+                std::error_code ec;
+                const bool discover = !o.fonts.font_dirs.empty() || o.fonts.use_fontconfig;
+                if (std::any_of(inputs.begin() + first_font, inputs.end(),
+                                [&](const auto& path) { return same_file(o.report, path); }) ||
+                    (discover && fs::is_regular_file(o.report, ec) && OutlineFontRenderer(o.fonts).pool_contains_file(o.report))) {
+                    err << "hyperdrc: --report must not name an input font\n";
+                    return kExitUsage;
+                }
+            } catch (const std::runtime_error& e) {
+                err << "hyperdrc: " << e.what() << "\n";
+                return kExitError;
+            }
+        }
+#endif
     }
     std::string reading = o.from_stdin() ? std::string("standard input") : o.input;
     try {
@@ -696,7 +766,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         if (custom_rules) {
             StageTimer t(&timing.stages, Stage::ReadRules);
             rule_text = read_rule_text(dru);
-            if (what != reads::kAll) what |= rule_reads(parse_rule_file(rule_text, {}));
+            what |= custom_reads(rule_text, what);
         }
         if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
         const auto threads = static_cast<unsigned>(o.threads);
@@ -724,7 +794,15 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         set_max_error(b, rules.max_error);
         bool incomplete = o.selected && !o.checks.types(false).empty();
         if (custom_rules) {
-            if (load_custom_rules(dru, rule_text, b, rules, rule_notes, !o.no_creepage)) incomplete = true;
+            std::optional<std::string> expanded;
+            if (rule_text.find("${") != rule_text.npos || rule_text.find("@{") != rule_text.npos || rule_text.find("{dollar}") != rule_text.npos) {
+                expanded = expand_rule_variables(rule_text, b, rules);
+                if (!expanded) {
+                    incomplete = true;
+                    rule_notes.push_back("custom rule text variables not fully checked");
+                }
+            }
+            if (load_custom_rules(dru, expanded ? *expanded : rule_text, b, rules, rule_notes, !o.no_creepage)) incomplete = true;
             rules.custom_source = dru.filename().string();
         }
         read_rules.stop();
@@ -789,6 +867,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         }
         DrcOptions dopt;
         dopt.threads = o.threads;
+        dopt.fonts = o.fonts;
         dopt.all_track_errors = o.all_track_errors;
         dopt.propagate_nets = !o.keep_nets;
         dopt.creepage = !o.no_creepage;
@@ -814,6 +893,20 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             b.notes.push_back(std::to_string(r.ambiguous_nets) +
                               " group(s) of touching copper of different nets with no pad: KiCad gives each the net of an "
                               "item it picks by memory layout (it can differ between runs); HyperDRC uses the first in the file");
+        if (r.text_variables_unchecked) {
+            incomplete = true;
+            b.notes.push_back("text variables not fully checked for " + std::to_string(r.text_variables_unchecked) +
+                              " item(s), including any custom drawing sheet");
+        }
+        if (r.disallow_unchecked) {
+            incomplete = true;
+            b.notes.push_back("disallow not fully checked for " + std::to_string(r.disallow_unchecked) +
+                              " items: area conditions need unsupported text, table or barcode geometry");
+        }
+        if (r.physical_unchecked) {
+            incomplete = true;
+            b.notes.push_back("physical clearance not fully checked: unsupported geometry on a selected layer");
+        }
         if (r.text_thickness_unchecked) {
             incomplete = true;
             b.notes.push_back("text_thickness not fully checked for " + std::to_string(r.text_thickness_unchecked) +

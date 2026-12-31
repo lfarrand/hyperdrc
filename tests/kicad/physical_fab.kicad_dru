@@ -1,0 +1,2 @@
+(version 1)
+(rule drill (layer "F.Fab") (constraint physical_hole_clearance (min 0.2mm)))

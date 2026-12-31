@@ -1,0 +1,3 @@
+(version 1)
+(rule wild (condition "A.intersectsArea('wild') || A.intersectsArea('star')") (severity warning) (constraint disallow graphic))
+(rule flipped (layer "F.SilkS") (condition "A.intersectsFrontCourtyard('RB') && !A.intersectsBackCourtyard('RB')") (constraint disallow graphic))

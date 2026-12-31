@@ -1,0 +1,2 @@
+(version 1)
+(rule panel (layer F.Fab) (condition "A.intersectsArea('panel')") (constraint disallow text))

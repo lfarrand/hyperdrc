@@ -57,7 +57,7 @@ const char* constraint_name(Constraint c) {
 }
 
 bool constraint_checked(Constraint c) {
-    return c != Constraint::Other && c != Constraint::PhysicalClearance && c != Constraint::PhysicalHoleClearance;
+    return c != Constraint::Other;
 }
 
 namespace {
@@ -256,6 +256,8 @@ std::string_view item_type_name(const RuleItem& it) {
         case RuleItemType::Dimension: return "Dimension";
         case RuleItemType::Leader: return "Leader";
         case RuleItemType::TableCell: return "Table Cell";
+        case RuleItemType::Table: return "Table";
+        case RuleItemType::Barcode: return "Barcode";
         case RuleItemType::Other: break;
     }
     return {};
@@ -296,9 +298,12 @@ enum class Fn : std::uint8_t {
     MemberOfSheetOrChildren, GetField, HasComponentClass, Area, FromToPath,
 };
 
+enum class Domain : std::uint8_t { Unscaled, Distance, Degrees, Time };
+
 struct Operand {
     Op op = Op::Number;
     double number = 0;
+    Domain domain = Domain::Unscaled;
     std::string str;
     FromTo path;
     bool wildcard = false;  // string literal holding * or ?
@@ -384,15 +389,15 @@ enum class Tok : std::uint8_t {
 struct Token {
     Tok t = Tok::End;
     std::string text;
-    double scale = 1;  // a unit's factor to nm (0 for degrees and time: kept as written)
+    double scale = 1;  // a unit's factor to nm (0 for degrees, kept as written)
 };
 
 class Lexer {
 public:
-    explicit Lexer(std::string_view s) : s_(s) {}
+    Lexer(std::string_view s, bool file) : s_(s), file_(file) {}
 
     Token next() {
-        while (i_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[i_]))) ++i_;
+        while (i_ < s_.size() && (file_ ? s_[i_] == ' ' : std::isspace(static_cast<unsigned char>(s_[i_])))) ++i_;
         Token tk;
         if (i_ >= s_.size()) return tk;
         char c = s_[i_];
@@ -419,7 +424,7 @@ public:
         static const struct {
             const char* name;
             double scale;
-        } kUnits[] = {{"mil", 25400}, {"mm", 1e6}, {"in", 25.4e6}, {"deg", 0}, {"fs", 0}, {"ps", 0}};
+        } kUnits[] = {{"mil", 25400}, {"mm", 1e6}, {"in", 25.4e6}, {"deg", 0}, {"fs", 1e3}, {"ps", 1e6}};
         for (const auto& u : kUnits) {
             std::size_t n = std::char_traits<char>::length(u.name);
             if (s_.substr(i_, n) == u.name && (i_ + n >= s_.size() || !std::isalnum(static_cast<unsigned char>(s_[i_ + n])))) {
@@ -431,16 +436,18 @@ public:
             }
         }
         if (c == '\'') {
-            std::size_t end = s_.find('\'', i_ + 1);
-            if (end == std::string_view::npos) {
+            // TOKENIZER::GetString also ends a string at the end of the expression.
+            tk.t = Tok::String;
+            ++i_;
+            while (i_ < s_.size() && s_[i_] != '\'') {
+                if (s_[i_] == '\\' && i_ + 1 < s_.size() && s_[i_ + 1] == '\'') ++i_;
+                tk.text += s_[i_++];
+            }
+            if (i_ < s_.size()) ++i_;
+            else if (!file_) {
                 tk.t = Tok::Bad;
                 tk.text = "unterminated string";
-                i_ = s_.size();
-                return tk;
             }
-            tk.t = Tok::String;
-            tk.text = std::string(s_.substr(i_ + 1, end - i_ - 1));
-            i_ = end + 1;
             return tk;
         }
         if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
@@ -484,6 +491,7 @@ public:
 
 private:
     std::string_view s_;
+    bool file_;
     std::size_t i_ = 0;
 };
 
@@ -493,6 +501,7 @@ private:
 
 struct SyntaxError {
     std::string what;
+    bool parse = false;  // true: CST_PARSE (lexer/grammar); false: CST_CODEGEN
 };
 
 // A parse tree node before code generation.
@@ -501,6 +510,7 @@ struct Node {
     Tok op = Tok::End;
     std::string text;
     double scale = 1;
+    Domain domain = Domain::Unscaled;
     bool has_unit = false;
     std::vector<std::unique_ptr<Node>> kids;
 };
@@ -519,22 +529,34 @@ int precedence(Tok t) {
     }
 }
 
+enum class Expression { Standalone, Condition, Limit, Count };
+
 class Parser {
 public:
-    explicit Parser(std::string_view s) : lex_(s) { advance(); }
+    Parser(std::string_view s, Expression mode) : lex_(s, mode != Expression::Standalone), mode_(mode) { advance(); }
 
-    NodeP parse(bool rule_condition) {
+    bool saw_unit() const { return saw_unit_; }
+
+    NodeP parse() {
+        if (mode_ == Expression::Condition && cur_.t == Tok::End) {
+            auto one = std::make_unique<Node>();
+            one->text = "1";
+            return one;
+        }
         NodeP n = expr(1);
-        while (cur_.t == Tok::Semi) advance();
+        if (mode_ == Expression::Standalone)
+            while (cur_.t == Tok::Semi) advance();
         if (cur_.t != Tok::End) fail("unexpected input");
-        // LIBEVAL checks for missing units only if the condition has one number.
-        // Constraint expressions have separate unit checks.
-        if (rule_condition && numbers_ == 1 && !bare_.empty()) fail("missing units for '" + bare_ + "'");
+        // LIBEVAL tests for missing units only with one number in the expression (CST_CODEGEN).
+        if ((mode_ == Expression::Condition || mode_ == Expression::Limit) && numbers_ == 1 && !bare_.empty())
+            throw SyntaxError{"missing units for '" + bare_ + "'", false};
         return n;
     }
 
 private:
     Lexer lex_;
+    Expression mode_;
+    bool saw_unit_ = false;
     Token cur_;
     int depth_ = 0;
     int numbers_ = 0;
@@ -544,7 +566,7 @@ private:
         cur_ = lex_.next();
         if (cur_.t == Tok::Bad) fail(cur_.text);
     }
-    [[noreturn]] static void fail(const std::string& w) { throw SyntaxError{w}; }
+    [[noreturn]] static void fail(const std::string& w) { throw SyntaxError{w, true}; }
 
     NodeP expr(int min_prec) {
         if (++depth_ > 200) fail("expression too deep");
@@ -602,6 +624,9 @@ private:
                 n->text = cur_.text;
                 advance();
                 if (cur_.t == Tok::Unit) {
+                    saw_unit_ = true;
+                    n->domain = cur_.text == "deg" ? Domain::Degrees :
+                                cur_.text == "fs" || cur_.text == "ps" ? Domain::Time : Domain::Distance;
                     n->has_unit = true;
                     n->scale = cur_.scale;
                     advance();
@@ -628,7 +653,7 @@ private:
                         if (n->kids.size() > 100) fail("expression evaluation stack overflow");
                     }
                     if (cur_.t != Tok::RParen) fail("missing ')'");
-                    validate_name(*n);
+                    validate_name(*n, mode_ != Expression::Standalone);
                     advance();
                 }
                 return n;
@@ -644,15 +669,13 @@ private:
     }
 
     // Validate every nested call before an unsupported outer call can skip it.
-    static void validate_name(const Node& field) {
+    static void validate_name(const Node& field, bool file) {
         std::string name;
         for (char ch : field.text) name += lower(ch);
         // LIBEVAL passes the text of each argument node to the function during
-        // compilation. The function pops the last argument. A property or an
-        // operator has no text. getField checks only that an argument exists.
-        // fromToFunc pops two values even during preflight. An empty stack
-        // makes LIBEVAL reject the rule file. An empty string is a value.
-        if (name == "fromto" && field.kids.size() < 2) throw SyntaxError{"missing argument to fromTo()"};
+        // preflight. The function pops its arguments. A property or an operator
+        // has no text. existsOnLayer, getField and fromTo return before testing
+        // for empty text when no item is bound.
         const bool group_name = name == "memberofgroup" || name == "memberof";
         const bool sheet_name = name == "memberofsheet" || name == "memberofsheetorchildren";
         const bool component_name = name == "hascomponentclass";
@@ -661,16 +684,29 @@ private:
                                     name == "insidefrontcourtyard" || name == "insidebackcourtyard";
         const bool footprint_name = courtyard_name || name == "memberoffootprint";
         const bool area_name = name == "intersectsarea" || name == "enclosedbyarea" || name == "intersectskeepout" || name == "insidearea";
-        if (group_name || sheet_name || component_name || footprint_name || area_name || name == "getfield") {
+        const bool exists_layer = file && name == "existsonlayer";
+        const bool from_to = name == "fromto";
+        const bool needs_name = file && (name == "hasnetclass" || name == "hasexactnetclass" ||
+            name == "indiffpair" || name == "memberoffootprint" || name == "intersectsarea" || name == "enclosedbyarea" ||
+            name == "intersectskeepout" || name == "insidearea" || name == "intersectscourtyard" || name == "insidecourtyard" ||
+            name == "intersectsfrontcourtyard" || name == "insidefrontcourtyard" || name == "intersectsbackcourtyard" ||
+            name == "insidebackcourtyard");
+        if (area_name || footprint_name || group_name || sheet_name || component_name || name == "getfield" || exists_layer || from_to || needs_name) {
             for (const auto& k : field.kids)
                 if (k->kind == Node::Ident && !iequals(k->text, "null") && k->text != "A" && k->text != "B" &&
                     k->text != "AB" && k->text != "L")
-                    throw SyntaxError{"unrecognized item '" + k->text + "'"};
+                    throw SyntaxError{"unrecognized item '" + k->text + "'", false};
+            if (from_to) {
+                if (field.kids.size() < 2)
+                    throw SyntaxError{"missing argument to " + field.text + "()", false};
+                return;
+            }
             const Node* arg = field.kids.empty() ? nullptr : field.kids.back().get();
-            if (!arg || (name != "getfield" && arg->text.empty())) {
+            const bool allows_empty = name == "getfield" || exists_layer;
+            if (!arg || (!allows_empty && arg->text.empty())) {
                 const char* what = group_name ? "group" : sheet_name ? "sheet" : component_name ? "component class"
-                                   : footprint_name ? "footprint" : area_name ? "area" : "field";
-                throw SyntaxError{std::string("missing ") + what + " name argument to " + field.text + "()"};
+                                 : footprint_name ? "footprint" : area_name ? "area" : exists_layer ? "layer" : needs_name ? "item" : "field";
+                throw SyntaxError{std::string("missing ") + what + " name argument to " + field.text + "()", false};
             }
         }
     }
@@ -686,9 +722,10 @@ private:
 };
 
 // KiCad's canonical names of the non-copper layers (for (layer ...) and existsOnLayer()).
-const char* const kNonCopper[] = {"F.Adhes", "B.Adhes", "F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "F.Mask", "B.Mask",
-                                  "Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User", "Edge.Cuts", "Margin", "F.CrtYd",
-                                  "B.CrtYd", "F.Fab", "B.Fab"};
+// In PCB_LAYER_ID order. Mask and copper layers alternate at the start of the stack.
+const char* const kNonCopper[] = {"F.Mask", "B.Mask", "F.SilkS", "B.SilkS", "F.Adhes", "B.Adhes", "F.Paste", "B.Paste",
+                                  "Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User", "Edge.Cuts", "Margin", "B.CrtYd",
+                                  "F.CrtYd", "B.Fab", "F.Fab"};
 
 // --- code generation ---
 
@@ -852,6 +889,22 @@ const FnInfo kFns[] = {
 const char* const kKnownFns[] = {"innetchain", "hasnetchain", "innetchainclass",
                                   "customproperty", "hascustomproperty", "isstackedvia"};
 
+// Properties accepted by PCBEXPR_UCODE::CreateVarRef but absent from kProps.
+// The property table in tools/kicad_properties.json also includes names the
+// lexer cannot spell and types the expression compiler cannot convert.
+const char* const kUnevaluated[] = {
+    "Arrow_Direction", "Arrow_Length", "Associated_Layer", "Backdrill_Mode", "Barcode_Type", "Border", "Border_Style",
+    "Border_Width", "Bottom_Backdrill_Size", "Bottom_Counterbore_Depth", "Bottom_Countersink_Angle", "Cell_Separators",
+    "Column_Width", "ComponentClass", "Component_Class", "Crossbar_Height", "Error_Correction",
+    "Extension_Line_Offset", "Extension_Line_Overshoot", "External_Border", "Header_Border", "Hyperlink",
+    "Initial_Side", "Keep_Aligned_with_Dimension", "Leader_Length", "Line_Thickness", "Margin_Bottom", "Margin_Left",
+    "Margin_Right", "Margin_Top", "Margin_X", "Margin_Y", "Max_Amplitude", "Min_Amplitude", "Min_Spacing",
+    "Override_Custom_Rules", "Override_Text", "Parent", "Precision", "Prefix", "Rounded", "Row_Height",
+    "Row_Separators", "Scale", "Separators_Style", "Separators_Width", "Show_Text", "Size", "Suffix",
+    "Suppress_Trailing_Zeroes", "Target_Delay", "Target_Length", "Target_Skew", "Target_Skew_Delay", "Text_Frame",
+    "Text_Position", "Text_Size", "Top_Backdrill_Size", "Top_Counterbore_Depth", "Top_Countersink_Angle",
+    "Transform_Offset_X", "Transform_Offset_Y", "Tuning_Mode", "Units", "Units_Format", "Update_Order"};
+
 // The class that a footprint selector '${Class:name}' names; nullopt for another selector.
 std::optional<std::string_view> class_selector(std::string_view s) {
     constexpr std::string_view kStart = "${class:";
@@ -871,7 +924,8 @@ bool has_text_variable(std::string_view s) {
 
 class CodeGen {
 public:
-    CodeGen(Condition& c, ConditionFor use, bool text_only = false) : c_(c), text_only_(text_only), assignment_(use == ConditionFor::Assignment) {}
+    explicit CodeGen(Condition& c, Expression mode, bool text_only = false, bool drawings = false, bool assignment = false)
+        : c_(c), mode_(mode), text_only_(text_only), drawings_(drawings), assignment_(assignment) {}
 
     std::shared_ptr<Expr> gen(const Node& n) {
         auto e = std::make_shared<Expr>();
@@ -880,7 +934,8 @@ public:
                 double v = 0;
                 parse_number(n.text, v);
                 e->op = Op::Number;
-                e->number = n.has_unit && n.scale > 0 ? std::round(v * n.scale) : v;
+                e->number = n.has_unit && n.scale > 0 ? v * n.scale : v;
+                e->domain = n.domain;
                 return e;
             }
             case Node::Str:
@@ -893,8 +948,12 @@ public:
                     e->op = Op::Null;
                     return e;
                 }
+                if (mode_ != Expression::Standalone && n.text != "A" && n.text != "B" && n.text != "AB" && n.text != "L")
+                    throw SyntaxError{"unrecognized item '" + n.text + "'"};
                 return unsupported("'" + n.text + "' on its own");
-            case Node::Call: return unsupported(n.text + "() without an item");
+            case Node::Call:
+                if (mode_ != Expression::Standalone) throw SyntaxError{"function without an item"};
+                return unsupported(n.text + "() without an item");
             case Node::Unary:
                 if (n.op == Tok::Not) {
                     e->op = Op::Not;
@@ -935,7 +994,8 @@ public:
 
 private:
     Condition& c_;
-    bool text_only_;
+    Expression mode_;
+    bool text_only_, drawings_;
     bool assignment_;
 
     // The type of an expression in an assignment; neither for null and what isn't supported.
@@ -970,14 +1030,16 @@ private:
         if (item == 1 || item == 2) c_.uses_b = true;
         auto e = std::make_shared<Expr>();
         if (field.kind == Node::Ident) {
-            if (item == 3) {
-                if (!iequals(field.text, "Layer")) throw SyntaxError{"L has only a Layer"};
+            if (item == 3 && iequals(field.text, "Layer")) {
                 if (assignment_) return unsupported("L.Layer in a component class assignment");
                 e->op = Op::LayerL;
                 c_.uses_layer = true;
                 c_.uses_test_layer = true;
                 return e;
             }
+            if (item == 3 && (iequals(field.text, "NetName") || iequals(field.text, "NetClass") ||
+                              iequals(field.text, "ComponentClass") || iequals(field.text, "Type")))
+                throw SyntaxError{"L has only a Layer"};
             // PCBEXPR_UCODE maps AB to A except for its special references.
             if (item == 2 && (iequals(field.text, "NetName") || iequals(field.text, "NetClass") ||
                               iequals(field.text, "ComponentClass") || iequals(field.text, "Type")))
@@ -990,6 +1052,7 @@ private:
                         c_.uses_component_class = true;
                         c_.uses_footprint = true;
                     }
+                    if (item == 3) return unsupported("property L." + field.text);
                     if (p.prop == Prop::Height || (p.prop > Prop::Knockout && p.prop != Prop::NetClassName))
                         c_.uses_source = true;
                     e->op = Op::Prop;
@@ -1002,6 +1065,9 @@ private:
                     return e;
                 }
             }
+            if (mode_ != Expression::Standalone && std::none_of(std::begin(kUnevaluated), std::end(kUnevaluated),
+                    [&](const char* name) { return same_property(field.text, name); }))
+                throw SyntaxError{"unrecognized property '" + field.text + "'"};
             return unsupported("property " + var + "." + field.text);
         }
         if (field.kind != Node::Call) throw SyntaxError{"expected a property or function after '.'"};
@@ -1011,13 +1077,13 @@ private:
         for (const auto& arg : field.kids) {
             if (arg->kind == Node::Str || arg->kind == Node::Num) continue;
             Condition nested;
-            CodeGen(nested, assignment_ ? ConditionFor::Assignment : ConditionFor::Rule).gen(*arg);
+            CodeGen(nested, mode_, text_only_, drawings_, assignment_).gen(*arg);
         }
-        if (item == 3) return unsupported("L." + field.text + "()");
         std::string name;
         for (char ch : field.text) name += lower(ch);
         for (const auto& f : kFns) {
             if (name != f.name) continue;
+            if (item == 3) return unsupported("L." + field.text + "()");
             const bool group = f.fn == Fn::MemberOfGroup, sheet = f.fn == Fn::MemberOfSheet || f.fn == Fn::MemberOfSheetOrChildren;
             if (static_cast<int>(field.kids.size()) != f.args) return unsupported(field.text + "() with " + std::to_string(field.kids.size()) + " arguments");
             e->op = Op::Call;
@@ -1051,9 +1117,13 @@ private:
             if (f.fn == Fn::ExistsOnLayer) c_.uses_layer = true;
             if (f.fn != Fn::InDiffPair && f.fn != Fn::IsCoupledDiffPair && f.fn != Fn::HasNetclass && f.fn != Fn::HasExactNetclass)
                 c_.per_item = true;
-            if (f.fn == Fn::ExistsOnLayer && !text_only_)
+            if (f.fn == Fn::ExistsOnLayer && !drawings_) {
                 for (const char* nc : kNonCopper)
                     if (kicad_matches(e->str, nc)) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
+                if (kicad_matches(e->str, "Rescue")) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
+                for (int l = kTechnicalBase; !technical_name(l).empty(); ++l)
+                    if (kicad_matches(e->str, technical_name(l))) return unsupported("existsOnLayer('" + e->str + "') (a non-copper layer)");
+            }
             if (f.fn == Fn::GetField || f.fn == Fn::MemberOfFootprint || sheet) c_.uses_footprint = true;
             if (group) c_.uses_group = true;
             if (f.fn == Fn::Area) {
@@ -1085,6 +1155,7 @@ enum class VK : std::uint8_t { Undefined, Failed, Null, Num, Str, ComponentClass
 struct Value {
     VK k = VK::Undefined;
     double num = 0;
+    Domain domain = Domain::Unscaled;
     std::string_view str;            // Str: a literal of the condition, or a name the board keeps
     bool wildcard = false;
     const RuleItem* item = nullptr;  // NetClass / ComponentClass / Net
@@ -1243,11 +1314,25 @@ bool not_equal(const Ctx& c, const Value& a, const Value& b) {
     return !equal(c, a, b);
 }
 
-Value number(double v) {
+Value number(double v, Domain d = Domain::Unscaled) {
     Value r;
     r.k = VK::Num;
     r.num = v;
+    r.domain = d;
     return r;
+}
+
+// A later division must keep a NaN dividend, even when the divisor is zero.
+double quotient(double x, double y) {
+    if (y != 0.0) return x / y;
+    if (x == 0.0 || std::isnan(x)) return std::numeric_limits<double>::quiet_NaN();
+    return std::copysign(std::numeric_limits<double>::infinity(), std::signbit(y) ? -x : x);
+}
+
+Domain combine_domain(Domain a, Domain b) {
+    if (a == Domain::Unscaled && b != Domain::Unscaled) return b;
+    if (a != Domain::Unscaled && b == Domain::Unscaled) return a;
+    return b;
 }
 
 Value string_value(std::string_view s) {
@@ -1516,17 +1601,18 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
         if (p == Prop::Locked) return locked(z.locked, z.group);
         v = zone_property(z, p);
     } else if (it.type == RuleItemType::Graphic) {
-        if (i >= (it.edge ? board.edges.size() : board.graphics.size())) return {};
+        if (it.edge && i >= board.edges.size()) return {};
         const EdgeSeg* edge = it.edge ? &board.edges[i] : nullptr;
         const auto source = edge ? static_cast<std::size_t>(edge->item) : i;
         if (edge && source >= board.edge_shapes.size()) return {};
-        const auto& g = edge ? board.edge_shapes[source] : board.graphics[i].geom;
-        if (p == Prop::Locked) return locked(g.locked, edge ? edge->group : board.graphics[i].group);
-        // DRC_TEST_PROVIDER_EDGE_CLEARANCE uses clones with zero stroke width.
+        if (!edge && i >= board.graphics.size() + board.physical_graphics.size() + board.drawings.size()) return {};
+        const auto& g = edge ? board.edge_shapes[source] : board.graphic_item(i).geom;
+        if (p == Prop::Locked) return locked(g.locked, edge ? edge->group : board.graphic_item(i).group);
+        // DRC_TEST_PROVIDER_EDGE_CLEARANCE removes only the Edge.Cuts stroke.
         // Each side of an unfilled rectangle or polygon is a separate segment.
         // Assertions use the original item in DRC_TEST_PROVIDER_MISC.
         const bool clone = edge && constraint != Constraint::Assertion;
-        if (clone && p == Prop::LineWidth) return number(0);
+        if (clone && p == Prop::LineWidth) return number(edge->margin_layer >= 0 ? g.width : 0);
         if (clone && g.fill != "Solid" && (g.shape == GraphicShape::Rect || g.shape == GraphicShape::Poly)) {
             Vec a = edge->a, b = edge->b;
             if (g.shape == GraphicShape::Rect && (a.x > b.x || a.y > b.y)) std::swap(a, b);
@@ -1550,7 +1636,7 @@ Value source_property(const RuleItem& it, Prop p, Constraint constraint) {
         switch (p) {
             case Prop::Locked: return locked(t.locked, t.group);
             case Prop::Orientation: return number(t.angle);
-            case Prop::Visible: return number(1);  // the text checker only sees visible items
+            case Prop::Visible: return number(!t.hidden);
             case Prop::Text: return field_value(t.value);
             case Prop::Name: return t.field.empty() ? Value{} : field_value(t.field);
             case Prop::Font: return string_value(t.font);
@@ -1745,7 +1831,9 @@ Value call(const Ctx& c, const Operand& e) {
         case Fn::IsBlindBuriedVia: return number(it && it->type == RuleItemType::Via && (it->via_type == 1 || it->via_type == 2));
         case Fn::ExistsOnLayer: {
             if (!it || e.str.empty()) return number(0);
-            if (it->text) return number(layer_matches(c, it->layer, e.str));
+            if (it->text || c.constraint == Constraint::Disallow) {
+                if (layer_matches(c, it->layer, e.str) || layer_matches(c, it->mask_layer, e.str)) return number(1);
+            }
             for (std::uint64_t m = it->layers; m; m &= m - 1)
                 if (layer_matches(c, std::countr_zero(m), e.str)) return number(1);
             for (std::uint32_t m = it->absent_inner; m; m &= m - 1)
@@ -1786,6 +1874,7 @@ Value call(const Ctx& c, const Operand& e) {
                 if (courtyard && (it->unknown & unknown::kCourtyards) && !r.value_or(false)) r = std::nullopt;
                 if (e.area == AreaFn::EnclosedByArea && (it->unknown & unknown::kEnclosed)) r = std::nullopt;
             }
+            if (!r && it->unknown_area) *it->unknown_area = true;
             if (!r) return unknown_value();
             return number(*r);
         }
@@ -1822,12 +1911,11 @@ PartialTri tri_of(const Value& v) {
     return as_double(v) != 0.0 ? PartialTri::Yes : PartialTri::No;
 }
 
-#ifdef HD_RULE_REFERENCE
-// The item 4 evaluator. Keep this separate from the instruction interpreter
+// Evaluate limits once with their units. Keep this separate from the instruction interpreter
 // so generated tests also check folding, jumps and partial evaluation.
 Value eval(const Ctx& c, const Expr& e) {
     switch (e.op) {
-        case Op::Number: return number(e.number);
+        case Op::Number: return number(e.number, e.domain);
         case Op::String: {
             Value v = string_value(e.str);
             v.wildcard = e.wildcard;
@@ -1850,7 +1938,7 @@ Value eval(const Ctx& c, const Expr& e) {
         case Op::Not: {
             const Value a = eval(c, *e.kids[0]);
             if (a.k == VK::Failed || a.k == VK::Unknown) return a;
-            return number(as_double(a) == 0.0);
+            return number(as_double(a) == 0.0, a.domain);
         }
         // Conditions have no side effects: stop as soon as the answer is known.
         case Op::And:
@@ -1877,10 +1965,10 @@ Value eval(const Ctx& c, const Expr& e) {
         return undefined && (e.op == Op::Eq || e.op == Op::NotEq) ? number(0) : unknown_value();
     }
     switch (e.op) {
-        case Op::Add: return number(as_double(a) + as_double(b));
-        case Op::Sub: return number(as_double(a) - as_double(b));
-        case Op::Mul: return number(as_double(a) * as_double(b));
-        case Op::Div: return number(as_double(a) / as_double(b));
+        case Op::Add: return number(as_double(a) + as_double(b), combine_domain(a.domain, b.domain));
+        case Op::Sub: return number(as_double(a) - as_double(b), combine_domain(a.domain, b.domain));
+        case Op::Mul: return number(as_double(a) * as_double(b), combine_domain(a.domain, b.domain));
+        case Op::Div: return number(quotient(as_double(a), as_double(b)), combine_domain(a.domain, b.domain));
         case Op::Less: return number(as_double(a) < as_double(b));
         case Op::Greater: return number(as_double(a) > as_double(b));
         case Op::LessEq: return number(as_double(a) <= as_double(b));
@@ -1891,6 +1979,7 @@ Value eval(const Ctx& c, const Expr& e) {
     }
 }
 
+#ifdef HD_RULE_REFERENCE
 // Whether the value of e depends on the item on `side` (0: A, 1: B). AB is A, except that
 // isCoupledDiffPair() looks at both.
 bool looks_at(const Expr& e, int side) {
@@ -1978,7 +2067,7 @@ Value binary(const Ctx& c, Op op, const Value& a, const Value& b) {
         case Op::Add: return number(as_double(a) + as_double(b));
         case Op::Sub: return number(as_double(a) - as_double(b));
         case Op::Mul: return number(as_double(a) * as_double(b));
-        case Op::Div: return number(as_double(a) / as_double(b));
+        case Op::Div: return number(quotient(as_double(a), as_double(b)));
         case Op::Less: return number(as_double(a) < as_double(b));
         case Op::Greater: return number(as_double(a) > as_double(b));
         case Op::LessEq: return number(as_double(a) <= as_double(b));
@@ -2117,7 +2206,7 @@ PartialTri partial(const Ctx& c, const Program& p, std::size_t last, unsigned un
 bool reference_condition(std::string_view text, const RuleWorld& w, const RuleItem& a, const RuleItem* b,
                          int layer, Constraint constraint, int known_side) {
     Condition cond;
-    const auto tree = CodeGen(cond, ConditionFor::Rule).gen(*Parser(text).parse(false));
+    const auto tree = CodeGen(cond, Expression::Standalone).gen(*Parser(text, Expression::Standalone).parse());
     Ctx c{w, {&a, b}, layer, constraint};
     if (known_side >= 0) {
         c.items[known_side] = &a;
@@ -2148,24 +2237,45 @@ std::vector<std::string> component_classes_of(const std::vector<std::string>& ow
 }
 
 // `rule_condition`: check the units of the numbers, as KiCad does for the condition of a rule.
-static Condition compile_expression(std::string_view text, bool rule_condition, ConditionFor use, bool text_only = false) {
+static Condition compile_expression(std::string_view text, bool rule_condition, bool text_only = false,
+                                    bool drawings = false, bool* parse_error = nullptr, bool assignment = false) {
     Condition c;
     c.text = std::string(text);
+    if (parse_error) *parse_error = false;
     try {
-        Parser p(text);
-        NodeP tree = p.parse(rule_condition);
+        const Expression mode = rule_condition ? Expression::Condition : Expression::Standalone;
+        NodeP tree = Parser(text, mode).parse();
+        CodeGen g(c, mode, text_only, drawings, assignment);
         auto program = std::make_shared<Program>();
         EmptyWorld empty;
-        emit(*program, *CodeGen(c, use, text_only).gen(*tree), 1, {empty, {nullptr, nullptr}, -1, Constraint::Other});
+        emit(*program, *g.gen(*tree), 1, {empty, {nullptr, nullptr}, -1, Constraint::Other});
         c.root = std::move(program);
     } catch (const SyntaxError& e) {
         c.error = e.what;
+        if (parse_error) *parse_error = e.parse;
+        c.root.reset();
     }
     return c;
 }
 
+std::string_view technical_name(int layer) {
+    static const auto names = [] {
+        std::vector<std::string> all(std::begin(kNonCopper), std::end(kNonCopper));
+        for (int i = 1; i <= 45; ++i) all.push_back("User." + std::to_string(i));
+        return all;
+    }();
+    if (layer < kTechnicalBase || static_cast<std::size_t>(layer - kTechnicalBase) >= names.size()) return {};
+    return names[static_cast<std::size_t>(layer - kTechnicalBase)];
+}
+
+int technical_layer(std::string_view name) {
+    for (int i = kTechnicalBase; !technical_name(i).empty(); ++i)
+        if (technical_name(i) == name) return i;
+    return -1;
+}
+
 Condition compile_condition(std::string_view text, ConditionFor use) {
-    return compile_expression(text, use == ConditionFor::Assignment, use);
+    return compile_expression(text, use == ConditionFor::Assignment, false, false, nullptr, use == ConditionFor::Assignment);
 }
 
 namespace {
@@ -2395,9 +2505,18 @@ bool tuning_pair(const RuleWorld& world, const RuleItem& a, const RuleItem* b, C
            world.net_name(b->net) == other;
 }
 
-bool DruRule::physical_area_query() const {
-    return condition && condition->geometry && std::any_of(constraints.begin(), constraints.end(), [](const RuleConstraint& c) {
-        return c.type == Constraint::PhysicalClearance || c.type == Constraint::PhysicalHoleClearance;
+bool Condition::is_named_intersection() const {
+    if (!root || root->code.size() != 1 || area_calls.size() != 1) return false;
+    const auto& op = root->code.front();
+    return op.op == Op::Call && op.fn == Fn::Area && op.area_target < 0 &&
+           (op.area == AreaFn::IntersectsArea || op.area == AreaFn::IntersectsKeepout);
+}
+
+bool DruRule::physical_area_query() const { return condition && condition->geometry && physical(); }
+
+bool DruRule::physical() const {
+    return std::any_of(constraints.begin(), constraints.end(), [](const auto& k) {
+        return k.type == Constraint::PhysicalClearance || k.type == Constraint::PhysicalHoleClearance;
     });
 }
 
@@ -2414,18 +2533,23 @@ namespace {
 
 // '#' starts a comment when it is the first non-blank character on its line (KiCad's DSN
 // lexer). Comments become spaces, so line numbers stay right.
-std::string strip_comments(std::string_view t) {
+std::string strip_comments(std::string_view t, RuleFile& file) {
     std::string out(t);
+    int line = 1;
     bool line_start = true, in_str = false;
     for (std::size_t i = 0; i < out.size(); ++i) {
         char ch = out[i];
         if (in_str) {
-            if (ch == '\\' && i + 1 < out.size()) ++i;
+            if (ch == '\\' && i + 1 < out.size() && out[i + 1] != '\n') ++i;
             else if (ch == '"') in_str = false;
-            if (ch == '\n') line_start = true;
+            if (ch == '\n') {
+                file.errors.push_back("line " + std::to_string(line) + ": unterminated quoted string");
+                return {};
+            }
             continue;
         }
         if (ch == '\n') {
+            ++line;
             line_start = true;
         } else if (ch == '#' && line_start) {
             while (i < out.size() && out[i] != '\n') out[i++] = ' ';
@@ -2436,6 +2560,10 @@ std::string strip_comments(std::string_view t) {
         } else if (ch != ' ' && ch != '\t' && ch != '\r') {
             line_start = false;
         }
+    }
+    if (in_str) {
+        file.errors.push_back("line " + std::to_string(line) + ": unterminated quoted string");
+        return {};
     }
     return out;
 }
@@ -2482,11 +2610,11 @@ Constraint constraint_of(const std::string& name) {
 bool known_constraint(const std::string& n) {
     static const char* const kAll[] = {
         "assertion", "clearance", "creepage", "hole_clearance", "edge_clearance", "hole_size", "hole", "hole_to_hole",
-        "courtyard_clearance", "silk_clearance", "line_width", "text_height", "text_thickness", "track_width", "track_angle",
+        "courtyard_clearance", "silk_clearance", "text_height", "text_thickness", "track_width", "track_angle",
         "track_segment_length", "connection_width", "annular_width", "via_diameter", "via_dangling", "zone_connection",
-        "thermal_relief_gap", "thermal_spoke_width", "microvia_stack_depth", "hole_aspect_ratio", "min_resolved_spokes",
+        "thermal_relief_gap", "thermal_spoke_width", "min_resolved_spokes",
         "solder_mask_expansion", "solder_mask_sliver", "solder_paste_abs_margin", "solder_paste_rel_margin", "disallow",
-        "length", "net_chain_length", "stub_length", "return_path", "skew", "via_count", "diff_pair_gap",
+        "length", "skew", "via_count", "diff_pair_gap",
         "diff_pair_uncoupled", "physical_clearance", "physical_hole_clearance", "mechanical_clearance",
         "mechanical_hole_clearance", "bridged_mask"};
     return std::find_if(std::begin(kAll), std::end(kAll), [&](const char* k) { return n == k; }) != std::end(kAll);
@@ -2529,10 +2657,47 @@ bool is_dsn_number(std::string_view s) {
 // rule reader takes the integer prefix for min_resolved_spokes.
 bool dsn_number(const SNode& token) { return !token.is_list && !token.quoted && is_dsn_number(token.atom); }
 
+// A named item type that the board reader cannot represent must not silently
+// turn a physical clearance rule into one that never matches.
+bool unread_type(const Program& program) {
+    const auto& code = program.code;
+    for (std::size_t pc = 2; pc < code.size(); ++pc) {
+        if (code[pc].op != Op::Eq || code[pc].begin != pc - 2) continue;
+        for (std::size_t i : {std::size_t{0}, std::size_t{1}}) {
+            const auto& prop = code[pc - 2 + i];
+            const auto& name = code[pc - 1 - i];
+            if (prop.op != Op::Prop || prop.prop != Prop::Type || name.op != Op::String) continue;
+            for (const char* t : {"Text", "Text Box", "Field", "Dimension", "Table", "Table Cell", "Barcode"})
+                if (iequals(name.str, t)) return true;
+        }
+    }
+    return false;
+}
+
+
 // KiCad 10.0.9 casts strtol to int. Read the same 64-bit prefix as on
 // Linux even where long has only 32 bits. A fraction or exponent ends it.
 int dsn_integer(const SNode& token) {
     return static_cast<int>(std::strtoll(token.atom.c_str(), nullptr, 10));
+}
+
+bool symbol(const SNode& token) {
+    return !token.is_list && !dsn_number(token) && (token.quoted || token.atom.find('|') == std::string::npos);
+}
+
+std::string_view keyword(const SNode& list) {
+    return list.items.empty() || list.items.front().quoted ? std::string_view{} : std::string_view(list.head());
+}
+
+// DRC_RULES_PARSER::parseExpression retains parentheses inside a limit.
+std::string expression_text(const SNode& n, std::size_t from) {
+    std::string s;
+    for (std::size_t i = from; i < n.items.size(); ++i) {
+        const auto& part = n.items[i];
+        if (i != from) s += ' ';
+        s += part.is_list ? "(" + expression_text(part, 0) + ")" : part.atom;
+    }
+    return s;
 }
 
 class RuleReader {
@@ -2549,13 +2714,11 @@ public:
                 error(n.line, "unexpected '" + n.atom + "'");
                 continue;
             }
-            const std::string& h = n.head();
+            const auto h = keyword(n);
             if (h == "version") {
                 have_version = true;
-                if (n.size() != 2 || n.items[1].is_list || n.items[1].quoted || !is_dsn_number(n.items[1].atom))
-                    error(n.line, "missing version number");
-                else
-                    f_.version = static_cast<int>(std::clamp<long long>(std::strtoll(n.items[1].atom.c_str(), nullptr, 10), INT_MIN, INT_MAX));
+                if (n.size() != 2 || !dsn_number(n.items[1])) error(n.line, "missing version number or extra argument");
+                else f_.version = dsn_integer(n.items[1]);
             } else if (h == "rule") {
                 if (!have_version) {
                     error(n.line, "missing version statement");
@@ -2563,7 +2726,7 @@ public:
                 }
                 read_rule(n);
             } else {
-                error(n.line, "unrecognized item '" + h + "' (expected rule or version)");
+                error(n.line, "unrecognized item '" + n.head() + "' (expected rule or version)");
             }
         }
     }
@@ -2577,76 +2740,81 @@ private:
 
     void error(int line, const std::string& what) { f_.errors.push_back("line " + std::to_string(line) + ": " + what); }
 
-    static std::string joined(const SNode& n, std::size_t from) {
-        std::string s;
-        for (std::size_t i = from; i < n.items.size(); ++i) {
-            if (n.items[i].is_list) return {};
-            s += (s.empty() ? "" : " ") + n.items[i].atom;
-        }
-        return s;
-    }
-
     void read_rule(const SNode& n) {
         DruRule r;
         r.line = n.line;
-        if (n.size() < 2 || n.items[1].is_list) {
+        if (n.size() < 2 || !symbol(n.items[1])) {
             error(n.line, "missing rule name");
             return;
         }
         r.name = n.items[1].atom;
+        if (has_text_variable(r.name)) error(n.line, "unresolved text variable");
         // Only text rules can use existsOnLayer for non-copper layers.
         // A condition can come before its constraints.
         const auto constraints = n.find_all("constraint");
-        const bool text_only = !constraints.empty() && std::all_of(constraints.begin(), constraints.end(), [](const SNode* k) {
-            return k->size() > 1 && (k->items[1].atom == "text_height" || k->items[1].atom == "text_thickness");
-        });
+        bool text_only = !constraints.empty(), drawings = text_only;
+        for (const SNode* k : constraints) {
+            if (k->size() > 1 && (k->items[1].atom == "text_height" || k->items[1].atom == "text_thickness")) continue;
+            if (k->size() < 3 || k->items[1].atom != "disallow") {
+                drawings = text_only = false;
+                break;
+            }
+            for (std::size_t j = 2; j < k->size(); ++j) {
+                const auto& name = k->items[j].atom;
+                if (name != "text") text_only = false;
+                if (name != "text" && name != "graphic") drawings = false;
+            }
+        }
+        int cond_line = 0;
+        bool cond_reported = false;
         for (std::size_t i = 2; i < n.items.size(); ++i) {
             const SNode& c = n.items[i];
             if (!c.is_list) {
                 error(c.line, "rule '" + r.name + "': unexpected '" + c.atom + "'");
                 continue;
             }
-            const std::string& h = c.head();
+            const auto h = keyword(c);
             if (h == "constraint") {
                 read_constraint(r, c);
             } else if (h == "condition") {
-                if (c.size() != 2 || c.items[1].is_list) {
+                if (c.size() != 2 || !symbol(c.items[1])) {
                     error(c.line, "rule '" + r.name + "': missing condition expression");
                     continue;
                 }
-                Condition cond = compile_expression(c.items[1].atom, true, ConditionFor::Rule, text_only);
-                if (!cond.error.empty()) error(c.line, "rule '" + r.name + "': could not parse expression '" + cond.text + "': " + cond.error);
+                if (has_text_variable(c.items[1].atom)) error(c.line, "unresolved text variable");
+                bool parse_err = false;
+                Condition cond = compile_expression(c.items[1].atom, true, text_only, drawings, &parse_err);
+                // KiCad rejects parse errors immediately in parseDRC_RULE, and rejects
+                // codegen errors only on the final condition in compileRules().
+                cond_reported = !cond.error.empty() && parse_err;
+                if (cond_reported) error(c.line, "rule '" + r.name + "': could not parse expression '" + cond.text + "': " + cond.error);
+                cond_line = c.line;
                 r.condition = std::move(cond);
             } else if (h == "layer") {
                 if (!r.layers.any) error(c.line, "rule '" + r.name + "': 'layer' keyword already present");
                 read_layer(r, c);
             } else if (h == "severity") {
-                std::string s = c.size() > 1 && !c.items[1].is_list ? c.items[1].atom : "";
+                std::string s = c.size() == 2 && !c.items[1].quoted ? c.items[1].atom : "";
                 if (s != "ignore" && s != "warning" && s != "error" && s != "exclusion")
                     error(c.line, "rule '" + r.name + "': expected ignore, warning, error or exclusion");
                 else r.severity = s;
             } else {
-                error(c.line, "rule '" + r.name + "': unrecognized item '" + h + "'");
+                error(c.line, "rule '" + r.name + "': unrecognized item '" + c.head() + "'");
             }
         }
-        // Text geometry is not available for area conditions or disallow rules.
+        if (r.condition && !r.condition->error.empty() && !cond_reported)
+            error(cond_line, "rule '" + r.name + "': could not parse expression '" + r.condition->text + "': " + r.condition->error);
+        // Size checks still lack text geometry. Disallow tests each drawing separately.
         for (const auto& k : r.constraints) {
             if ((k.type == Constraint::TextHeight || k.type == Constraint::TextThickness) && r.condition && r.condition->geometry) {
                 r.not_applied.push_back("area conditions need text geometry");
                 break;
             }
-            if (k.type != Constraint::Disallow) continue;
-            if (k.disallow & disallow::kTexts) {
-                r.not_applied.push_back("disallow text: HyperDRC does not check text geometry");
-                break;
-            }
-            if ((k.disallow & disallow::kGraphics) && (r.layers.any || r.layers.non_copper)) {
-                r.not_applied.push_back("disallow graphic: HyperDRC checks graphics on copper layers only, so the rule must name them (layer ...)");
-                break;
-            }
         }
+        if (r.physical() && r.condition && r.condition->root && unread_type(*r.condition->root))
+            r.not_applied.push_back("physical clearance selects an item type that HyperDRC does not read");
         auto evaluated = [&](const Condition& c, const std::string& what) {
-            if (has_text_variable(c.text)) r.not_applied.push_back(what + " uses text variables, which HyperDRC doesn't expand");
+            if (has_text_variable(c.text)) r.not_applied.push_back(what + " uses unresolved text variables");
             for (const auto& u : c.unsupported) r.not_applied.push_back(what + " uses " + u + ", which HyperDRC doesn't evaluate yet");
             if (c.uses_component_class && assignments_ && !assignments_->unknown.empty())
                 r.not_applied.push_back(what + " uses component classes, and " + assignments_->unknown);
@@ -2673,7 +2841,7 @@ private:
     void read_layer(DruRule& r, const SNode& c) {
         r.layers = RuleLayers{};
         r.layers.any = false;
-        if (c.size() < 2 || c.items[1].is_list) {
+        if (c.size() != 2 || c.items[1].is_list || (!c.items[1].quoted && c.items[1].atom.find('|') != std::string::npos)) {
             error(c.line, "rule '" + r.name + "': missing layer name or type");
             return;
         }
@@ -2682,12 +2850,27 @@ private:
         const int n = static_cast<int>(layers_.size());
         if (!c.items[1].quoted && name == "outer") {
             if (n > 0) r.layers.copper |= 1u;
-            if (n > 1) r.layers.copper |= std::uint64_t{1} << (n - 1);
+            if (n > 1 && n <= 64) r.layers.copper |= std::uint64_t{1} << (n - 1);
             return;
         }
         if (!c.items[1].quoted && name == "inner") {
             for (int l = 1; l + 1 < n && l < 64; ++l) r.layers.copper |= std::uint64_t{1} << l;
             r.layers.disabled = disabled_layers([](const std::string&) { return true; });
+            return;
+        }
+        auto matches_all_standard = [&] {
+            if (!kicad_matches(name, "F.Cu") || !kicad_matches(name, "B.Cu")) return false;
+            for (int k = 1; k <= 30; ++k)
+                if (!kicad_matches(name, "In" + std::to_string(k) + ".Cu")) return false;
+            for (const char* nc : kNonCopper)
+                if (!kicad_matches(name, nc)) return false;
+            if (!kicad_matches(name, "Rescue")) return false;
+            for (int k = 1; k <= 45; ++k)
+                if (!kicad_matches(name, "User." + std::to_string(k))) return false;
+            return true;
+        };
+        if (matches_all_standard()) {
+            r.layers.any = true;
             return;
         }
         bool any = false;
@@ -2698,12 +2881,11 @@ private:
                     any = true;
                 }
         r.layers.disabled = disabled_layers([&](const std::string& ln) { return kicad_matches(name, ln); });
-        for (const char* nc : kNonCopper)
-            if (kicad_matches(name, nc)) any = r.layers.non_copper = true;
+        if (kicad_matches(name, "Rescue")) any = r.layers.non_copper = true;
+        for (int layer = kTechnicalBase; !technical_name(layer).empty(); ++layer)
+            if (kicad_matches(name, technical_name(layer))) any = r.layers.non_copper = true;
         for (const auto& [layer, alias] : other_)
             if (kicad_matches(name, layer) || (!alias.empty() && kicad_matches(name, alias))) any = r.layers.non_copper = true;
-        for (int k = 1; !any && k <= 45; ++k)
-            if (kicad_matches(name, "User." + std::to_string(k))) any = r.layers.non_copper = true;
         // Copper layers this board doesn't have still name a layer: the rule applies nowhere.
         if (!any && kicad_matches(name, "F.Cu")) any = true;
         if (!any && kicad_matches(name, "B.Cu")) any = true;
@@ -2719,13 +2901,14 @@ private:
         }
         RuleConstraint k;
         k.name = c.items[1].atom;
-        if (!known_constraint(k.name)) {
+        if (c.items[1].quoted || !known_constraint(k.name)) {
             error(c.line, "rule '" + r.name + "': unrecognized constraint '" + k.name + "'");
             return;
         }
         k.type = constraint_of(k.name);
         for (const auto& e : r.constraints)
-            if (e.name == k.name) error(c.line, "rule '" + r.name + "': rule already has a '" + k.name + "' constraint");
+            if (e.name == k.name || (e.type == k.type && k.type != Constraint::Other))
+                error(c.line, "rule '" + r.name + "': rule already has a '" + k.name + "' constraint");
         if (k.type == Constraint::Disallow) {
             for (std::size_t i = 2; i < c.items.size(); ++i) {
                 const SNode& w = c.items[i];
@@ -2737,7 +2920,7 @@ private:
             return;
         }
         if (k.type == Constraint::Assertion) {
-            if (c.size() != 3 || c.items[2].is_list) {
+            if (c.size() != 3 || !symbol(c.items[2])) {
                 error(c.line, "rule '" + r.name + "': expected one assertion expression");
                 return;
             }
@@ -2759,64 +2942,63 @@ private:
             r.constraints.push_back(std::move(k));
             return;
         }
-        // via_dangling has no value: only the rule's severity counts. Other: not checked, so its
-        // arguments don't matter here.
-        if (k.type == Constraint::Other || k.type == Constraint::ViaDangling) {
-            r.constraints.push_back(std::move(k));
-            return;
-        }
-        std::optional<bool> time;
+        const bool unitless = k.type == Constraint::TrackAngle || k.name == "via_count" ||
+                              k.name == "via_dangling" || k.name == "bridged_mask";
+        std::optional<Domain> previous;
         for (std::size_t i = 2; i < c.items.size(); ++i) {
             const SNode& v = c.items[i];
-            const std::string& h = v.head();
-            if (v.is_list && h == "within_diff_pairs") {
-                if (k.type != Constraint::Skew)
-                    error(v.line, "rule '" + r.name + "': within_diff_pairs option invalid for constraint type");
-                else if (v.size() != 1)
-                    error(v.line, "rule '" + r.name + "': unexpected argument to within_diff_pairs");
-                else
-                    k.within_diff_pairs = true;
+            const auto h = keyword(v);
+            if (k.type == Constraint::Skew && h == "within_diff_pairs" && v.size() == 1) {
+                k.within_diff_pairs = true;
                 continue;
             }
-            if (!v.is_list || (h != "min" && h != "max" && h != "opt")) {
+            if (h != "min" && h != "max" && h != "opt") {
                 error(v.line, "rule '" + r.name + "': expected min, max or opt");
                 continue;
             }
-            std::string text = joined(v, 1);
-            std::optional<double> val = text.empty() ? std::nullopt : evaluate_limit(text, k.type);
-            if (!val) {
-                error(v.line, "rule '" + r.name + "': bad " + h + " value '" + text + "'");
+            const auto text = expression_text(v, 1);
+            if (has_text_variable(text)) {
+                error(v.line, "rule '" + r.name + "': unresolved text variable");
                 continue;
             }
-            // Distances need units (mm, mil, in). Angles and counts take no units.
-            // KiCad rounds both to the nearest integer.
-            const bool units = std::any_of(text.begin(), text.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); });
-            if (k.type == Constraint::TrackAngle || k.type == Constraint::ViaCount) {
-                if (units) {
-                    error(v.line, "rule '" + r.name + "': " + (k.type == Constraint::ViaCount ? "a count" : "an angle") +
-                                  " takes no units: '" + text + "'");
-                    continue;
-                }
-            } else if (!units) {
-                error(v.line, "rule '" + r.name + "': missing units for '" + text + "'");
-                continue;
-            }
-            if (k.type == Constraint::Length || k.type == Constraint::Skew) {
-                const bool delay = text.find("ps") != std::string::npos || text.find("fs") != std::string::npos;
-                if (time && *time != delay) error(v.line, "rule '" + r.name + "': mixed units for " + k.name);
-                time = delay;
-                if (text.find("deg") != std::string::npos || *val < -2147483648.0 || *val > 2147483647.0)
+            try {
+                const Expression mode = unitless ? Expression::Count : Expression::Limit;
+                Parser parser(text, mode);
+                const auto tree = parser.parse();
+                if (unitless && parser.saw_unit())
+                    throw SyntaxError{std::string(k.type == Constraint::TrackAngle ? "an angle" : "a count") + " takes no units: '" + text + "'", false};
+                Condition condition;
+                auto root = CodeGen(condition, mode).gen(*tree);
+                EmptyWorld world;
+                const Value value = eval({world, {nullptr, nullptr}, 0, Constraint::Other}, *root);
+                // PCBEXPR_EVALUATOR starts at zero with EDA_UNITS::MM, updates both only
+                // for a numeric result, and rounds the final number.
+                Domain domain = value.k == VK::Num ? value.domain : Domain::Distance;
+                if (domain == Domain::Time && k.name != "length" && k.name != "skew")
+                    throw SyntaxError{"time units are not allowed", false};
+                if (domain == Domain::Degrees) domain = Domain::Unscaled;
+                if (previous && *previous != domain) throw SyntaxError{"mixed units for constraint values", false};
+                previous = domain;
+                double result = std::round(as_double(value));
+                // KiROUND calls llround before it clamps to int. On Linux x86-64
+                // an invalid conversion returns LLONG_MIN. Do not depend on the
+                // host result for NaN, infinity or a number outside that range.
+                if (!std::isfinite(result) || result >= 0x1p63 || result < -0x1p63)
+                    result = double(std::numeric_limits<long long>::min());
+                const bool outside = result < std::numeric_limits<int>::min() || result > std::numeric_limits<int>::max();
+                if (k.type == Constraint::DiffPairUncoupled && outside)
+                    throw SyntaxError{"uncoupled length outside the signed 32-bit range", false};
+                if ((k.type == Constraint::Length || k.type == Constraint::Skew) && (value.domain == Domain::Degrees || outside))
                     r.not_applied.push_back(k.name + " limit outside the supported range");
+                (h == "min" ? k.min : h == "max" ? k.max : k.opt) =
+                    std::clamp(result, double(std::numeric_limits<int>::min()), double(std::numeric_limits<int>::max()));
+            } catch (const SyntaxError& e) {
+                const std::string what = e.what.starts_with("missing units") || e.what.find("takes no units") != std::string::npos
+                    ? e.what : "bad " + std::string(h) + " value '" + text + "': " + e.what;
+                error(v.line, "rule '" + r.name + "': " + what);
             }
-            const double value = std::round(*val);
-            if (k.type == Constraint::DiffPairUncoupled &&
-                !(value >= std::numeric_limits<int>::min() && value <= std::numeric_limits<int>::max())) {
-                error(v.line, "rule '" + r.name + "': uncoupled length outside the signed 32-bit range");
-                continue;
-            }
-            (h == "min" ? k.min : h == "max" ? k.max : k.opt) = value;
         }
-        if (time.value_or(false)) r.not_applied.push_back(k.name + " in time units needs propagation delay");
+        if (previous == Domain::Time) r.not_applied.push_back(k.name + " in time units needs propagation delay");
         r.constraints.push_back(std::move(k));
     }
 };
@@ -2827,7 +3009,8 @@ RuleFile parse_rule_file(std::string_view text, const std::vector<std::vector<st
                          const ClassAssignments* assignments, const std::vector<std::string>& disabled_layer_names,
                          const std::vector<std::pair<std::string, std::string>>& other_layers) {
     RuleFile f;
-    std::string body = "(kicad_dru " + strip_comments(text) + "\n)";
+    std::string body = "(kicad_dru " + strip_comments(text, f) + "\n)";
+    if (!f.errors.empty()) return f;
     SNode root;
     try {
         root = parse_sexpr(body);

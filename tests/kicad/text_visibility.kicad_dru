@@ -1,0 +1,3 @@
+(version 1)
+(rule visible (layer F.Fab) (condition "A.Visible") (severity warning) (constraint disallow text))
+(rule hidden (layer F.Fab) (condition "!A.Visible") (constraint disallow text))

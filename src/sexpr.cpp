@@ -34,7 +34,8 @@ class Reader {
 public:
     Reader(std::string_view t, const KeepFn& keep) : text_(t), keep_(keep) {}
     Reader(std::string_view t, const ParseFilter& f, std::pmr::memory_resource* arena = nullptr)
-        : text_(t), keep_(f.top), nested_(f.nested), nested_kw_(f.nested_kw), fast_skip_(f.fast_skip), arena_(arena) {
+        : text_(t), keep_(f.top), nested_(f.nested), nested_kw_(f.nested_kw), fast_skip_(f.fast_skip),
+          keep_drawing_ids_(f.keep_drawing_ids), arena_(arena) {
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
     }
 
@@ -92,6 +93,7 @@ private:
     NestedKeepFn nested_;
     NestedKwFn nested_kw_;
     FastSkipFn fast_skip_ = nullptr;
+    bool keep_drawing_ids_ = false;
 
     std::pmr::memory_resource* arena_ = nullptr;
     // Reuse the growing list at each depth. Only its final contents go in the
@@ -204,6 +206,7 @@ private:
                         // Keep position 1 for the library name even on malformed input.
                         const bool keep_placeholder =
                             !arena_ || !parent_is_fp || node.size() < 2 ||
+                            (keep_drawing_ids_ && (kw == "image" || kw == "point")) ||
                             (!kw.empty() &&
                              ((kw[0] == 'p' && (kw == "pad" || kw == "property")) ||
                               (kw[0] == 'a' && kw == "at") ||

@@ -48,14 +48,23 @@ needs a polygon union that it cannot calculate.
 
 HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
 silkscreen text. Custom rules can specify limits on other layers. For outline fonts,
-HyperDRC checks the saved glyphs of board text boxes when it can verify the text
-and angle. A positive minimum with unresolved glyphs makes the check incomplete.
-HyperDRC does not select a substitute font.
+the default build checks the saved glyphs of board text boxes when it can verify the
+text and angle. Build with `-DHD_OUTLINE_FONTS=ON` (FreeType, HarfBuzz and Fontconfig)
+to render outline glyphs from exact font files (`--font`, `--font-file`, `--font-dir`)
+or system Fontconfig (`--fontconfig`). A positive minimum with unresolved glyphs makes
+the check incomplete. HyperDRC never loads system fonts unless you pass `--fontconfig`.
+
+HyperDRC reports unresolved text variables and messages from `${DRC_WARNING ...}`
+and `${DRC_ERROR ...}`. A custom rule can prohibit text and graphics on selected
+layers. Physical rules check the gap between items, including items on the same
+net. They give `clearance` and `hole_clearance` findings. If a rule needs geometry
+that HyperDRC cannot read, the report shows that the check is incomplete.
 
 CI uses KiCad 10.0.9. See [the comparison results](docs/BENCHMARKS.md).
 The comparison used Ubuntu reports for five zone keepout boards. The
 [macOS package](docs/BENCHMARKS.md#zone-queries-and-selection) gives different results.
-Two outline font thickness findings on `tinytapeout-demo` are outside the comparison.
+The default comparison omits outline font thickness findings on `tinytapeout-demo`
+when it cannot verify the glyphs. The number depends on the fonts that KiCad selects.
 
 On `vme-wren`, KiCad reported 34 or 35 length findings on the same file.
 HyperDRC selects a 31.904442 mm path for `/DDR4-PS.DM1`. When KiCad selects a
@@ -137,6 +146,15 @@ The binary is `build/hyperdrc` (`build\Release\hyperdrc.exe` with Visual Studio)
 `-DHD_LTO=ON` to enable link-time optimisation (off by default; see
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
+The default build (`-DHD_OUTLINE_FONTS=OFF`) has no font library dependencies. Pass
+`-DHD_OUTLINE_FONTS=ON` to enable optional outline font rendering with FreeType,
+HarfBuzz and Fontconfig.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_OUTLINE_FONTS=ON
+cmake --build build --config Release --parallel
+```
+
 ## Use
 
 ```bash
@@ -184,7 +202,7 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | Option | Default | Meaning |
 |---|---|---|
 | `--input FILE` | | The board (`.kicad_pcb`). Never modified. `-` = standard input (for a file with the name `-`, use `./-`). |
-| `--report FILE` | | Report (`-` = stdout). Written to an exclusive temporary file next to `FILE` and renamed into place; may not name the board, the adjacent project or rules files, or the files given with `--project`, `--rules`, `--netlist` or `--baseline`. |
+| `--report FILE` | | Report (`-` = stdout). Written to an exclusive temporary file next to `FILE` and renamed into place. May not name the board, its adjacent project or rules, any input font, or files given with `--project`, `--rules`, `--netlist` or `--baseline`. |
 | `--format FORMAT` | `json` | Select `json`, `sarif` (SARIF 2.1.0), `kicad-json` or `kicad-report` (KiCad text). Use with `--report`. See [the user guide](docs/USER_GUIDE.md), sections 6 to 6b. |
 | `--netlist FILE` | | Schematic netlist from `kicad-cli sch export netlist`. Checks footprints, fields and pad nets against it. Never modified. |
 | `--baseline FILE` | | Compare with a previous HyperDRC JSON report. Only new findings count. JSON gives the new and known counts. SARIF marks each result as `new` or `unchanged`. Both KiCad formats reject this option (exit 64). |
@@ -204,12 +222,16 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | `--min-annular-um N` | 0 (off) | Minimum via annular ring. |
 | `--hole-to-hole-um N` | 250 | Drill to drill, any nets (0 = off, co-located holes included, unless a custom rule sets one: KiCad skips the test). |
 | `--hole-clearance-um N` | 250 | Drill to other-net copper (0 = only holes cutting copper). |
-| `--edge-clearance-um N` | 500 | Copper to board outline (0 = only copper crossing it). |
+| `--edge-clearance-um N` | 500 | Copper to `Edge.Cuts` and `Margin` (0 checks contact). |
 | `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
 | `--all-track-errors` | | A pair with a copper finding also gets its hole clearance finding (as `kicad-cli pcb drc --all-track-errors`). |
 | `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
 | `--only TYPES` | all types | Check only these finding types (a list with commas). Repeatable. The reader skips the items that no selected check uses. `--help` lists the types. |
 | `--skip TYPES` | | Check all types (or those of `--only`) except these. Repeatable. |
+| `--font FACE=FILE` | | Map outline font `FACE` to exact font `FILE` (repeatable, requires `-DHD_OUTLINE_FONTS=ON`). |
+| `--font-file FILE` | | Add exact outline font `FILE` without system fonts (repeatable, requires `-DHD_OUTLINE_FONTS=ON`). |
+| `--font-dir DIR` | | Add outline font files from `DIR` without system fonts (repeatable, requires `-DHD_OUTLINE_FONTS=ON`). |
+| `--fontconfig` | | Resolve outline fonts with system Fontconfig as KiCad 10.0.9 does (needs `-DHD_OUTLINE_FONTS=ON`). |
 | `--threads N` | all cores | Threads for reading and checking (reading uses 8 at most by default, and one for a file below 4 MiB). The output is identical for any N. |
 | `--max-print N` | 20 | Violations listed on stdout (0 = none). |
 | `--max-per-type N` | no limit | List only the first N findings of each type, in the report and on stdout (0 = none, only their number). The report gives the number removed for each type (`removed`). `counts` and the exit code still cover all the findings. |
@@ -274,7 +296,8 @@ where KiCad's creepage check runs out of memory; any creepage findings of hyperd
 counted apart, not compared. Outline findings (`invalid_outline`, `text_on_edge_cuts`) are
 compared with their positions through KiCad exclusions in a copy of the project. For a missing
 outline, KiCad reports the board origin, so `check_kicad.py --clusters` checks the marker
-against the centre of KiCad's board bounding box. For a board with a schematic,
+against the centre of KiCad's board bounding box, including displayed text.
+For a board with a schematic,
 `bench.py` exports the netlist, passes `--schematic-parity` to KiCad and
 `--netlist` to hyperdrc, and compares those findings by type, items and message. Reports are deleted
 before each run, so a failed checker can never leave an old report standing in. The same job

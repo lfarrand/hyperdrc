@@ -1,0 +1,2 @@
+(version 1)
+(rule wide (condition "A.Layer == 'Margin' && A.Line_Width == 0.4mm") (constraint edge_clearance (min 0.5mm)))

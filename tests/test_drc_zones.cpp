@@ -491,6 +491,32 @@ TEST_CASE("a zone's own clearance reaches past the other rules' search distance"
     CHECK(r.violations[0].actual == Approx(750000).margin(1));
 }
 
+TEST_CASE("Margin circles keep their stroke against vias but drop it against tracks and pours", "[drc][zone]") {
+    Rules rules = rules0();
+    rules.edge_clearance = 500000;
+    for (const std::string fill : {"no", "yes"}) {
+        CAPTURE(fill);
+        // The report comparison ignores actual distances. Pin KiCad 10.0.9's
+        // values from margin_edges as well as the two gaps outside the limit.
+        const auto b = read_board(R"((kicad_pcb (version 20241229)
+            (layers (0 F.Cu signal) (2 B.Cu signal) (25 Edge.Cuts user) (27 Margin user))
+            (gr_rect (start -10 -10) (end 10 10) (fill no) (layer Edge.Cuts))
+            (gr_circle (center 0 0) (end 2 0) (stroke (width 0.4)) (layer Margin) (fill )" + fill + R"())
+            (segment (start -1 -2.4) (end 1 -2.4) (width 0.2) (layer F.Cu) (net "A"))
+            (segment (start -1 2.65) (end 1 2.65) (width 0.2) (layer F.Cu) (net "A"))
+            (via (at 2.65 0) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net "A")))" +
+            zone("B", "F.Cu", square(-4, -1, -2.35, 1)) +
+            zone("C", "B.Cu", square(-4, -1, -2.6, 1), "", "far") + ")");
+        const auto result = check(b, rules);
+        REQUIRE(count(result, vt::kEdgeClearance) == 3);
+        for (const auto& v : result.violations) {
+            if (v.type != vt::kEdgeClearance) continue;
+            const auto kind = v.items.at(v.items.front().kind == ItemKind::Edge ? 1 : 0).kind;
+            CHECK(v.actual == Approx(kind == ItemKind::Zone ? 350000 : kind == ItemKind::Via ? 150000 : 300000));
+        }
+    }
+}
+
 TEST_CASE("a finding that several layers share is on the first of them, for any thread count", "[drc][zone]") {
     // Each via is as near to the fill on all four layers. The sort left the layer to chance, and
     // the number of outline findings with it (one for each zone and layer).

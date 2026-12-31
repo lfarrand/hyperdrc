@@ -133,9 +133,12 @@ PARITY_TYPES = ["duplicate_footprints", "missing_footprint", "extra_footprint", 
                 "footprint_symbol_mismatch", "footprint_filters_mismatch", "footprint_symbol_field_mismatch"]
 
 # Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
-TEXT_TYPES = ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"]
 UNCOUPLED = "diff_pair_uncoupled_length_too_long"
-TYPES = ["clearance", "shorting_items", "tracks_crossing", "hole_clearance", "hole_to_hole", "holes_co_located",
+# KiCad reports physical constraints under the electrical finding types.
+PHYSICAL_TYPES = {"physical_clearance": "clearance", "physical_hole_clearance": "hole_clearance"}
+VARIABLE_TYPES = ("unresolved_variable", "generic_warning", "generic_error")
+TEXT_TYPES = list(VARIABLE_TYPES) + ["text_height", "text_thickness", "nonmirrored_text_on_back_layer", "mirrored_text_on_front_layer"]
+TYPES = [*PHYSICAL_TYPES.values(), "shorting_items", "tracks_crossing", "hole_to_hole", "holes_co_located",
          "copper_edge_clearance", "track_width", "via_diameter", "drill_out_of_range", "microvia_drill_out_of_range",
          "annular_width", "items_not_allowed", "creepage", "track_angle", "track_segment_length", "track_dangling",
          "via_dangling", "unconnected_items", "isolated_copper", "starved_thermal", "length_out_of_range",
@@ -273,7 +276,7 @@ class Scope(set):
 
 
 CHECKED = {"segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve", "zone",
-           "gr_text", "gr_text_box", "dimension", "table"}
+           "gr_text", "gr_text_box", "dimension", "table", "barcode"}
 FOOTPRINT_CHECKED = {"pad", "zone", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
                      "fp_text", "fp_text_box", "property", "dimension"}
 # Checked only by the outline tests, when on Edge.Cuts.
@@ -285,7 +288,10 @@ class CheckedUUIDs(Scope):
     """Keep item IDs for connectivity, length/via-count witnesses and differential pair tracks."""
     def __init__(self):
         super().__init__()
+        self.disallow = set()
+        self.unmapped_fields = set()
         self.text = set()
+        self.anonymous_text = set()  # BOARD::FillItemMap omits user fields and table cells
         self.outline_fonts = set()
         self.layer_names = {}  # KiCad prints the user name in thermal findings.
         self.copper_layers = {}  # copper layer canonical name -> stackup index
@@ -303,6 +309,8 @@ def items_in_scope(scope, kind, uuids):
         return all(u in getattr(scope, "length_items", scope) for u in uuids)
     if kind == "too_many_vias":
         return all(u in getattr(scope, "count_items", scope) for u in uuids)
+    if kind == "items_not_allowed":
+        return all(u in scope or u in getattr(scope, "disallow", ()) for u in uuids)
     excluded = ()
     if kind == "text_thickness":
         excluded = getattr(scope, "outline_fonts", ())
@@ -362,7 +370,7 @@ def _scan_checked_items(board_text):
             stack[-1].append(value)
 def checked_uuids(board_text):
     """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and graphics on
-    Edge.Cuts and copper layers, footprints themselves (keepouts), and the pads, zones and such
+    copper and technical layers, footprints themselves (keepouts), and the pads, zones and such
     graphics of footprints. Include text on all layers for the text checks."""
     out = CheckedUUIDs()
     for kind, val in _scan_checked_items(board_text):
@@ -393,17 +401,17 @@ def _is_npth_slot(pad):
 
 
 def edge_clearance_roles(board_text):
-    """(track_uuids, edge_uuids) for matching copper_edge_clearance findings.
+    """(track_uuids, edge_layer_by_uuid) for matching copper_edge_clearance findings.
 
     In KiCad 10.0.9 (pcbnew/drc/drc_test_provider_edge_clearance.cpp:226-229, 475-481),
     testAgainstEdge() returns GetReportAllTrackErrors() for tracks and arcs (so every
     violating edge segment is reported under --all-track-errors), but always returns false
     for pads, vias and zones ("don't report violations with multiple edges; one is enough").
     Because m_edgesTree.QueryColliding() traverses KiCad's internal R-tree (drc_rtree.h:318),
-    KiCad stops at the first colliding Edge.Cuts segment in R-tree order — neither closest
-    distance nor file order. Non-track copper_edge_clearance findings are therefore matched
-    by the copper item UUID, while track and arc findings keep exact (edge, track) pair keys."""
-    tracks, edges = set(), set()
+    KiCad stops at the first collision in each of two searches, Edge.Cuts and Margin.
+    Match non-track findings by copper UUID and search layer. Track and arc findings
+    keep exact (edge, track) pair keys."""
+    tracks, edges = set(), {}
     for kind, val in _scan_checked_items(board_text):
         if kind != "item":
             continue
@@ -416,22 +424,25 @@ def edge_clearance_roles(board_text):
             tracks.add(uid)
         elif head.startswith("gr_") or head.startswith("fp_"):
             layer = child(val, "layer")
-            if layer and len(layer) >= 2 and layer[1] == "Edge.Cuts":
-                edges.add(uid)
+            if layer and len(layer) >= 2 and layer[1] in ("Edge.Cuts", "Margin"):
+                edges[uid] = layer[1]
         elif head == "pad" and _is_npth_slot(val):
-            edges.add(uid)
+            edges[uid] = "Edge.Cuts"
     return tracks, edges
 
 
 def _finding_key(v, edge_roles=None, is_kicad=False):
     """Canonical (type, ids) key for a finding. Non-track copper_edge_clearance findings key
-    on the copper item UUID when edge_roles is provided (see edge_clearance_roles)."""
+    on the copper item UUID and search layer when edge_roles is provided (see edge_clearance_roles)."""
     t = v.get("type")
     items = v.get("items", [])
     raw = [i.get("uuid", "") for i in items]
     if t == "copper_edge_clearance" and edge_roles is not None and len(raw) == 2:
         tracks, edges = edge_roles
         if raw[0] not in tracks and raw[1] not in tracks:
+            for i, uid in enumerate(raw):
+                if edges.get(uid) == "Margin":
+                    return (t, (raw[1 - i], "Margin"))
             non_edges = [u for u in raw if u not in edges]
             if len(non_edges) == 1:
                 return (t, (non_edges[0],))
@@ -441,6 +452,28 @@ def _finding_key(v, edge_roles=None, is_kicad=False):
             if len(non_edge_items) == 1:
                 return (t, (non_edge_items[0],))
     return (t, finding_uuids(v))
+
+
+def is_hidden_fp_text(item):
+    """True when an fp_text node is hidden directly or inside (effects ...)."""
+    hide = False
+
+    def apply(node):
+        nonlocal hide
+        if node == "hide":
+            hide = True
+        elif isinstance(node, list) and node and node[0] == "hide":
+            hide = len(node) < 2 or node[1] == "yes"
+
+    for c in item[3:]:
+        if isinstance(c, list) and c and c[0] == "effects":
+            for eff in c[1:]:
+                apply(eff)
+        else:
+            apply(c)
+    return hide
+
+
 def cached_box(item):
     """The literal, unwrapped board text that KiCad checks from the saved glyphs."""
     if item[0] != "gr_text_box" or len(item) < 3 or not isinstance(item[1], str):
@@ -517,8 +550,12 @@ def finish_item(item, out):
         u = child(item, "uuid") or child(item, "tstamp")
         if layer and len(layer) > 1 and layer[1] == "Edge.Cuts" and u and len(u) > 1:
             out.edge.add(item_id(u))
-    if head == "barcode":
-        return
+    if head in ("table", "barcode") or head.startswith(("gr_", "fp_")):
+        u = child(item, "uuid") or child(item, "tstamp")
+        if u and len(u) > 1:
+            out.disallow.add(item_id(u))
+        if head == "barcode":
+            return
     if head == "table":
         for cell in (child(item, "cells") or [])[1:]:
             if isinstance(cell, list) and cell and cell[0] == "table_cell":
@@ -530,24 +567,17 @@ def finish_item(item, out):
         if u and len(u) > 1:
             uid = item_id(u)
             out.text.add(uid)
+            if head == "table_cell" or (head == "property" and item[1] not in ("Reference", "Value")):
+                out.anonymous_text.add(uid)
+            if head == "property" and item[1] not in ("Reference", "Value"):
+                out.unmapped_fields.add(uid)
+            elif head == "fp_text" and len(item) > 1 and item[1] == "user" and is_hidden_fp_text(item):
+                out.unmapped_fields.add(uid)
             font = child(child(text, "effects") or [], "font")
             face = child(font or [], "face")
             if face and len(face) > 1 and face[1] and not face[1].startswith("KiCad Font") and not cached_box(text):
                 out.outline_fonts.add(uid)
         return
-    if head.startswith("gr_") or head.startswith("fp_"):
-        # parsePCB_SHAPE starts on F.Cu. A list without copper keeps the current layer.
-        checked = True
-        for field in item[1:]:
-            if not isinstance(field, list) or not field:
-                continue
-            if field[0] == "layer":
-                checked = len(field) > 1 and isinstance(field[1], str) and (
-                    field[1] == "Edge.Cuts" or field[1].endswith(".Cu"))
-            elif field[0] == "layers" and any(isinstance(n, str) and n.endswith(".Cu") for n in field[1:]):
-                checked = True
-        if not checked:
-            return
     u = child(item, "uuid") or child(item, "tstamp")
     if u and len(u) > 1:
         uid = item_id(u)
@@ -606,6 +636,9 @@ def item_id(field):
     return canonical_uuid(field[1])
 
 
+DISALLOW_RULE = re.compile(r"Items not allowed \(rule '(.*)'\)")
+
+
 def read_report(path, *, kicad_board=None):
     """Check the report before using it. A partial report can hide a missed finding."""
     with open(path, encoding="utf-8") as f:
@@ -642,10 +675,24 @@ def read_report(path, *, kicad_board=None):
             if kicad_board is not None:
                 items = finding["items"]
                 kind = finding["type"]
+                if kind in VARIABLE_TYPES and not items:
+                    continue  # A drawing sheet, a table cell or a field absent from BOARD::FillItemMap.
+                # BOARD::FillItemMap omits all fields except Reference and Value.
+                # Count these findings by rule below. Do not discard them.
+                if (key == "violations" and kind == "items_not_allowed" and not items
+                        and DISALLOW_RULE.fullmatch(finding.get("description", ""))):
+                    continue
+                # KiCad gives a single item for an internal gap. Between two
+                # islands of one zone it uses the ordinary clearance message.
+                message = str(finding.get("description", ""))
+                internal = kind == "clearance" and len(items) == 1 and (
+                    message.startswith("Internal clearance violation (") or
+                    (message.startswith("Clearance violation (rule '") and
+                     str(items[0].get("description", "")).startswith("Zone ")))
                 counts = ((0,) if kind in ("missing_tuning_profile", "missing_footprint", "copper_sliver")
                           else (1, 2) if kind in ("length_out_of_range", UNCOUPLED)
                           else (0, 1, 2) if kind in ("zones_intersect", "connection_width")
-                          else (2,) if kind in PAIR_TYPES or kind == "duplicate_footprints" else (1,))
+                          else (2,) if (kind in PAIR_TYPES and not internal) or kind == "duplicate_footprints" else (1,))
                 ok_edge = (kind == "invalid_outline" and len(items) <= 2) or (kind == "text_on_edge_cuts" and len(items) <= 1)
                 if (kind in TYPES and len(items) not in counts and not ok_edge
                         and not (kind in ("assertion_failure", DISABLED) and not items)):
@@ -659,7 +706,7 @@ def read_report(path, *, kicad_board=None):
 
 SPECIAL_KEYS = {"assertion_failure", DISABLED, "creepage", "track_angle", "isolated_copper", "starved_thermal", "length_out_of_range",
                  "skew_out_of_range", "too_many_vias", "diff_pair_gap_out_of_range", UNCOUPLED,
-                 "missing_tuning_profile", "unconnected_items", "copper_sliver", "zones_intersect", "connection_width"}
+                 "missing_tuning_profile", "unconnected_items", "copper_sliver", "zones_intersect", "connection_width", *VARIABLE_TYPES}
 
 
 def finding_uuids(v):
@@ -812,6 +859,22 @@ FAMILY_OF = {t: f for f, ts in FAMILIES.items() for t in ts}
 KICAD_LISTS = ["violations", "unconnected_items", "schematic_parity"]
 
 
+def kicad_field(v, scope):
+    """A disallow field witness with no stable UUID in the KiCad report."""
+    if v.get("type") != "items_not_allowed":
+        return None
+    match = DISALLOW_RULE.fullmatch(v.get("description", ""))
+    if not match:
+        return None
+    items = v.get("items", [])
+    if not items:
+        return match[1], ""
+    if in_scope(v, scope):
+        return None
+    field = re.match(r"(Reference|Value) field of ", items[0].get("description", ""))
+    return (match[1], field[1]) if field else None
+
+
 def ledger(report, scope):
     """KiCad findings outside hyperdrc's scope: those of a type it doesn't check, with no items
     (except slivers, zone intersections and connection widths),
@@ -823,7 +886,7 @@ def ledger(report, scope):
         for v in report.get(key, []) or []:
             t = v.get("type") or ("unconnected_items" if key == "unconnected_items" else "unknown")
             counts[t] = counts.get(t, 0) + 1
-            if key == "violations" and (t == "missing_tuning_profile" or in_scope(v, scope)):
+            if key == "violations" and ((t in VARIABLE_TYPES and not v.get("items")) or t == "missing_tuning_profile" or in_scope(v, scope) or kicad_field(v, scope)):
                 continue
             uu = [i.get("uuid", "") for i in v.get("items", [])]
             if key == "unconnected_items" and uu and items_in_scope(scope, t, uu):
@@ -1279,6 +1342,26 @@ def angle_keys(kicad, ours, scope):
         return out
 
     return occurrence_keys("track_angle", groups(kicad, True), groups(ours, False))
+
+
+def variable_keys(kind, kicad, ours, scope):
+    """Check the message and the number of occurrences, including identical markers."""
+    def groups(report, reference):
+        out = {}
+        for v in report.get("violations", []):
+            if v.get("type") != kind:
+                continue
+            ids = tuple(item["uuid"] for item in v["items"])
+            if reference and ids and not in_scope(v, scope):
+                continue
+            if ids and ids[0] in getattr(scope, "anonymous_text", ()):
+                ids = ()
+            if kind != "unresolved_variable":
+                ids += (v.get("description" if reference else "message", ""),)
+            out.setdefault(ids, Counter())[severity_label(v)] += 1
+        return out
+
+    return occurrence_keys(kind, groups(kicad, True), groups(ours, False))
 
 
 def length_keys(kicad, ours, scope):
@@ -2092,6 +2175,22 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
         with open(board, encoding="utf-8") as f:
             board_text = f.read()
         scope = checked_uuids(board_text)
+        font_flags = ("--font", "--font-file", "--font-dir", "--fontconfig")
+        if any(a in font_flags for a in extra):
+            stats = ours.get("stats", {})
+            count = stats.get("text_thickness_unchecked")
+            if "text_thickness_unchecked_uuids" in stats or count == 0:
+                unchecked = stats.get("text_thickness_unchecked_uuids", [])
+                if (not isinstance(unchecked, list) or len(unchecked) != count
+                        or not all(isinstance(uid, str) for uid in unchecked)):
+                    raise ValueError("inconsistent text_thickness_unchecked_uuids in %s" % hrep)
+                scope.outline_fonts = {canonical_uuid(uid) for uid in unchecked}
+            else:
+                # Older reports give only a count. A thickness finding still
+                # proves that its item was checked, even on a partially resolved board.
+                for finding in ours["violations"]:
+                    if finding["type"] == "text_thickness":
+                        scope.outline_fonts.difference_update(finding_uuids(finding))
         row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage, board_text=board_text,
                                          given=given, synthetic_exclusions=synthetic)
         row["ledger"] = ledger(kicad, scope)
@@ -2218,6 +2317,38 @@ def repeated_text_limits(report, findings, severity):
             duplicate = (kind, ids + (str(seen[key]),))
             findings.add(duplicate)
             severity[duplicate] = severity[key]
+
+
+def field_keys(report, scope, findings, severity, kicad):
+    """KiCad omits some field witnesses and assigns random UUIDs to
+    built-in fields absent from the file. Compare their counts for each
+    rule and severity. Keep UUID matching for all other items."""
+    groups = {}
+    for v in report.get("violations", []):
+        if v.get("type") != "items_not_allowed":
+            continue
+        if kicad:
+            witness = kicad_field(v, scope)
+            if witness is None:
+                continue
+            rule, field = witness
+        else:
+            uid = v["items"][0]["uuid"]
+            field = ""
+            if uid not in getattr(scope, "unmapped_fields", ()):
+                _, slash, name = uid.rpartition("/")
+                if not slash or name not in ("Reference", "Value", "Datasheet", "Description"):
+                    continue
+                if name in ("Reference", "Value"):
+                    field = name
+            rule = v["rule"]
+            findings.discard(("items_not_allowed", (uid,)))
+        groups.setdefault((rule, field), []).append(severity_label(v))
+    for (rule, field), levels in groups.items():
+        for i, level in enumerate(sorted(levels)):
+            key = ("items_not_allowed", ("field", rule, field, str(i)))
+            findings.add(key)
+            severity[key] = level
 
 
 def _via_spans_layer(via_layers, track_layer, copper_layers):
@@ -2539,6 +2670,8 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=No
     o = hyperdrc_findings(ours, edge_roles=edge_roles)
     ksev = severities(kicad, edge_roles=edge_roles, is_kicad=True)
     osev = severities(ours, edge_roles=edge_roles, is_kicad=False)
+    field_keys(kicad, scope, k, ksev, True)
+    field_keys(ours, scope, o, osev, False)
     repeated_text_limits(kicad, k, ksev)
     repeated_text_limits(ours, o, osev)
     for make_keys in (angle_keys, sliver_keys, length_keys, skew_keys, via_count_keys, gap_keys, uncoupled_keys, profile_keys, unconnected_keys, zone_keys):
@@ -2591,6 +2724,12 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=No
         for key in given_edge & k & o:
             if ksev.get(key) == (osev.get(key) or "") + " (excluded)":
                 ksev[key] = osev[key]
+    for kind in VARIABLE_TYPES:
+        ka, oa = variable_keys(kind, kicad, ours, scope)
+        k.update(ka)
+        o.update(oa)
+        ksev.update(ka)
+        osev.update(oa)
     if creepage:
         ck, co, cks, cos = creepage_keys(kicad_creepage(kicad, scope), hyperdrc_creepage(ours, with_status=True))
         k |= ck

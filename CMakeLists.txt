@@ -10,6 +10,7 @@ option(HD_COVERAGE "Instrument for coverage (GCC/Clang)" OFF)
 option(HD_WERROR "Treat warnings as errors" OFF)
 option(HD_LTO "Enable link-time optimisation (LTO)" OFF)
 option(HD_FUZZ "Build the libFuzzer harness (Clang only)" OFF)
+option(HD_OUTLINE_FONTS "Enable optional FreeType/HarfBuzz/Fontconfig outline font rendering" OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -86,7 +87,9 @@ add_library(hd_core ${hd_core_type}
   src/kicad_shapes.cpp
   src/outline.cpp
   src/zone_outline.cpp
+  src/outline_font.cpp
   src/drc.cpp
+  src/text_vars.cpp
   src/creepage.cpp
   src/report.cpp
   src/kicad_report.cpp
@@ -95,6 +98,31 @@ add_library(hd_core ${hd_core_type}
 target_include_directories(hd_core PUBLIC include PRIVATE src)
 find_package(Threads REQUIRED)
 target_link_libraries(hd_core PUBLIC Threads::Threads PRIVATE hd_clipper2)
+
+if(HD_OUTLINE_FONTS)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(HD_FREETYPE REQUIRED IMPORTED_TARGET freetype2)
+    pkg_check_modules(HD_HARFBUZZ REQUIRED IMPORTED_TARGET harfbuzz)
+    pkg_check_modules(HD_FONTCONFIG REQUIRED IMPORTED_TARGET fontconfig)
+    set(hd_font_libs
+      PkgConfig::HD_FREETYPE
+      PkgConfig::HD_HARFBUZZ
+      PkgConfig::HD_FONTCONFIG
+    )
+  else()
+    find_package(Freetype REQUIRED)
+    find_package(harfbuzz CONFIG REQUIRED)
+    find_package(Fontconfig REQUIRED)
+    set(hd_font_libs
+      Freetype::Freetype
+      harfbuzz::harfbuzz
+      Fontconfig::Fontconfig
+    )
+  endif()
+  target_link_libraries(hd_core PRIVATE ${hd_font_libs})
+  target_compile_definitions(hd_core PUBLIC HD_HAS_OUTLINE_FONTS=1)
+endif()
 
 if(MSVC)
   target_compile_options(hd_core PRIVATE /W4 /permissive- /utf-8)

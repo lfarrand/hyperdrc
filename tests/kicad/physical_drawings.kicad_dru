@@ -1,0 +1,4 @@
+(version 1)
+(rule mask (layer "B.Mask") (constraint physical_clearance (min 0.2mm)))
+(rule body (layer F.Cu) (constraint physical_clearance (min 0.2mm)))
+(rule inside (layer F.Fab) (condition "A.enclosedByArea('label')") (constraint disallow graphic))

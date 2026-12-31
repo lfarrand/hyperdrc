@@ -81,6 +81,7 @@ using FastSkipFn = bool (*)(std::string_view parent, std::string_view keyword, s
                             std::size_t& pos, int& line);
 struct ParseFilter {
     KeepFn top;
+    bool keep_drawing_ids = false;  // Keep raw image and point lists for UUID references.
     std::string_view parents[4];
     NestedKeepFn nested;  // both are called from several threads on large files
     NestedKwFn nested_kw;

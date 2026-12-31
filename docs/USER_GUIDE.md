@@ -244,7 +244,8 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `A.intersectsCourtyard('A')` for a footprint in its own courtyard. KiCad's old names
   `memberOf()`, `insideCourtyard()`, `insideFrontCourtyard()` and `insideBackCourtyard()` work too. The
   constraints checked are `clearance`, `hole_clearance`, `edge_clearance`, `hole_to_hole`,
-  `track_width`, `connection_width`, `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
+  `physical_clearance`, `physical_hole_clearance`, `track_width`, `connection_width`,
+  `via_diameter`, `hole_size`, `annular_width`, `track_angle`,
   `track_segment_length`, `length`, `skew` (group and `within_diff_pairs`), `via_count`,
   `diff_pair_gap`, `diff_pair_uncoupled`, `via_dangling` (its severity only), `zone_connection`,
   `min_resolved_spokes`, `thermal_relief_gap`, `text_height`, `text_thickness`, `courtyard_clearance`, `disallow` and `creepage`
@@ -263,12 +264,23 @@ HyperDRC reads `my_board.kicad_pro` next to the board, exactly the file KiCad us
   `Orientation` unapplied. These properties need the dimension settings.
   Text rules can use `A.Width`, `A.Height`, `A.Thickness`, `A.Auto_Thickness`,
   `A.Bold`, `A.Italic`, `A.Mirrored` and `A.Knockout`. Area conditions on text
-  need the character shapes and make the check incomplete. A rule using
-  something HyperDRC can't evaluate yet (text variables, time-domain `length` or `skew` limits, ...)
-  is listed in the notes and the report as not applied, and the exit code is 3 instead of 0.
+  need the character shapes. A `disallow` rule can use the strokes of supported
+  ASCII characters in plain text. The check is incomplete if the condition
+  needs geometry that HyperDRC cannot read. The report lists rules that HyperDRC
+  cannot apply, including time limits on `length` or `skew`. If there are no active
+  findings, an incomplete check gives exit code 3.
   Use a nonempty string for a group, sheet, component class, area, courtyard or footprint name. An empty name, a missing name,
   a property such as `A.Reference` or a single number without units can invalidate the file.
   A function call with more than 100 arguments invalidates the file.
+  A `physical_clearance` rule sets the gap between shapes on a common layer,
+  even on the same net. A `physical_hole_clearance` rule measures from a drill
+  to the other shape. Look for `clearance` and `hole_clearance` in the report.
+  Use `disallow text graphic` to prohibit both kinds. A layer pattern such as
+  `"*.SilkS"` restricts the rule to the two silkscreens. Use
+  `A.intersectsArea('legend')` to restrict the rule to a named area.
+  HyperDRC expands variables once on each rule line. A variable that remains
+  in a rule name, condition or limit makes the rule file invalid. KiCad keeps
+  the `${Class:...}` selector for the expression check.
   `--rules FILE` reads a different file, and `--no-custom-rules` ignores the file.
   `getField()` gives the text of a field only if the item is a footprint, as in KiCad 10. Use it
   in a rule such as `disallow footprint`. For a pad, a track, a via or a zone it gives an empty
@@ -501,13 +513,28 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
 - `text_height` and `text_thickness` check visible text. The default silkscreen
   limits are 0.8 mm and 0.08 mm. Set `min_text_height` and `min_text_thickness`
   in the project or use custom minimum and maximum rules. A minimum of zero is valid.
-  HyperDRC checks the effective pen width of the stroke font. For an outline font,
-  it checks the saved glyphs in a board text box if the text and angle match.
-  Each line must have one literal word with no spaces, tabs, escapes or variables.
-  KiCad regenerates glyphs for plain board text and footprint text. Use KiCad for
-  those items and for boxes without a valid cache. The report gives the number
-  of visible items in `stats.texts`. The field `stats.text_thickness_unchecked`
-  counts items with a positive minimum for which the glyph check is incomplete.
+  HyperDRC checks the effective pen width of the stroke font. For an outline font
+  in the default build, HyperDRC checks the saved glyphs in a board text box when
+  the text and angle match and each line has one literal word with no spaces, tabs,
+  escapes or variables. Build with `-DHD_OUTLINE_FONTS=ON` (FreeType, HarfBuzz and
+  Fontconfig) to render outline glyphs for plain board text, footprint text, fields,
+  text boxes and table cells. Supply exact font files with `--font FACE=FILE`,
+  `--font-file FILE` or `--font-dir DIR`. You can repeat each option. Only
+  `--fontconfig` allows the use of system fonts. If the specified file does
+  not exist, the command exits with code 1. If the file does not contain the
+  requested family, `--font-file` leaves that family unresolved. Use
+  `--font FACE=FILE` to specify a substitute.
+  Without a resolved font or verified cache, a positive minimum keeps the check
+  incomplete. This also applies to outline text on dimensions and leaders,
+  because the saved text can differ from the formatted text. The report gives
+  the number of visible items in `stats.texts`. The
+  field `stats.text_thickness_unchecked` counts items with a positive minimum for
+  which the glyph check is incomplete. When you supply font options and this
+  count is positive, `stats.text_thickness_unchecked_uuids` lists those items.
+- The report counts incomplete variable checks in `stats.text_variables_unchecked`,
+  incomplete disallow checks in `stats.disallow_unchecked` and outline issues
+  that prevented checking in `stats.outline_unchecked`. The field
+  `stats.physical_unchecked` is 1 if physical clearance was incomplete and 0 otherwise.
 - `mirrored_text_on_front_layer` and `nonmirrored_text_on_back_layer` check
   the enabled outer copper, silkscreen, mask and fabrication layers.
 - Vias and pads with "remove unused layers" have copper only where something of their net
@@ -621,6 +648,11 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   or if its footprint angle is not a multiple of 90 degrees.
   If the selected model uses a positive groove width, a rounded rectangle also makes
   the creepage check incomplete.
+- Copper clearance applies separately to graphics on `Edge.Cuts` and `Margin`.
+  KiCad ignores the stroke width on `Edge.Cuts` and keeps it on `Margin`.
+  Board and footprint graphics on `Margin` do not form the board outline or
+  affect creepage paths. For a negative graphic stroke, KiCad uses zero on a
+  filled graphic and 0.1 mm on an unfilled graphic.
 - For copper clearance to Edge.Cuts, KiCad and HyperDRC use the full area of
   solid rectangles and polygons. They use the full disc for solid and hatched
   circles. The fill does not change the creepage path.
@@ -631,8 +663,10 @@ HyperDRC follows KiCad's DRC rules of thumb, so its findings line up with KiCad'
   whole area of a solid graphic (`fill yes`, or a zero-width rectangle or circle with no fill
   flag in older files). Missing, open, too-small, or self-crossing outlines give
   `invalid_outline`. Text on `Edge.Cuts` gives `text_on_edge_cuts`. The missing-outline
-  marker includes drawings visible with the CLI defaults. Text bounds support plain,
-  single-line ASCII in KiCad's regular stroke font. Unsupported text makes that marker
+  marker includes drawings visible with the CLI defaults. HyperDRC measures
+  single-line ASCII in KiCad's regular stroke font after variable expansion.
+  DRC markers expand to empty text. Unresolved names remain literal.
+  Unsupported text makes that marker
   position uncertain and the report incomplete.
 - Pad definitions are checked layer by layer (`padstack`, `padstack_invalid`,
   `through_hole_pad_without_hole`), and net-tie drawn copper is checked for shorts between
@@ -1100,8 +1134,11 @@ Read these limits before you use one of these reports as a sign-off:
   tables, dimensions, targets and barcodes. The report lists these items.
 - **Creepage along copper graphics and text**: the report says that creepage is not fully
   checked.
-- Custom `disallow text` rules, and `disallow graphic` rules that are not limited to copper
-  layers (`(layer "F.Cu")`, for example). The report lists them as not applied.
+- Physical clearance on unread shapes, including text on a selected layer.
+  The report marks the check incomplete if the rule can use these shapes.
+- Text variables in a custom drawing sheet. If the file is missing, KiCad
+  and HyperDRC use the default sheet. Embedded sheets and paths that HyperDRC
+  cannot resolve reliably still make the check incomplete.
 - An assertion that can fail on text or graphics that the checker cannot
   evaluate is partly applied (section 5b).
 - **Net-tie footprints.** The report marks the check incomplete for unread

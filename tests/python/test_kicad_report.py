@@ -70,8 +70,6 @@ class SchemaTests(unittest.TestCase):
             rows = re.findall(r'^(?:    |constexpr TypeInfo \w+ = )\{"(\w+)", "[^"]*"(?:, (true|false))?(?:, List::\w+)?\}', f.read(), re.M)
         with open(os.path.join(ROOT, "tools", "kicad_types.json"), encoding="utf-8") as f:
             types = json.load(f)["types"]
-        for general in ("generic_error", "generic_warning"):   # not checks: never in ignored_checks
-            self.assertNotEqual(types.pop(general)["status"], "checked")
         self.assertEqual({k for k, _ in rows}, set(types))
         self.assertEqual({k for k, checked in rows if checked == "true"}, {k for k, v in types.items() if v["status"] == "checked"})
 
@@ -162,6 +160,14 @@ class CheckReportTests(unittest.TestCase):
         self.assertEqual(self.same([cw_a], [cw_b]), (1, []))
         cw_bad = dict(cw_b, severity="warning")
         self.assertEqual((1, 1), (lambda r: (r[0], len(r[1])))(self.same([cw_a], [cw_bad])))
+
+    def test_variable_witnesses(self):
+        for kind in ("generic_error", "generic_warning", "unresolved_variable"):
+            sheet = finding(kind, (), "message")
+            text = finding(kind, (1,), "message")
+            self.assertEqual(self.same([sheet, text], [text, sheet]), (2, []))
+            count, diffs = self.same([sheet], [text])
+            self.assertEqual((count, len(diffs)), (1, 1))
 
     def test_creepage_items_are_not_compared(self):
         a = finding("creepage", (1, 2), "Creepage violation (rule 'c' creepage 3.0000 mm; actual 1.0000 mm)")

@@ -1,0 +1,6 @@
+(version 1)
+(rule glyph (layer F.Fab) (constraint text_thickness (min 0.09mm)))
+(rule ban (layer F.Fab) (constraint
+ # A variable supplies part of the keyword.
+ dis${TAIL} "${KIND}" "graphic"))
+(rule fab (layer F.Fab) (constraint ${TITLE} (min 0.2mm)))

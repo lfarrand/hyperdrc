@@ -1,0 +1,8 @@
+(version 1)
+(rule count (condition "A.NetName == 'Route'")
+ (constraint via_count (max 0 / 0 / 0 > 0 || 0 / 0 / 0 < 0)))
+(rule spokes (constraint min_resolved_spokes 4294967300))
+(rule route (condition "A.fromTo('J1-1','J2-1')") (constraint length (max 9mm)))
+(rule ring (constraint annular_width (min 0.16mm)))
+(rule drawings (layer F.Fab) (constraint ${BAN} graphic))
+(rule body (layer F.Fab) (constraint ${GAP} (min 0.2mm)))

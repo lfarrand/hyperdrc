@@ -118,6 +118,10 @@ def witness_count(kind, n):
         return n > 0
     if kind == "track_on_post_machined_layer":
         return n >= 2  # One track can end on several bored vias and pads.
+    if kind in bench.VARIABLE_TYPES:
+        return n in (0, 1)
+    if kind == "clearance":
+        return n in (1, 2)
     if kind == "duplicate_footprints":
         return n == 2
     if kind == "shorting_items":
@@ -127,12 +131,30 @@ def witness_count(kind, n):
     return n == (2 if kind in bench.PAIR_TYPES else 1)
 
 
-def valid_witnesses(finding):
+def valid_witnesses(finding, rules=None):
     kind, items = finding["type"], finding.get("items")
     if not isinstance(items, list) or not witness_count(kind, len(items)):
         return False
     if not all(isinstance(i, dict) for i in items):
         return False
+    if kind in bench.VARIABLE_TYPES and not items:
+        # The drawing sheet has no UUID. Require the native sheet marker.
+        if kind == "unresolved_variable":
+            text = finding.get("description")
+            return isinstance(text, str) and text.endswith("unresolved text variable in drawing sheet")
+        text = finding.get("message")
+        return isinstance(text, str) and text.endswith(" (in drawing sheet)")
+    if kind == "clearance" and len(items) == 1:
+        # An internal physical clearance is measured within one graphic
+        # or between islands of the same zone. It needs a physical rule.
+        index = finding.get("rule_index")
+        if (items[0].get("kind") not in ("zone", "graphic") or rules is None
+                or type(index) is not int or not 0 <= index < len(rules["rules"])):
+            return False
+        rule = rules["rules"][index]
+        if (rule["status"] != "applied" or not isinstance(rule.get("name"), str)
+                or rule["name"] != finding.get("rule")):
+            return False
     if kind in ("zones_intersect", "connection_width"):
         # Only KiCad omits footprint zones. The native report always
         # includes both zones and every contributor to a connection.
@@ -197,8 +219,21 @@ UNCHECKED = {
     "pads_not_checked": "Unchecked pads",
     "net_ties_not_checked": "Unchecked net ties",
     "text_thickness_unchecked": "Unchecked text thickness",
+    "text_variables_unchecked": "Unchecked text variables",
+    "disallow_unchecked": "Unchecked disallow conditions",
+    "physical_unchecked": "Unchecked physical clearance",
+    "outline_unchecked": "Unchecked outline checks",
     "courtyards_not_checked": "Unchecked courtyards",
 }
+
+
+def unchecked_detail(stats):
+    """Return only public labels and nonzero counts, or None for invalid counters."""
+    if (not isinstance(stats, dict) or any(type(stats.get(key)) is not int or not 0 <= stats[key] < 2**64
+                                          for key in UNCHECKED)
+            or stats["copper_graphics_not_checked"] > stats["items_not_checked"]):
+        return None
+    return "".join(" %s %d." % (label, stats[key]) for key, label in UNCHECKED.items() if stats[key])
 
 
 def complete(report, code):
@@ -233,7 +268,7 @@ def complete(report, code):
                 or type(finding.get("excluded", False)) is not bool
                 or type(finding.get("exclusion_unconfirmed", False)) is not bool
                 or finding.get("severity") not in ("error", "warning")
-                or not valid_witnesses(finding)):
+                or not valid_witnesses(finding, rules)):
             return False
         if finding["type"] == "missing_tuning_profile":
             if (not isinstance(finding.get("net_class"), str) or not finding["net_class"]
@@ -289,6 +324,8 @@ def checked_row(label, mode, code, report, seconds, peak, *, show_resources=Fals
                 reason = "incomplete (groove width)"
             elif "arc(s) within reach of a curved board edge or hole" in note:
                 reason = "incomplete (arc near curved wall)"
+        if unfiltered(report):
+            reason += unchecked_detail(report.get("stats")) or ""
     elif not complete(report, code):
         reason = "incomplete or invalid report"
     else:

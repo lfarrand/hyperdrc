@@ -828,5 +828,10 @@
     "seed": 104094224,
     "date": "2026-12-31",
     "cause": "The cuts in the pad outline add vertices before rotation. D101 has one sliver on F.Cu. See sliver_pad_holes."
+  },
+  {
+    "seed": 104090390,
+    "date": "2026-12-31",
+    "cause": "A DRC_WARNING marker displays empty text. Its pen still contributes to the missing outline marker. See outline_variables."
   }
 ]

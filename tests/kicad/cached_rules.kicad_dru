@@ -1,0 +1,4 @@
+(version 1)
+(rule ban (layer F.Fab) (condition "A.Type == '${KIND}' && A.Width == 0mm") (constraint dis${EMPTY}${TAIL} graphic))
+(rule back (layer B.Fab) (condition "A.Type == '${STALE}'") (constraint disallow graphic))
+(rule gap (layer F.Fab) (condition "A.Width == 0mm && B.Width == 0mm") (constraint ${GAP} (min 0.2mm)))

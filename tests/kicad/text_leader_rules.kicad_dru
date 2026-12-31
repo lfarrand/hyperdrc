@@ -1,0 +1,4 @@
+(version 1)
+(rule label (condition "A.Text == '*label*'") (constraint text_height (min 0.5mm)))
+(rule area (condition "A.intersectsArea('panel')") (constraint text_thickness (min 0.05mm)))
+(rule silk (layer "F.SilkS") (constraint text_height (min 1mm)))

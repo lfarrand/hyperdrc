@@ -117,6 +117,11 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(pf.parse_seeds("1, 7,9,"), [1, 7, 9])
 
 
+def before_drawing_checks(test):
+    # Isolate tests of the prefix before the drawing and physical checks.
+    return mock.patch.multiple(pf.Gen, physical=lambda self: None, drawing_rules=lambda self: None)(test)
+
+
 def before_footprint_checks(test):
     # Compare the prefix of each board before later steps add items and
     # rules or write schematic fields into existing footprints.
@@ -139,6 +144,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @before_drawing_checks
     def test_via_count(self):
         limits, severities = set(), set()
         for seed in range(0, 200, 8):
@@ -164,6 +170,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_tuning_profiles(self):
         severities, missing, gaps = set(), set(), set()
         for seed in range(3, 200, 8):
@@ -200,6 +207,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_diff_pair_gaps(self):
         gaps, limits = set(), set()
         for seed in range(0, 200, 8):
@@ -221,6 +229,7 @@ class GeneratorTests(Tmp):
         self.assertTrue(min(gaps) < 349500 and max(gaps) > 650500)
         self.assertTrue({"0.999999mm", "1mm", "1.000001mm", "3.999999mm"} <= limits)
         self.assertNotIn("constraint diff_pair_gap", pf.generate(1).dru_text())
+
     def test_slivers(self):
         drawings = []
         for seed in range(100):
@@ -232,6 +241,29 @@ class GeneratorTests(Tmp):
         self.assertGreater(len(drawings), 10)
         self.assertTrue(any('layer "F.Cu"' in item for item in drawings))
         self.assertTrue(any('layer "B.Cu"' in item for item in drawings))
+
+    def test_physical_rules_and_items(self):
+        complete = pf.generate(1)
+        self.assertIn("physical_clearance", complete.dru_text())
+        gen = pf.Gen(1)
+        with mock.patch.object(pf.Gen, "physical", lambda self: None):
+            case = gen.build()
+        items, rules = list(case.items), list(case.dru)
+        self.assertEqual(complete.items[:-2], items)
+        self.assertEqual(complete.dru[:-1], rules)
+        gen.physical()
+        self.assertEqual(case.items[:-2], items)
+        self.assertEqual(case.dru[:-1], rules)
+        self.assertIn("physical_clearance (min 0.2mm)", case.dru_text())
+        self.assertIn("physical_hole_clearance (min 0.35mm)", case.dru_text())
+        self.assertIn("PHYSICAL", case.pcb())
+        self.assertIn("(via ", case.items[-2])
+        self.assertIn("(segment ", case.items[-1])
+
+    def test_flat_footprint_rectangle_keeps_the_copper_regression(self):
+        case = pf.generate(104084135)
+        self.assertIn("(fp_rect (start 1.15 -1.2) (end -1.8 -1.2)", case.pcb())
+        self.assertNotIn("(rule physical ", case.dru_text())
 
     def test_deterministic_per_seed(self):
         for seed in (0, 1, 17, 123456):
@@ -326,6 +358,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
+    @before_drawing_checks
     def test_schematics(self):
         """About a third of the boards have a schematic. Its symbols, with the footprints, make
         every kind of difference the parity checks look for, and agree often enough to show that
@@ -399,6 +432,7 @@ class GeneratorTests(Tmp):
         self.assertEqual(seen, {(k, w) for k in ("segment", "arc") for w in ("centre", "1 nm", "edge", "outside")}
                          | {"(remove_unused_layers yes)", "(padstack (mode custom)", "(padstack (mode front_inner_back)"})
 
+    @before_drawing_checks
     def test_groove_widths(self):
         # The board with and without the part that draws the grooves.
         def plain(seed):
@@ -449,6 +483,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "thermal_zone", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
+    @before_drawing_checks
     def test_connection_width(self):
         deltas = set()
         for seed in range(150):
@@ -464,6 +499,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_generator", lambda self: None)
+    @before_drawing_checks
     def test_zone_pairs(self):
         # About a third of the boards have pairs of zones whose outlines overlap, touch or just
         # miss: the last items, so the rest of the board does not depend on them.
@@ -498,6 +534,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_creepage_rules(self):
         # About a third of the boards have creepage rules, with and without conditions, layers
         # and severities; arc tracks are on boards with them and without them (KiCad's creepage
@@ -554,6 +591,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
+    @before_drawing_checks
     def test_shape_rules(self):
         # Two boards in five have track_angle and track_segment_length rules, after every other
         # rule, with motifs drawn after every other item but the faulty pads: the rest of the board is as before.
@@ -611,6 +649,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
+    @before_drawing_checks
     def test_membership(self):
         with mock.patch.object(pf.Gen, "membership", lambda self: None):
             before = [pf.generate(s) for s in range(60)]
@@ -644,6 +683,12 @@ class GeneratorTests(Tmp):
         self.assertGreater(nested, 0)
         self.assertGreater(inside, 0)
 
+    def test_text_variables(self):
+        boards = " ".join(pf.generate(seed).pcb() for seed in range(80))
+        for token in ("${MISSING}", "${LAYER}", "${TITLE}", "${TXT1:REFERENCE}", "${DRC_ERROR stop}",
+                      "${DRC_WARNING A}${DRC_WARNING A}", r"\${DRC_ERROR escaped}", "${DRC_WARNING}"):
+            self.assertIn(token, boards, token)
+
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "connection_width", lambda self: None)
     @mock.patch.object(pf.Gen, "zone_pairs", lambda self: None)
@@ -652,6 +697,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "with_schematic", lambda self: None)
+    @before_drawing_checks
     def test_microvia_classes(self):
         # Net classes with microvia sizes of their own, on boards that have microvias; Default at
         # times with another diameter than the board's minimum, or with none.
@@ -693,6 +739,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "assertion_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "with_schematic", lambda self: None)
+    @before_drawing_checks
     def test_microvia_classes_leave_the_other_items_alone(self):
         # Seeds recorded as failing must keep their boards: the new items only follow the others.
         real = pf.Gen.microvia_classes
@@ -711,6 +758,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
+    @before_drawing_checks
     def test_assertion_rules(self):
         # About two boards in five have assertions, after the other rules, about every type of
         # item and never about one that hyperdrc doesn't read (text).
@@ -757,6 +805,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
+    @before_drawing_checks
     def test_items_on_disabled_layers(self):
         # About one board in seven has items on copper layers it does not use: every kind, and
         # rules that name such a layer. They come after everything else.
@@ -797,6 +846,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_sliver", lambda self: None)
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
+    @before_drawing_checks
     def test_faulty_pads_and_net_ties(self):
         # Most of the boards without zones. They come last and from a generator of their own, so
         # the other items of a seed stay as they were.
@@ -931,6 +981,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_length_rules(self):
         words = set()
         for seed in range(60):
@@ -950,6 +1001,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_skew_rules(self):
         words = set()
         for seed in range(120):
@@ -991,6 +1043,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_joined_copper_comes_last(self):
         # The motif for dangling items has its own random numbers and runs after the others, so
         # it adds to a seed's board and changes nothing else on it.
@@ -1020,6 +1073,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @mock.patch.object(pf.Gen, "physical", lambda self: None)
     def test_texts(self):
         seen = set()
         for seed in range(40):
@@ -1030,9 +1084,9 @@ class GeneratorTests(Tmp):
             extra = " ".join(case.items[len(plain.items):] + case.dru[len(plain.dru):])
             seen.update(word for word in ("gr_text ", "gr_text_box", "fp_text ", "fp_text_box", "property ",
                                           "hide yes", "justify mirror", "bold yes", "text_height", "text_thickness",
-                                          "render_cache")
+                                          "disallow graphic", "disallow text", "gr_line", "fp_line", "render_cache")
                         if word in extra)
-        self.assertEqual(len(seen), 11, seen)
+        self.assertEqual(len(seen), 15, seen)
 
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
@@ -1040,6 +1094,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "m_bored", lambda self: None)
     @mock.patch.object(pf.Gen, "m_via_centre", lambda self: None)
     @before_footprint_checks
+    @mock.patch.object(pf.Gen, "physical", lambda self: None)
     def test_graphics(self):
         """Copper graphics of every shape on the board and in footprints, filled and not, net ties
         and rules about graphics; none on a board with creepage rules; the rest of the board is
@@ -1098,6 +1153,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "graphics", lambda self: None)
     @mock.patch.object(pf.Gen, "texts", lambda self: None)
     @mock.patch.object(pf.Gen, "property_rules", lambda self: None)
+    @before_drawing_checks
     def test_courtyards(self):
         # About half of the boards have groups of footprints with courtyards, all below the board,
         # with every kind of shape; rules and severities are with and without.
@@ -1141,6 +1197,7 @@ class GeneratorTests(Tmp):
 
     @mock.patch.object(pf.Gen, "courtyards", lambda self: None)
     @before_footprint_checks
+    @before_drawing_checks
     def test_bores(self):
         # About a third of the boards have backdrilled or post-machined vias and pads. The other
         # items of those boards come first and are not changed by them.
@@ -1196,6 +1253,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_pair_rules(self):
         # About a third of the boards have rules with the 'A' and 'B' forms and the old function
         # names, and the pours and courtyards they are about, after everything else.
@@ -1236,7 +1294,7 @@ class GeneratorTests(Tmp):
         for seed in (103, 181):
             case = pf.generate(seed)
             self.assertIn("min_groove_width", case.rules)
-            self.assertTrue(case.dru[-1].startswith("(rule groove "))
+            self.assertEqual(sum(rule.startswith("(rule groove ") for rule in case.dru), 1)
             self.assertTrue(any(rule.startswith("(rule p1 ") for rule in case.dru))
             self.assertTrue(any(rule.startswith("(rule f") for rule in case.dru))
             self.assertTrue(case.class_assignments)
@@ -1266,6 +1324,7 @@ class GeneratorTests(Tmp):
     @mock.patch.object(pf.Gen, "disabled_layers", lambda self: None)
     @mock.patch.object(pf.Gen, "pad_checks", lambda self: None)
     @mock.patch.object(pf.Gen, "grooves", lambda self: None)
+    @before_drawing_checks
     def test_fields(self):
         with mock.patch.object(pf.Gen, "fields", lambda self: None):
             before = [pf.generate(s) for s in range(100)]
@@ -1958,6 +2017,9 @@ class CheckBoardTests(Tmp):
                        {"stats": {"zone_pairs_unchecked": 1}},
                        {"stats": {"connection_width_unchecked": 1}},
                        {"stats": {"sliver_layers_unchecked": 1}},
+                       {"stats": {"text_thickness_unchecked": 1}}, {"stats": {"text_variables_unchecked": 1}},
+                       {"stats": {"disallow_unchecked": 1}}, {"stats": {"physical_unchecked": 1}},
+                       {"stats": {"outline_unchecked": 1}},
                        {"complete": False, "notes": ["outline graphic 'gr_curve' skipped: missing points"]},
                        {"complete": False}, {"complete": None}, {"complete": "false"}):
             tools = FakeTools(hd_rc=2)
