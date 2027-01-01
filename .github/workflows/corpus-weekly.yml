@@ -19,9 +19,11 @@ on:
 permissions:
   contents: read
   issues: write
+# One group for each pull request, cancelling superseded runs on new pushes to the same PR.
+# Runs of different pull requests, and scheduled or manual runs on main, never cancel each other.
 concurrency:
   group: corpus-weekly-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   corpus:
     runs-on: ubuntu-24.04
