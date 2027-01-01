@@ -89,11 +89,25 @@ group. The contours must not touch. A track that connects the two
 planes puts them back in the same group. The width check keeps nested
 planes together because the order of holes can change the cuts.
 
-To test an item against a hole of up to 128 vertices, the checker first
-tests the octagonal bounds of the item. If all the bounds are strictly
-to the right of each edge of the clockwise hole, the item is inside.
-Otherwise the checker tests the edges and a point of the item.
-For larger holes it uses the edge index directly.
+During fill verification, the checker can index a hole as one box.
+The hole must have at most 128 vertices and span at most five strips.
+Each edge must turn clockwise about the centre of the box. All edges
+together must make exactly one turn. This proves that the edges cannot
+cross each other. The checker still tests the edges against other
+contours and the open parts of bridges. It tests a long edge and
+a short entry in the first strip that contains both.
+If two sides of the outer contour can pass KiCad's approximate
+collinearity and overlap tests, the checker sends the fill to the
+usual split and union procedure. A narrow tip can need a split even
+when its sides do not touch.
+
+For an item with at most 64 vertices and a hole with at most 128,
+the checker first tests a disc that contains all vertices of the item.
+The centre must be inside the hole. Each edge of the hole must be
+strictly outside the disc. The checker compares squared distances
+with integer arithmetic. If this test fails, even at a tangent, the
+checker tests the actual edges and a point of the item. For larger
+items and holes it goes directly to the edge and point tests.
 For a short ring the checker tests the spans on x + y and x − y before
 it walks the edges. It keeps ties and tests contact with integer arithmetic.
 Clipper2 groups the bounds of 16 consecutive split subtrees. It skips a

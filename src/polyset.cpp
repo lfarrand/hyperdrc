@@ -964,18 +964,25 @@ bool collinear(Point a, Point b, Point c, Point d) {
     return true;
 }
 
-// SHAPE_POLY_SET::isExteriorWaist probes 10 nm to each side of the overlap.
-bool exterior(Outlines& outlines, std::size_t index, Point a, Point b, Point c, Point d) {
+// KiCad tests only overlaps with a rounded length above 25 nm.
+std::optional<std::pair<Point, Point>> waist_overlap(Point a, Point b, Point c, Point d) {
     const P dir = delta(a, b);
     const bool horizontal = std::abs(dir.x) >= std::abs(dir.y);
     Point ends[] = {a, b, c, d};
     std::sort(std::begin(ends), std::end(ends), [horizontal](Point p, Point q) {
         return horizontal ? p < q : Point{p.y, p.x} < Point{q.y, q.x};
     });
-    const Point s = ends[1], e = ends[2];
+    if (squared(delta(ends[1], ends[2])) < 651) return {};
+    return std::pair{ends[1], ends[2]};
+}
+
+// SHAPE_POLY_SET::isExteriorWaist probes 10 nm to each side of the overlap.
+bool exterior(Outlines& outlines, std::size_t index, Point a, Point b, Point c, Point d) {
+    const auto overlap = waist_overlap(a, b, c, d);
+    if (!overlap) return false;
+    const auto [s, e] = *overlap;
     const P v = delta(s, e);
     const auto len2 = squared(v);
-    if (len2 < 651) return false;  // rounded length must exceed 25 nm
     const P mid{(std::int64_t{s.x} + e.x) / 2, (std::int64_t{s.y} + e.y) / 2};
     const auto resize = [len2](std::int64_t x) {
         const auto n = std::llround(std::sqrt(rescale(100, x * x, len2)));
@@ -1235,28 +1242,46 @@ struct ActivePlane {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> bridge_item_holes;  // (hole_idx, bridge_items idx)
     std::size_t source_idx = 0;
 
-    // A verified hole has negative winding. It contains the item if
-    // the whole octagonal box is strictly to the right of every edge.
-    // The span check limits each axis to 1e9 nm before this test.
-    static bool contains_box(const Ring& hole, const Box2i& box) {
+    // A disc that contains every vertex also contains every edge. Test
+    // the distance to the whole boundary, including small concave steps
+    // in the hole. The common span limit keeps all dot products in int64.
+    static bool contains_disc(const Ring& hole, const Ring& other, const Box2i& box) {
+        const std::int64_t cx = (std::int64_t{box.x0} + box.x1) / 2;
+        const std::int64_t cy = (std::int64_t{box.y0} + box.y1) / 2;
+        auto norm = [&](Point p) {
+            const auto x = p.x - cx, y = p.y - cy;
+            return x * x + y * y;
+        };
+        std::int64_t r2 = 0;
+        for (Point p : other) r2 = std::max(r2, norm(p));
+
         Point a = hole.back();
+        auto u = norm(a) - r2;
+        if (u <= 0) return false;
+        bool inside = false;
         for (Point b : hole) {
-            const auto dx = std::int64_t{b.x} - a.x, dy = std::int64_t{b.y} - a.y;
-            const auto x = dy < 0 ? box.x1 : box.x0;
-            const auto y = dx < 0 ? box.y0 : box.y1;
-            const auto cross = dx * (std::int64_t{y} - a.y) - dy * (std::int64_t{x} - a.x);
-            if (cross >= 0) {
-                // The rectangle corner maximises the cross product.
-                // The diagonal bound cuts off at least this much x plus
-                // y travel from the corner. Each nm reduces the maximum
-                // by at least the smaller of the two coefficients.
-                const auto cut = dy < 0 ? (dx < 0 ? std::int64_t{x} - y - box.v1 : std::int64_t{x} + y - box.u1)
-                                        : (dx < 0 ? box.u0 - x - y : box.v0 - x + y);
-                if (cross >= cut * std::min(std::abs(dx), std::abs(dy))) return false;
+            const auto v = norm(b) - r2;
+            if (v <= 0) return false;
+            // At t on the segment the squared distance minus r2 is
+            // u(1-t)^2 - 2d*t(1-t) + v*t^2. Require strict separation.
+            const auto d = r2 - (a.x - cx) * (b.x - cx) - (a.y - cy) * (b.y - cy);
+            if (d > 0) {
+#if defined(__SIZEOF_INT128__)
+                if (static_cast<__int128_t>(d) * d >= static_cast<__int128_t>(u) * v) return false;
+#else
+                const auto dd = Clipper2Lib::MultiplyUInt64(d, d);
+                const auto uv = Clipper2Lib::MultiplyUInt64(u, v);
+                if (dd.hi > uv.hi || (dd.hi == uv.hi && dd.lo >= uv.lo)) return false;
+#endif
+            }
+            if ((a.y > cy) != (b.y > cy)) {
+                const auto cross = (a.x - cx) * (b.y - cy) - (a.y - cy) * (b.x - cx);
+                if ((cross > 0) == (b.y > a.y)) inside = !inside;
             }
             a = b;
+            u = v;
         }
-        return true;
+        return inside;
     }
 
     // A connected contour that misses the hole boundary is inside
@@ -1268,8 +1293,8 @@ struct ActivePlane {
             if (!box.strictly_inside(vp->h_boxes[h])) continue;
             const Ring& hole = vp->region.holes[h];
             // For a large hole use the edge index directly. For a small
-            // hole try the box first. If it fails, test the actual ring.
-            if (hole.size() <= 128 && contains_box(hole, box)) return true;
+            // hole try the disc first. If it fails, test the actual ring.
+            if (hole.size() <= 128 && other.size() <= 64 && contains_disc(hole, other, box)) return true;
             if (!hole_touches_ring(h, other, box) && hole_contains_pt(h, other.front())) return true;
         }
         return false;
@@ -1578,6 +1603,23 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     };
     auto ring_of = [&](std::uint32_t rid) -> const Ring& { return rid == 0 ? outline : neg[rid - 1]; };
 
+    // If every edge turns strictly clockwise about the centre and the
+    // ring winds around it once, its edges occupy disjoint angular
+    // intervals. The ring is simple. Index its box as one entry and
+    // test the original edges only against other entries and bridges.
+    constexpr std::uint32_t whole = UINT32_MAX;
+    std::vector<bool> grouped(neg.size());
+    auto winds_once_clockwise = [](const Ring& ring, const Box2i& box) {
+        const Point centre{std::midpoint(box.x0, box.x1), std::midpoint(box.y0, box.y1)};
+        Point a = ring.back();
+        int turns = 0;
+        for (Point b : ring) {
+            if (orient64(centre, a, b) >= 0) return false;
+            if (a.y >= centre.y && b.y < centre.y) ++turns;
+            a = b;
+        }
+        return turns == 1;
+    };
     std::vector<std::uint32_t> bin_off(num_bins + 1, 0);
     std::size_t tall_count = 0;
     auto count_ring = [&](const Ring& rg) {
@@ -1592,7 +1634,16 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
         }
     };
     count_ring(outline);
-    for (const Ring& h : neg) count_ring(h);
+    for (std::size_t j = 0; j < neg.size(); ++j) {
+        const Box2i& b = h_boxes[j];
+        const auto lo = bin_of(b.y0), hi = bin_of(b.y1);
+        if (hi - lo <= 4 && neg[j].size() <= 128 && winds_once_clockwise(neg[j], b)) {
+            grouped[j] = true;
+            for (auto k = lo; k <= hi; ++k) ++bin_off[k + 1];
+        } else {
+            count_ring(neg[j]);
+        }
+    }
     for (std::size_t k = 0; k < num_bins; ++k) bin_off[k + 1] += bin_off[k];
 
     auto pool = std::make_unique_for_overwrite<Seg[]>(bin_off[num_bins]);
@@ -1616,14 +1667,50 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
         }
     };
     scatter_ring(0, outline);
-    for (std::size_t j = 0; j < neg.size(); ++j) scatter_ring(static_cast<std::uint32_t>(j + 1), neg[j]);
+    for (std::size_t j = 0; j < neg.size(); ++j) {
+        const auto rid = static_cast<std::uint32_t>(j + 1);
+        if (!grouped[j]) {
+            scatter_ring(rid, neg[j]);
+            continue;
+        }
+        const Box2i& b = h_boxes[j];
+        const auto lo = bin_of(b.y0), hi = bin_of(b.y1);
+        const Seg entry{b.x0, b.y0, b.x1, b.y1, 0, rid, whole, static_cast<std::uint16_t>(lo)};
+        for (auto k = lo; k <= hi; ++k) pool[cursor[k]++] = entry;
+    }
 
     auto segs_conflict = [&](const Seg& e, const Seg& f) {
+        if (e.edge_idx == whole || f.edge_idx == whole) {
+            const Seg& group = e.edge_idx == whole ? e : f;
+            const Seg& other = e.edge_idx == whole ? f : e;
+            const auto& hole = ring_of(group.ring_id);
+            const auto& box = h_boxes[group.ring_id - 1];
+            const auto& r = ring_of(other.ring_id);
+            auto hit = [&](Point a, Point b) {
+                return std::max(a.x, b.x) >= box.x0 && std::min(a.x, b.x) <= box.x1 &&
+                       std::max(a.y, b.y) >= box.y0 && std::min(a.y, b.y) <= box.y1 &&
+                       detail::touches_boundary(a, b, hole, box);
+            };
+            if (other.edge_idx != whole) return hit(r[other.edge_idx], r[(other.edge_idx + 1) % r.size()]);
+            Point a = r.back();
+            for (Point b : r) {
+                if (hit(a, b)) return true;
+                a = b;
+            }
+            return false;
+        }
         const Ring& ra = ring_of(e.ring_id);
         const Ring& rb = ring_of(f.ring_id);
         const Point a0 = ra[e.edge_idx], a1 = ra[e.edge_idx + 1 == ra.size() ? 0 : e.edge_idx + 1];
         const Point b0 = rb[f.edge_idx], b1 = rb[f.edge_idx + 1 == rb.size() ? 0 : f.edge_idx + 1];
-        return segs_touch_in_box(a0, a1, b0, b1);
+        if (segs_touch_in_box(a0, a1, b0, b1)) return true;
+        // A thin tip can pass KiCad's approximate collinearity test
+        // even when its sides do not touch. Leave the exterior probes
+        // to split(), with the other copper present. Check both orders
+        // because equal lengths use the first edge as the reference.
+        return e.ring_id == 0 && f.ring_id == 0 &&
+               ((collinear(a0, a1, b0, b1) && waist_overlap(a0, a1, b0, b1)) ||
+                (collinear(b0, b1, a0, a1) && waist_overlap(b0, b1, a0, a1)));
     };
     auto adjacent_same_ring = [&](const Seg& e, const Seg& f) {
         if (e.ring_id != f.ring_id) return false;
@@ -1671,7 +1758,10 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
                 while (it != begin) {
                     --it;
                     if (it->max_before < tp.x0) break;
-                    if (it->b0 != k || it->x1 < tp.x0 || tp.y0 > it->y1 || it->y0 > tp.y1) continue;
+                    // Test the first common bin. The short entry can start before the tall edge.
+                    if (std::max<std::size_t>(b0, it->b0) != k || it->x1 < tp.x0 ||
+                        tp.y0 > it->y1 || it->y0 > tp.y1)
+                        continue;
                     if (adjacent_same_ring(tp, *it)) continue;
                     if (segs_conflict(tp, *it)) return false;
                 }
@@ -1680,16 +1770,25 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     }
 
     // Verify no removed bridge crosses or touches any non-bridge edge in its open interior.
-    auto bridge_hits_seg = [&](const Bridge& br, const Seg& s) {
-        if (s.y0 > br.y || s.y1 < br.y || s.x1 <= br.x0 || s.x0 >= br.x1) return false;
-        const Ring& rg = ring_of(s.ring_id);
-        const Point a = rg[s.edge_idx], b = rg[s.edge_idx + 1 == rg.size() ? 0 : s.edge_idx + 1];
+    auto bridge_hits_edge = [](const Bridge& br, Point a, Point b) {
+        if (std::min(a.y, b.y) > br.y || std::max(a.y, b.y) < br.y) return false;
         if (a.y == br.y && b.y == br.y) return std::max(a.x, b.x) > br.x0 && std::min(a.x, b.x) < br.x1;
         if (a.y == br.y) return a.x > br.x0 && a.x < br.x1;
         if (b.y == br.y) return b.x > br.x0 && b.x < br.x1;
         const int o1 = orient64(a, b, {br.x0, br.y});
         const int o2 = orient64(a, b, {br.x1, br.y});
         return o1 != 0 && o2 != 0 && o1 != o2;
+    };
+    auto bridge_hits_seg = [&](const Bridge& br, const Seg& s) {
+        if (s.y0 > br.y || s.y1 < br.y || s.x1 <= br.x0 || s.x0 >= br.x1) return false;
+        const Ring& rg = ring_of(s.ring_id);
+        if (s.edge_idx != whole) return bridge_hits_edge(br, rg[s.edge_idx], rg[(s.edge_idx + 1) % rg.size()]);
+        Point a = rg.back();
+        for (Point b : rg) {
+            if (bridge_hits_edge(br, a, b)) return true;
+            a = b;
+        }
+        return false;
     };
     auto scan_bridge = [&](const Bridge& br, const Seg* begin, const Seg* end) {
         const Seg* it = std::lower_bound(begin, end, br.x1,

@@ -1,5 +1,66 @@
 # Benchmarks
 
+## Copper sliver checks after the second change on 2027-01-01
+
+We compared the second change with `61c6fa0` on ub-5. We used the
+same Release build options, tools and public boards as in the first
+test below. All three input hashes matched the original budget.
+
+| Board | Instructions at `61c6fa0` | Instructions after | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 603,394,447 | 603,385,584 | −0.0015% | −17.30% |
+| vme-wren | 7,860,192,227 | 7,625,465,828 | −2.99% | +16.13% |
+| jetson-agx-thor-baseboard | 5,903,335,962 | 5,873,404,812 | −0.51% | −3.45% |
+
+**vme-wren still fails the 2% gate.** The count fell by 234,726,399
+instructions. It exceeds the limit of 6,697,723,455 by 927,742,373.
+The two changes together reduced the count by 13.41% from `3826c8b`.
+
+We timed the zone stage on the shared host. We ran each build ten
+times per thread count and reversed the order after each pair.
+With all checks on, the median fell from 459 to 440 ms with one
+thread and from 255 to 251 ms with eight threads. With only the
+sliver check on, it fell from 174 to 157 ms with one thread and
+from 179 to 161 ms with eight threads.
+
+The checker now tests a disc around a small copper item before it
+compares the edges of the item with the edges of a hole. During fill
+verification, it can also index a small hole as one box. The two
+functions below include calls from the sliver and width checks.
+
+| Function on vme-wren | Instructions at `61c6fa0` | Instructions after |
+|---|---:|---:|
+| `ActivePlane::inside_hole` | 225,167,655 | 84,548,610 |
+| `try_unfracture` | 399,853,344 | 308,057,226 |
+
+The sliver check used 1,812,399,813 instructions, including
+1,501,649,234 in `simplify_cached`. The cost of the two functions in
+the table is less than the remaining excess. A change to these two
+functions alone cannot bring the full check below the limit.
+
+We compared all 62 copper layers of the 13 demos with the full union.
+On RoyalBlue54L-Feather, the first change kept two vertices at a narrow
+tip that the full union removed. The second change sends possible
+exterior waists on the outer contour through the usual split test.
+All 90,284 outer contours now match in vertex order and coordinates
+after we sort the contours. All 36,767 holes match in shape and direction.
+One hole on video starts two vertices later. The sliver check uses
+only the outer contours. On vme-wren all 50,024 outer contours and
+22,079 holes match, including the first vertex of each ring.
+
+On the 487 fixtures, the two union methods agreed on all 1,159 layers
+that they could process. Seven layers remained unchecked. All demo
+layers ran. The reports still marked 50 fixtures and five demos
+incomplete. On vme-wren the reason was an ambiguous `fromTo()` path.
+
+KiCad 10.0.9 and HyperDRC matched 11,502 findings, including 33 copper
+slivers. There were no missed or extra findings and no differences in
+severity in scope. KiCad's limits prevented comparison of 580 more
+findings. All 200 fixed seeds and 313 saved seeds passed. Five saved
+seeds needed KiCad reruns. The 1,374 Linux reports matched `61c6fa0`.
+The demo reports also matched with one and eight threads in both modes.
+These comparisons exclude the run fields.
+
 ## Copper sliver checks on 2027-01-01
 
 We restored the instruction budgets from `95afe2b` and kept the 2% limit.

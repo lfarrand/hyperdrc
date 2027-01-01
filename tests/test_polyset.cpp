@@ -755,6 +755,84 @@ TEST_CASE("A track can meet a diagonal hole edge at either end or along its clos
     }
 }
 
+TEST_CASE("A plane with a narrow copper tip still needs the exterior waist test", "[polyset][sliver]") {
+    // The two long sides do not touch. KiCad treats them as collinear.
+    // The probes 10 nm from their midpoint both land outside the plane.
+    Ring plane{{0, 0}, {100000, 0}, {100000, 100000}, {50004, 100000},
+               {49647, 101429}, {49643, 101428}, {50000, 100000}, {0, 100000}, {0, 50000}};
+    Ring hole = ngon(50000, 50000, 10000, 64, false);
+    std::rotate(hole.begin(), hole.begin() + 32, hole.end());
+    plane.insert(plane.end(), hole.begin(), hole.end());
+    plane.push_back(hole.front());
+    plane.push_back({0, 50000});
+    const PolySet in{{plane, {}}};
+    const auto expected = simplify(in);
+    REQUIRE(expected.size() == 1);
+    REQUIRE(std::ranges::find(expected[0].outline, Point{49647, 101429}) == expected[0].outline.end());
+    PlaneCache cache(1);
+    CHECK(simplify_cached(in, &cache, {0}) == expected);
+}
+
+TEST_CASE("A disc inside a hole must clear every edge of the hole", "[polyset][sliver]") {
+    // The nearest point on the sloping side is (30000, 40000).
+    // Check an exact tangent and a 1 nm change on either side.
+    const Ring hole{{-100000, -100000}, {-100000, 137500}, {150000, -50000}, {150000, -100000}};
+    const Ring plane = make_fractured_plane(ngon(0, 0, 5000000, 80), {hole});
+    for (int delta : {-1, 0, 1}) {
+        CAPTURE(delta);
+        const Ring island{{30000, 40000 + delta}, {-40000 - delta, 30000},
+                          {-30000, -40000 - delta}, {40000 + delta, -30000}};
+        const PolySet in{{plane, {}}, {island, {}}};
+        PlaneCache cache(1);
+        auto actual = simplify_cached(in, &cache, {0});
+        REQUIRE(cache.slots[0].plane);
+        auto expected = simplify(in);
+        std::ranges::sort(actual, {}, &Region::outline);
+        std::ranges::sort(expected, {}, &Region::outline);
+        CHECK(actual == expected);
+    }
+}
+
+TEST_CASE("A plane must have separate holes and clear bridges", "[polyset]") {
+    // Use explicit bridges so that the test can supply invalid contours.
+    Ring plane;
+    for (int i = 0; i < 64; ++i) plane.push_back({i * 25000, 0});
+    plane.insert(plane.end(), {{1600000, 0}, {1600000, 1600000}, {0, 1600000}});
+    auto hole = [&](int x, int y) {
+        plane.insert(plane.end(), {{0, y}, {x - 100000, y}, {x, y + 100000}, {x + 100000, y},
+                                   {x, y - 100000}, {x - 100000, y}, {0, y}});
+    };
+    bool valid = false;
+    SECTION("Two holes have overlapping boxes and separate edges") {
+        hole(950000, 750000);
+        hole(800000, 600000);
+        valid = true;
+    }
+    SECTION("Two holes touch on diagonal edges") {
+        hole(900000, 700000);
+        hole(800000, 600000);
+    }
+    SECTION("A star makes two clockwise turns about its centre") {
+        plane.insert(plane.end(), {{0, 600000}, {700000, 600000}, {881000, 659000},
+                                   {769000, 505000}, {769000, 695000}, {881000, 541000},
+                                   {700000, 600000}, {0, 600000}});
+    }
+    SECTION("A bridge crosses a separate hole") {
+        hole(1200000, 650000);
+        hole(800000, 600000);
+    }
+    SECTION("A hole starts one strip before both long edges of a notch") {
+        plane.insert(plane.end() - 1, {{800000, 650000}, {750000, 1600000}});
+        hole(800000, 600000);
+    }
+    const PolySet in{{plane, {}}};
+    PlaneCache cache(1);
+    auto actual = simplify_cached(in, &cache, {0});
+    REQUIRE(cache.slots[0].tried);
+    CHECK(static_cast<bool>(cache.slots[0].plane) == valid);
+    CHECK(actual == simplify(in));
+}
+
 TEST_CASE("A copper island in a plane hole keeps its sliver until copper covers the tip", "[polyset][sliver]") {
     const Ring island = make_fractured_plane(pointed(500000, 90000), {ngon(-500000, 0, 50000, 64, false)});
     struct Case { int right; bool track; bool tip; };
