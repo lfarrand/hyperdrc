@@ -25,11 +25,11 @@ on:
 permissions:
   contents: read
   issues: write
-# One group for each pull request: with one group for all runs, a push to one pull request
-# cancels the pending run of a different one.
+# One group for each pull request, cancelling superseded runs on new pushes to the same PR.
+# Runs of different pull requests, and scheduled or manual runs on main, never cancel each other.
 concurrency:
   group: parity-nightly-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   fuzz:
     runs-on: ubuntu-24.04

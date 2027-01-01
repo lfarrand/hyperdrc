@@ -162,9 +162,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("python3 tools/kicad_version.py", nightly)
         code = "\n".join(line for line in nightly.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotIn("add-apt-repository", code)
-        # Runs of different pull requests do not cancel each other.
+        # One group per pull request cancels superseded PR pushes; main/scheduled runs never cancel.
         self.assertIn("\nconcurrency:\n  group: parity-nightly-${{ github.event_name == 'pull_request' && "
-                      "github.event.pull_request.number || 'main' }}\n  cancel-in-progress: false\n", code)
+                      "github.event.pull_request.number || 'main' }}\n"
+                      "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", code)
 
     def test_the_weekly_corpus_run_installs_the_same_kicad(self):
         with open(os.path.join(ROOT, ".github", "workflows", "corpus-weekly.yml"), encoding="utf-8") as f:
@@ -178,9 +179,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("python3 tools/kicad_version.py", weekly)
         code = "\n".join(line for line in weekly.splitlines() if not line.lstrip().startswith("#"))
         self.assertNotIn("add-apt-repository", code)
-        # Runs of different pull requests do not cancel each other.
+        # One group per pull request cancels superseded PR pushes; main/scheduled runs never cancel.
         self.assertIn("\nconcurrency:\n  group: corpus-weekly-${{ github.event_name == 'pull_request' && "
-                      "github.event.pull_request.number || 'main' }}\n  cancel-in-progress: false\n", code)
+                      "github.event.pull_request.number || 'main' }}\n"
+                      "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", code)
 
     def test_ci_triggers_and_concurrency(self):
         self.assertNotIn("on: [push, pull_request]", self.code)
@@ -194,6 +196,24 @@ class WorkflowTests(unittest.TestCase):
             "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
             self.code,
         )
+
+    def test_every_pull_request_workflow_cancels_superseded_runs(self):
+        wf_dir = os.path.join(ROOT, ".github", "workflows")
+        checked = 0
+        for name in sorted(os.listdir(wf_dir)):
+            if not name.endswith((".yml", ".yaml")):
+                continue
+            with open(os.path.join(wf_dir, name), encoding="utf-8") as f:
+                code = "\n".join(line for line in f.read().splitlines() if not line.lstrip().startswith("#"))
+            if re.search(r"(^|\s)pull_request\b", code):
+                checked += 1
+                self.assertIn("\nconcurrency:\n  group: ", code, name)
+                self.assertTrue(
+                    "\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in code
+                    or "\n  cancel-in-progress: true\n" in code,
+                    name,
+                )
+        self.assertEqual(checked, 3)
 
 
 if __name__ == "__main__":
