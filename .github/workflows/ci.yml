@@ -89,7 +89,7 @@ jobs:
           python tools/platform_reports.py write --hyperdrc build-release/hyperdrc --out reports-release --jobs 4
           python tools/platform_reports.py write --hyperdrc build-lto/hyperdrc --out reports-lto --jobs 4
           python tools/platform_reports.py compare linux-x86-64:release=reports-release linux-x86-64:lto=reports-lto
-  coverage:
+  coverage-cpp:
     # A fixed release: tools/compared_coverage.json holds a number from its GCC, and the package
     # store has KiCad's demo boards for it.
     runs-on: ubuntu-24.04
@@ -101,7 +101,7 @@ jobs:
         with:
           version: "10.0.9"
           packages: kicad kicad-demos
-      - run: pip install gcovr coverage jsonschema pyyaml  # SARIF and CI examples
+      - run: pip install gcovr
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DHD_COVERAGE=ON
       - run: cmake --build build --parallel 4
       - run: ctest --test-dir build --output-on-failure -E python
@@ -115,6 +115,25 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/compared_coverage.py --build build --json compared-coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the lines that no compared board runs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compared-coverage
+          path: compared-coverage.json
+  coverage-python:
+    # Use the release CLI for integration tests. Only Python needs counters here.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install KiCad and its demo boards
+        uses: lfarrand/kicad-packages@ae141b87213936c3b8d472889a5ad0f48c2a652a
+        with:
+          version: "10.0.9"
+          packages: kicad kicad-demos
+      - run: pip install coverage jsonschema pyyaml
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DHD_BUILD_TESTS=OFF
+      - run: cmake --build build --target hyperdrc --parallel 4
       - name: Python coverage (>= 90%)
         env:
           HD_BIN: build/hyperdrc
@@ -125,12 +144,17 @@ jobs:
           for script in tests/kicad/*.py; do
             python3 -m coverage report --include="$script" --fail-under=90
           done
-      - name: Keep the lines that no compared board runs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: compared-coverage
-          path: compared-coverage.json
+  coverage:
+    # Preserve the required check name and fail closed on a skipped dependency.
+    needs: [coverage-cpp, coverage-python]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both coverage jobs
+        shell: bash
+        run: |
+          test "${{ needs.coverage-cpp.result }}" = success
+          test "${{ needs.coverage-python.result }}" = success
   outline-fonts:
     # Optional FreeType, HarfBuzz and Fontconfig build (-DHD_OUTLINE_FONTS=ON).
     # Keeps all default CI jobs independent of font libraries while compiling,
