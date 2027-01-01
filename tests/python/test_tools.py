@@ -214,6 +214,17 @@ class ScanTests(unittest.TestCase):
         warning["violations"][0]["severity"] = "warning"
         self.assertEqual(bench.compare_reports(warning, ours, scope)["severity_diff"], 1)
 
+        # The first pair must move to gvf so that gt can claim gvt.
+        kicad = report("gv", "gt")
+        kicad["violations"][0].update(excluded=True, comment="intentional bridge")
+        for exclusion, expected in (({}, 1), ({"excluded": True, "comment": "intentional bridge"}, 0),
+                                    ({"excluded": True, "comment": "different reason"}, 1)):
+            with self.subTest(exclusion=exclusion):
+                ours = report("gvt", "gvf")
+                ours["violations"][1].update(exclusion)
+                result = bench.compare_reports(kicad, ours, scope)
+                self.assertEqual((result["both"], result["severity_diff"]), (2, expected))
+
     def test_board_comments(self):
         text = ('# unmatched ( "\n(kicad_pcb (net 1 "A#1")\n'
                 '\t # (segment (uuid hidden))\r\n(via (uuid real)))\n# end')

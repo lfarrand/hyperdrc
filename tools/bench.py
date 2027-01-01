@@ -3046,7 +3046,7 @@ def mask_witnesses(kicad, ours, findings, severity):
         ids = tuple(i["uuid"] for i in v["items"])
         key = (kind, tuple(sorted(ids)))
         if ids in choices and key in findings:
-            rows.append((key, v["severity"], choices[ids]))
+            rows.append((key, severity_label(v), choices[ids]))
     # Reassign an earlier match if a later witness has only one choice.
     matched = {}
 
