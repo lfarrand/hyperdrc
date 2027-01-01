@@ -499,7 +499,10 @@ drawings before footprint drawings. A rounded rectangle starts with
 the closing arc when it has one. KiCad indexes each Bézier chord
 separately. The first chord within the copper edge search distance
 selects the whole curve for the silk check. See `silk_curve_order` and
-`silk_curve_footprint`.
+`silk_curve_footprint`. Compile the checker and its callers with floating-point
+contraction off. A fused multiply-add can change a tie in the edge tree
+and select an arc instead of the curve. The linker can use the copy of
+the inline tree code from either the checker or its caller.
 
 A `solder_mask_expansion` rule can use drawings on user layers to increase the
 search distance. A `silk_clearance` rule can select fabrication lines. An
