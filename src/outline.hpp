@@ -8,6 +8,7 @@
 // only its answer.
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,8 @@ struct OutlineResult {
     // When requested for silk clipping, the board outlines followed by their holes.
     std::vector<std::vector<Vec>> rings;
     std::size_t outer_count = 0;
+    // Present when footprint holes were subtracted for the silk check.
+    std::optional<PolySet> clipped;
     bool build_failed = false;    // A failed polygon build can still leave contours with holes.
     bool no_outline = false;      // nothing on Edge.Cuts: the finding is about the board
     std::vector<std::string> not_checked;  // parts of the test not evaluated, and why

@@ -514,10 +514,13 @@ margins and records when the board margin applies. The full library reader
 keeps all lines.
 
 KiCad filters silkscreen pairs by contact with the board only if the board
-has an outline. A single chord of a small arc encloses no area. A closed
+has an outline. A single chord of a small arc encloses no area. A rectangle
+keeps all four sides even when its diagonal is below the join tolerance
+(`silk_tiny_rect`). A closed
 footprint contour with a pad outside it is a cutout. By itself it leaves
 no board area. If another footprint supplies the board, the cutout still
-removes material. KiCad joins board edges up to 10 µm apart. A 5 µm gap
+removes material. A disjoint cutout adds no board material outside that
+outline (`silk_external_cutout`). KiCad joins board edges up to 10 µm apart. A 5 µm gap
 in the board still leaves a hole from the footprint. For a gap over 1 µm,
 the outline builder checks the join. The end of a rotated arc can differ
 by 2 nm between the outline and the collision shape. That difference can

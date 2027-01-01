@@ -3241,6 +3241,18 @@
         "clearance/error": 1
       }
     },
+    "silk_tiny_rect": {
+      "why": "Seed 104097088. A 300 nm square is too small for a valid outline but still clips the silk and mask contacts outside it.",
+      "kicad": {
+        "invalid_outline/error": 1
+      }
+    },
+    "silk_external_cutout": {
+      "why": "Seed 104097872. A footprint circle with an outside pad is a cutout. Only the silk pair on the separate board overlaps.",
+      "kicad": {
+        "silk_overlap/warning": 1
+      }
+    },
     "silk_tiny_arc": {
       "why": "Seed 5457. The only arc on Edge.Cuts reduces to a single chord. KiCad reports the invalid outline and still checks the silk pairs.",
       "kicad": {

@@ -346,6 +346,17 @@ struct Built {
     bool ok = false;
     std::size_t outlines = 0;
     std::vector<Chain> rings;       // the outlines and holes
+    std::vector<std::size_t> owners;  // outer ring index for each hole
+
+    void append_to(PolySet& regions) const {
+        const auto base = regions.size();
+        for (std::size_t i = 0; i < rings.size(); ++i) {
+            auto& ring = i < outlines ? regions.emplace_back().outline
+                                      : regions[base + owners[i - outlines]].holes.emplace_back();
+            for (P p : rings[i].points())
+                ring.push_back({static_cast<std::int32_t>(p.x), static_cast<std::int32_t>(p.y)});
+        }
+    }
 };
 
 class OutlineTest {
@@ -739,17 +750,25 @@ private:
                 chain.set_closed();
             };
             for (const auto& region : outlines) add(region.outline);
-            for (const auto& region : outlines)
-                for (const auto& hole : region.holes) add(hole);
+            for (std::size_t i = 0; i < outlines.size(); ++i)
+                for (const auto& hole : outlines[i].holes) {
+                    add(hole);
+                    built.owners.push_back(i);
+                }
             return;
         }
-        for (std::size_t i = 0; i < n; ++i)
-            if (keep[i]) built.rings.push_back(std::move(contours[i]));
+        std::vector<std::size_t> outer_index(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!keep[i]) continue;
+            outer_index[i] = built.rings.size();
+            built.rings.push_back(std::move(contours[i]));
+        }
         for (std::size_t i = 0; i < n; ++i) {
             if (parents[i].size() % 2 != 1) continue;
             for (const std::size_t p : parents[i])
                 if (parents[p].size() == parents[i].size() - 1) {
                     built.rings.push_back(std::move(contours[i]));
+                    built.owners.push_back(outer_index[p]);
                     break;
                 }
         }
@@ -793,6 +812,7 @@ private:
         // 50 um, which can change whether a curved contour crosses itself.
         const int error = collect_rings ? max_error_ : kBuildError;
         bool success = false;
+        PolySet cutouts;
         std::vector<int> rest;
         for (std::size_t i = 0; i < shapes_.size();) {
             std::size_t end = i;
@@ -805,13 +825,30 @@ private:
                 success = b.ok;
                 // A footprint's closed outline is a cutout, and no part of the board's, when a
                 // pad lies outside it or it has several.
-                if (success && (b.outlines > 1 || copper_outside(fp, b))) continue;
+                if (success && (b.outlines > 1 || copper_outside(fp, b))) {
+                    if (collect_rings) b.append_to(cutouts);
+                    continue;
+                }
             }
             rest.insert(rest.end(), own.begin(), own.end());
         }
-        if (rest.empty()) return success;
+        if (rest.empty()) {
+            if (!cutouts.empty()) out_.clipped.emplace();
+            return success;
+        }
         const Built b = convert(rest, true, error);
         if (collect_rings) {
+            // BuildBoardPolygonOutlines subtracts even disjoint footprint
+            // cutouts. They never create board material of their own.
+            if (!cutouts.empty()) {
+                PolySet board;
+                b.append_to(board);
+                try {
+                    out_.clipped = polyset::combine(polyset::Op::Difference, board, polyset::simplify(std::move(cutouts)));
+                } catch (const std::runtime_error&) {
+                    throw ks::Unsupported{"footprint cutouts that could not be subtracted"};
+                }
+            }
             out_.outer_count = b.outlines;
             for (const auto& c : b.rings) {
                 auto& ring = out_.rings.emplace_back();

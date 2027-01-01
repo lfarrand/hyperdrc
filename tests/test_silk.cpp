@@ -1465,6 +1465,25 @@ TEST_CASE("The reader skips unused technical drawings and retains local margins"
     CHECK_THROWS_AS(run_drc(simple, r), std::logic_error);
 }
 
+TEST_CASE("Silk clipping keeps a tiny rectangle and subtracts an external footprint hole", "[silk]") {
+    Rules rules;
+    rules.silk_clearance = 150000;
+    const auto tiny = read_board(fixture("silk_tiny_rect.kicad_pcb"));
+    const auto counts = count_by_type(run_drc(tiny, rules));
+    CHECK(counts.at(vt::kInvalidOutline) == 1);
+    CHECK_FALSE(counts.contains(vt::kSilkOverlap));
+    CHECK_FALSE(counts.contains(vt::kSilkMask));
+
+    auto text = fixture("silk_external_cutout.kicad_pcb");
+    const auto result = check_sample(read_board(text), rules);
+    REQUIRE(count_by_type(result).at(vt::kSilkOverlap) == 1);
+    for (const auto& v : result.violations)
+        if (v.type == vt::kSilkOverlap) CHECK(v.pos.x > 15000000);
+    // With the pad inside, the circle is a second board and both pairs count.
+    text.replace(text.find("(at 5 0 0)"), 10, "(at 0 0 0)");
+    CHECK(count_by_type(check_sample(read_board(text), rules)).at(vt::kSilkOverlap) == 2);
+}
+
 TEST_CASE("silk pairs still count when the edges enclose no board material", "[silk]") {
     for (const auto* name : {"silk_tiny_arc.kicad_pcb", "silk_footprint_hole.kicad_pcb"}) {
         CAPTURE(name);

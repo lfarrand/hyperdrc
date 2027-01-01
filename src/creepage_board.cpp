@@ -579,7 +579,17 @@ CreepBody creep_body(const Board& b, double max_error, BodyOptions options) {
         while (true) {
             const Vec end = l.runs.back().b;
             const double gap = length(end - start);
-            if (l.runs.size() > 1 && gap <= join) {
+            // KiCad processes a closed graphic whole. A tiny rectangle
+            // can come within the silk join tolerance after only two sides.
+            bool more_sides = false;
+            if (silk && l.runs.size() > 1 && gap > 0 && gap <= join) {
+                for (std::size_t j = i + 1; j < n; ++j)
+                    if (!used[j] && b.edges[j].item == item) {
+                        more_sides = true;
+                        break;
+                    }
+            }
+            if (l.runs.size() > 1 && gap <= join && !more_sides) {
                 if (gap > kJoin) body.wide_join = true;
                 closed = true;
                 break;

@@ -840,9 +840,19 @@
     "cause": "The cuts in the pad outline add vertices before rotation. D101 has one sliver on F.Cu. See sliver_pad_holes."
   },
   {
+    "seed": 104097088,
+    "date": "2027-01-01",
+    "cause": "KiCad retains all four sides of a tiny closed rectangle for silk clipping. See silk_tiny_rect."
+  },
+  {
     "seed": 104097207,
     "date": "2027-01-01",
     "cause": "KiCad uses the F.Cu corner ratio of 0.0144 on the chamfered pad. Its annular width is 109952 nm. See annular_front_ratio."
+  },
+  {
+    "seed": 104097872,
+    "date": "2027-01-01",
+    "cause": "KiCad subtracts footprint holes even outside the board. See silk_external_cutout."
   },
   {
     "seed": 104099124,

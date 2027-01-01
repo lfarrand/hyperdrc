@@ -8841,26 +8841,37 @@ struct Checker {
         for (const auto& edge : board.edges)
             if (edge.margin_layer < 0) edges.edges.push_back(edge);
         auto body = creep_body(edges, rules.max_error, {.silk = true});
-        // A closed footprint contour can be a cutout with no board around it.
-        // BuildBoardPolygonOutlines subtracts such holes from an empty set.
-        const bool footprints_only = !board.outline.empty() && std::all_of(board.outline.begin(), board.outline.end(),
+        std::vector<std::size_t> cutout_owners;
+        const bool footprint_edges = std::any_of(board.outline.begin(), board.outline.end(),
             [](const auto& edge) { return edge.footprint >= 0; });
-        if (body.open_pieces || body.wide_join || footprints_only) {
+        if (body.open_pieces || body.wide_join || footprint_edges) {
             // A placed arc can end a few nm from the point the outline
             // builder uses. At the 10 um limit, let that builder decide
             // whether a gap leaves the whole board open.
             auto joined = check_outline(board, static_cast<int>(rules.max_error), true);
-            if (!joined.not_checked.empty() && (!parts.outline || rules.severity(vt::kInvalidOutline) == "ignore"))
-                result.outline_not_checked = std::move(joined.not_checked);
+            if (!joined.not_checked.empty()) result.outline_not_checked = std::move(joined.not_checked);
             // GetBoardPolygonOutlines simplifies away a chain of only two
             // points, for example the single chord of a very small arc.
             std::erase_if(joined.rings, [](const auto& ring) { return ring.size() < 3; });
-            // The outline test omits footprint cutouts. Keep the closed
-            // contours and their holes when a footprint supplies the board.
-            if (body.open_pieces || joined.rings.empty()) body.outlines = std::move(joined.rings);
+            if (joined.clipped) {
+                body.outlines.clear();
+                body.holes.clear();
+                auto add = [&](const polyset::Ring& ring) {
+                    auto& points = body.outlines.emplace_back();
+                    for (auto p : ring) points.push_back({double(p.x), double(p.y)});
+                };
+                for (const auto& region : *joined.clipped) add(region.outline);
+                for (std::size_t i = 0; i < joined.clipped->size(); ++i)
+                    for (const auto& hole : (*joined.clipped)[i].holes) {
+                        cutout_owners.push_back(i);
+                        add(hole);
+                    }
+            } else if (body.open_pieces || joined.rings.empty()) {
+                body.outlines = std::move(joined.rings);
+                body.holes.clear();
+            }
         }
-        std::vector<std::size_t> cutout_owners;
-        if (!body.open_pieces && !body.outlines.empty()) {
+        if (!body.holes.empty()) {
             const auto count = body.outlines.size();
             for (std::size_t i = 0; i < count; ++i) {
                 for (auto& h : body.holes[i]) {
@@ -10265,7 +10276,8 @@ void outline_checks(const Board& board, const Rules& rules, std::vector<Violatio
     };
     if (rules.severity(vt::kInvalidOutline) != "ignore") {
         OutlineResult r = check_outline(board, static_cast<int>(rules.max_error));
-        not_checked = std::move(r.not_checked);
+        for (const auto& note : r.not_checked)
+            if (std::find(not_checked.begin(), not_checked.end(), note) == not_checked.end()) not_checked.push_back(note);
         for (OutlineFault& f : r.faults) {
             if (f.gap >= 0) {
                 char gap[48];

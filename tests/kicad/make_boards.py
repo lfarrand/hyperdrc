@@ -5591,6 +5591,28 @@ def silk_nested_fp():
     return b
 
 
+def silk_tiny_rect():
+    """The rectangle encloses board material even below the outline join tolerance."""
+    b = Board("silk_tiny_rect", rules={"min_silk_clearance": 0.15}).outline(25, 5, 25.0003, 5.0003)
+    b.raw(f'(gr_text "I" (at 5 6) (layer "F.SilkS") (uuid "{b.uuid()}") (effects (font (size 1 1))))')
+    for layer in ("F.Mask", "F.SilkS"):
+        b.raw(f'(gr_line (start 4 6) (end 6 6) (stroke (width 0.1) (type solid)) (layer "{layer}") (uuid "{b.uuid()}"))')
+    return b
+
+
+def silk_external_cutout():
+    """A footprint hole outside the board cannot support a silk pair."""
+    b = Board("silk_external_cutout", rules={"min_silk_clearance": 0.15}).outline(15, 2, 25, 12)
+    b.footprint("H1", 5, 6, 0, [("1", "smd", "circle", (5, 0), 0, '(size 1 1) (layers "F.Cu")')],
+                extra=f'(fp_circle (center 0 0) (end 2 0) (stroke (width 0.05) (type solid)) '
+                      f'(fill no) (layer "Edge.Cuts") (uuid "{b.uuid()}"))')
+    for x in (5, 20):
+        b.raw(f'(gr_text "I" (at {x} 6) (layer "F.SilkS") (uuid "{b.uuid()}") (effects (font (size 1 1))))')
+        b.raw(f'(gr_line (start {x-1} 6) (end {x+1} 6) (stroke (width 0.1) (type solid)) '
+              f'(layer "F.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
 def silk_tiny_arc():
     return silk_without_area("silk_tiny_arc", False)
 
@@ -10387,7 +10409,7 @@ BOARDS = ARC_BOARDS + [
     disabled_turned_box, disabled_box_lines, creep_arc_slot_wall, outline_markup, outline_dimension_label,
     arc_pad_slice, mask_bored_pad, mask_both_faces, mask_tertiary_via, mask_disabled_via, creep_groove_arc_wall, silk_mask_round_rect,
     silk_corner_arc, silk_corner_line, disabled_knockout, silk_joined_outline, outline_cutouts, courtyard_strip, silk_open_outline, silk_knockout, silk_edges, silk_mask_ignored, silk,
-    silk_footprint_hole, silk_nested_fp, silk_tiny_arc, graphic_tie_ring, mask_bored_via,
+    silk_footprint_hole, silk_nested_fp, silk_tiny_rect, silk_external_cutout, silk_tiny_arc, graphic_tie_ring, mask_bored_via,
     silk_area_bounds, mask_inset_shapes, mask_arc_pads, silk_circle_inside, silk_cutout, silk_cutout_link, silk_unjoined_cutout,
     creep_bored_box, creep_unflashed_hole, creep_table_labels,
     silk_healed, silk_dimensions, silk_mask_curves, silk_custom_arcs, silk_custom_bezier, silk_healed_1nm, silk_ignore_fallback,
