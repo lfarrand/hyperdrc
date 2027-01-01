@@ -2291,3 +2291,46 @@ TEST_CASE("cli: KiCad 11 generated tables on disabled copper or Edge.Cuts make t
         }
     }
 }
+
+TEST_CASE("cli: KiCad 11 generated documentation tables run text and disallow-text checks", "[cli][kicad11]") {
+    const std::string pcb = R"PCB((kicad_pcb (version 20261031) (generator pcbnew)
+        (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) (44 "Edge.Cuts" user) (49 "F.Fab" user))
+        (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1)) (layer "Edge.Cuts"))
+        (drill_chart (uuid "00000000-0000-0000-0000-0000000000dc") (layer "F.Fab")
+            (cells (table_cell "small" (at 5 5) (layer "F.Fab") (effects (font (size 0.1 0.1) (thickness 0.05))))))
+        (stackup_table (uuid "00000000-0000-0000-0000-000000000057") (layer "F.SilkS")
+            (cells (table_cell "tiny" (at 10 10) (layer "F.SilkS") (effects (font (size 0.1 0.1) (thickness 0.05)))))))
+    )PCB";
+    const auto dru = hd::test::write_tmp("gen_table_checks.kicad_dru",
+                                         "(version 1)\n"
+                                         "(rule fab_height (layer \"F.Fab\") (constraint text_height (min 0.5mm)))\n"
+                                         "(rule no_text (layer \"F.Fab\") (condition \"A.Type == 'Table'\") (constraint disallow text))\n");
+    const auto full = run_stdin({"--input", "-", "--no-project", "--rules", dru.string(), "--report", "-"}, pcb);
+    CHECK(full.rc == kExitViolations);
+    CHECK_THAT(full.out, ContainsSubstring("\"text_height\": 2"));
+    CHECK_THAT(full.out, ContainsSubstring("\"items_not_allowed\": 1"));
+
+    const auto only_text = run_stdin({"--input", "-", "--no-project", "--rules", dru.string(), "--only", "text_height", "--report", "-"}, pcb);
+    CHECK_THAT(only_text.out, ContainsSubstring("\"text_height\": 2"));
+
+    const auto only_disallow = run_stdin({"--input", "-", "--no-project", "--rules", dru.string(), "--only", "items_not_allowed", "--report", "-"}, pcb);
+    CHECK(only_disallow.rc == kExitViolations);
+    CHECK_THAT(only_disallow.out, ContainsSubstring("\"items_not_allowed\": 1"));
+}
+
+TEST_CASE("cli: KiCad 11 footprint line endings count unchecked courtyards and net ties", "[cli][kicad11]") {
+    Pcb p(false);
+    p.edge_rect(0, 0, 20, 20);
+    p.raw(R"X(
+        (footprint "NT" (layer "F.Cu") (at 5 5) (net_tie_pad_groups "1,2")
+            (pad "1" smd rect (at -1 0) (size 0.5 0.5) (layers "F.Cu"))
+            (pad "2" smd rect (at 1 0) (size 0.5 0.5) (layers "F.Cu"))
+            (fp_line (start -1 0) (end 1 0) (stroke (width 0.2)) (start_shape arrow) (layer "F.Cu"))
+            (fp_line (start -2 -2) (end 2 2) (stroke (width 0.1)) (end_shape arrow) (layer "F.CrtYd")))
+    )X");
+    const auto r = run_stdin({"--input", "-", "--no-project", "--report", "-"}, p.str());
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.out, ContainsSubstring("\"courtyards_not_checked\": 1"));
+    CHECK_THAT(r.out, ContainsSubstring("\"net_ties_not_checked\": 1"));
+}

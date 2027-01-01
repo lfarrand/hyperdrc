@@ -668,7 +668,7 @@ public:
                     unread(h == "drill_chart" ? "drill charts" : "stackup tables", c.line, reads::kText);
                 } else if (const auto layer = unsupported_table_layer(c); !layer.empty()) {
                     unchecked(c.head() + " on " + layer + " not checked yet", c.line);
-                }
+                } else if (b_.read & reads::kText) read_table(c, true);
             } else if (h == "gr_text" || h == "gr_text_box") {
                 unread_physical(c);
                 read_text_layer(c);
@@ -693,19 +693,7 @@ public:
                         if (const auto* at = c.find("at")) g.geom.pts.push_back(point(*at));
                         b_.drawings.push_back(std::move(g));
                     } else if (h == "table") {
-                        const auto first = b_.texts.size();
-                        if (const auto* cells = c.find("cells"))
-                            for (const auto* cell : cells->find_all("table_cell")) read_text(*cell, -1, Placement{}, &c);
-                        if (drawings_) {
-                            Text table;
-                            table.kind = Text::Table;
-                            table.value = item_text_and_field(c).second;
-                            table.line = c.line;
-                            table.uuid = uuid_of(c);
-                            table.layer = drawing_layer(c, "F.Cu");
-                            if (first < b_.texts.size()) table.at = b_.texts[first].at;
-                            b_.extra_texts.push_back(std::move(table));
-                        }
+                        read_table(c, false);
                     }
                 }
             } else if (h == "footprint" || h == "module") read_footprint(c);
@@ -2569,6 +2557,28 @@ private:
         if (!on_copper(n) && !(n.head() == "table" && !n.find("layer"))) return;
         unread(std::string(owner) + n.head() + "s", n.line, reads::kText);
         skip_slivers_of(n, n.head() == "table");
+    }
+
+    void read_table(const SNode& c, bool record_uuid) {
+        if (record_uuid) add_other_uuid(uuid_of(c));
+        const auto first = b_.texts.size();
+        if (const auto* cells = c.find("cells"))
+            for (const auto* cell : cells->find_all("table_cell")) read_text(*cell, -1, Placement{}, &c);
+        if (drawings_) {
+            Text table;
+            table.kind = Text::Table;
+            table.value = item_text_and_field(c).second;
+            table.line = c.line;
+            table.uuid = uuid_of(c);
+            table.layer = drawing_layer(c, "F.Cu");
+            if (first < b_.texts.size()) table.at = b_.texts[first].at;
+            b_.extra_texts.push_back(std::move(table));
+        }
+    }
+
+    void mark_fp_unread(Footprint& fp, std::string_view layer) const {
+        if (layer == "F.CrtYd" || layer == "B.CrtYd") fp.courtyard_unread[layer == "B.CrtYd"] = true;
+        if (b_.layer_index(layer) >= 0) fp.tie_unread = true;
     }
 
     // A dimension is a PCB_TEXT even if the file gives no text style.
@@ -4494,12 +4504,12 @@ private:
                     b_.edge_texts.push_back({c.head(), text_position(c, &place), uuid_of(c), index, c.line, std::move(text), std::move(fld)});
                 }
             } else if (h == "fp_ellipse" || h == "fp_ellipse_arc") {
-                const auto layer = graphic_layer(c);
-                if (layer == "F.CrtYd" || layer == "B.CrtYd") fp.courtyard_unread[layer == "B.CrtYd"] = true;
-                if (b_.copper_index(layer) >= 0) fp.tie_unread = true;
+                mark_fp_unread(fp, graphic_layer(c));
             } else if (h.starts_with("fp_")) {
                 const auto layer = graphic_layer(c);
                 const int copper = b_.layer_index(layer);
+                const bool ended = line_ending(c);
+                if (ended) mark_fp_unread(fp, layer);
                 if (usable && copper < 0 && layer != "Edge.Cuts") {
                     if (layer == "Margin" && (b_.read & reads::kOutline)) {
                         edge_footprint_ = index;
@@ -4533,7 +4543,7 @@ private:
                         b_.outline.push_back(std::move(g));
                     }
                 } else if (layer == "F.CrtYd" || layer == "B.CrtYd") {
-                    if (b_.read & reads::kCourtyards) {
+                    if ((b_.read & reads::kCourtyards) && !ended) {
                         const int side = layer == "B.CrtYd" ? 1 : 0;
                         FpGraphic g = fp_graphic(c, place);
                         // Text on the layer is no part of the courtyard; what else is skipped is.

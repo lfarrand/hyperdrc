@@ -2055,6 +2055,41 @@ TEST_CASE("KiCad 11 unchecked features fail closed with notes", "[board][kicad11
         CHECK(has_note(b, "stackup tables on copper layers not checked yet"));
     }
 
+    SECTION("generated documentation tables feed text checks and disallow text") {
+        const std::string text = Pcb(false).raw(R"X(
+            (drill_chart (uuid "00000000-0000-0000-0000-0000000000dc") (layer "F.Fab")
+                (cells (table_cell "0.3" (at 1 1) (layer "F.Fab") (effects (font (size 0.1 0.1))))))
+            (stackup_table (uuid "00000000-0000-0000-0000-000000000057") (layer "B.Fab")
+                (cells (table_cell "F.Cu" (at 2 2) (layer "B.Fab") (effects (font (size 0.2 0.2))))))
+        )X").str();
+        const Board b = read_board(text, nullptr, 1, reads::kAll | reads::kDrawings);
+        CHECK(b.items_not_checked == 0);
+        REQUIRE(b.texts.size() == 2);
+        CHECK(b.texts[0].kind == Text::Cell);
+        CHECK(b.texts[0].height == Approx(100000.0));
+        CHECK(b.texts[1].kind == Text::Cell);
+        CHECK(b.texts[1].height == Approx(200000.0));
+        REQUIRE(b.extra_texts.size() == 2);
+        CHECK(b.extra_texts[0].kind == Text::Table);
+        CHECK(b.extra_texts[1].kind == Text::Table);
+        CHECK(b.other_uuids.size() == 2);
+    }
+
+    SECTION("footprint line endings mark courtyard and net-tie geometry unread") {
+        const Board b = k11(R"X(
+            (footprint "NT" (layer "F.Cu") (at 0 0) (net_tie_pad_groups "1,2")
+                (fp_line (start 0 0) (end 1 0) (stroke (width 0.2)) (start_shape arrow) (layer "F.Cu"))
+                (fp_line (start 0 0) (end 1 0) (stroke (width 0.1)) (end_shape arrow) (layer "F.CrtYd"))
+                (fp_line (start 0 0) (end 1 0) (stroke (width 0.1)) (start_shape arrow) (layer "B.CrtYd")))
+        )X");
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].tie_unread);
+        CHECK(b.footprints[0].courtyard_unread[0]);
+        CHECK(b.footprints[0].courtyard_unread[1]);
+        CHECK(b.footprints[0].courtyard[0].empty());
+        CHECK(b.footprints[0].courtyard[1].empty());
+    }
+
     SECTION("custom properties across board and footprint items") {
         const Board b = k11(R"X(
             (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net "A") (custom_property "k" "v"))
