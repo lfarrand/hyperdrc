@@ -544,10 +544,11 @@ std::optional<Hit> arc_collision(const CoreShape& a, const CoreShape& b, double 
     // omits the arc width and can change the answer away from a tie.
     const bool ring_test = first != second && !q.circle && kicad_ring_sweep(p.arc)
                            && length(p.arc.s - p.arc.e) < clearance + q.r;
-    // For a segment inside the limit, the last candidate that collides can
-    // give a different actual distance from the geometric minimum.
-    const bool segment_candidate = first != second && !q.circle && gap < clearance;
-    if (!(first && second) && !ring_test && !segment_candidate && !kicad_large_circle(p.arc.r) && std::abs(gap) > 4 && std::abs(gap - clearance) > 4)
+    // Inside the limit a segment can select the last colliding candidate.
+    // For a circle, sliceContainsPoint can reject the nearest endpoint
+    // when the rounded start angle plus the sweep falls short of it.
+    const bool candidate = first != second && gap < clearance;
+    if (!(first && second) && !ring_test && !candidate && !kicad_large_circle(p.arc.r) && std::abs(gap) > 4 && std::abs(gap - clearance) > 4)
         return std::nullopt;
     // A board can contain coordinates outside KiCad's range. Bound differences
     // before multiplying them. Large circles can still use the diameter test.

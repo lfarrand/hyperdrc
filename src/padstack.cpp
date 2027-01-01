@@ -136,8 +136,20 @@ private:
             const HoleShape h = build_pad_hole(p_.drill, p_.oblong, p_.at, p_.angle);
             b = segment_box(h.a, h.b, h.radius);
         }
-        for (const PadCopper& c : p_.copper)
-            b = {std::min(b.minx, c.box.minx), std::min(b.miny, c.box.miny), std::max(b.maxx, c.box.maxx), std::max(b.maxy, c.box.maxy)};
+        auto merge = [&](const BBox& box) {
+            b = {std::min(b.minx, box.minx), std::min(b.miny, box.miny), std::max(b.maxx, box.maxx), std::max(b.maxy, box.maxy)};
+        };
+        for (const PadCopper& c : p_.copper) {
+            merge(c.box);
+            // SHAPE_ARC::BBox rounds the radius and adds 1 nm beyond the
+            // rounded half width of a stroke. This can leave paste at a tie.
+            for (const PadPart& part : c.parts) {
+                if (!part.curved || part.radius == 0) continue;
+                Arc arc = part.geom;
+                arc.r = std::round(arc.r);
+                merge(arc_box(arc, std::round(part.radius) + 1));
+            }
+        }
         return {std::round(b.maxx - b.minx), std::round(b.maxy - b.miny)};
     }
 

@@ -1013,5 +1013,20 @@
     "seed": 2027019786,
     "date": "2027-01-01",
     "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D106 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027026818,
+    "date": "2027-01-01",
+    "cause": "KiCad rejects the nearest end of a copper arc when the angle sum rounds down. The geometric gap to the round pad gave an extra clearance finding. See arc_circle_ends."
+  },
+  {
+    "seed": 2027029362,
+    "date": "2027-01-01",
+    "cause": "The bounding box of a stroked arc extends 1 nm past its rounded half width. The smaller box gave an extra solder paste warning. See pad_arc_paste."
+  },
+  {
+    "seed": 2027029756,
+    "date": "2027-01-01",
+    "cause": "The inner annular width rule also checks the padstack entry on disabled In7.Cu. HyperDRC lost the layer identity and missed a 0.0699 mm ring. See annular_disabled."
   }
 ]

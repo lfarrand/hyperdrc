@@ -57,6 +57,12 @@
       "why": "Three items meet at a neck. The board minimum is smaller than the neck and the graphic rule is ignored.",
       "kicad": {}
     },
+    "annular_disabled": {
+      "why": "Seed 2027029756. The inner rule matches both the disabled In7.Cu and the enabled In1.Cu padstack entries. Both rings measure 0.0699 mm. The rule for In7.Cu alone has no enabled layer. Neither rule applies to B.Cu.",
+      "kicad": {
+        "annular_width/error": 2
+      }
+    },
     "annular_max": {
       "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits. Check the minimum and equality for centred pads, mixed shapes, slots, both offset directions and a 1 nm change in drill diameter.",
       "kicad": {
@@ -100,6 +106,12 @@
         "clearance/error": 1,
         "shorting_items/error": 2,
         "track_dangling/warning": 4
+      }
+    },
+    "arc_circle_ends": {
+      "why": "Seed 2027026818. Both round pads have the same gap to a drawn arc. KiCad rejects the end point at P1 when the sum of the start angle and sweep rounds down. It accepts the start point at P2 and reports a clearance of 0.1047 mm.",
+      "kicad": {
+        "clearance/error": 1
       }
     },
     "arc_rect_limits": {
@@ -2380,6 +2392,12 @@
         "track_dangling/warning": 2,
         "unconnected_items/error": 2,
         "via_dangling/warning": 1
+      }
+    },
+    "pad_arc_paste": {
+      "why": "Seed 2027029362. The extra 1 nm around the arc makes the custom pad 650001 nm high. A negative paste margin of 650000 nm leaves paste. Margins of 650001 and 650002 nm give warnings.",
+      "kicad": {
+        "padstack/warning": 2
       }
     },
     "pad_chords": {

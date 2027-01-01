@@ -1657,6 +1657,20 @@ def annular_sides():
     return b
 
 
+def annular_disabled():
+    """Seed 2027029756. An inner rule applies to In7.Cu when the board has other inner layers."""
+    b = Board("annular_disabled", inner=2, dru="""(version 1)
+(rule ring (layer inner) (constraint annular_width (min 0.35mm)))
+(rule unused (layer "In7.Cu") (constraint annular_width (min 0.5mm)))
+""").outline(0, 0, 30, 15)
+    for i, layer in enumerate(("In7.Cu", "In1.Cu", "B.Cu")):
+        body = ('(size 1.22 1.278574) (drill 1.194476) (layers "*.Cu" "*.Mask") '
+                f'(padstack (mode custom) (layer "{layer}" (shape trapezoid) '
+                '(size 0.334897 1.1) (rect_delta 0.099195 0)))')
+        b.footprint(f"J{i + 1}", 5 + 10 * i, 8, 0, [("1", "thru_hole", "rect", (0, 0), 90, body)])
+    return b
+
+
 def annular_odd():
     """The first column exceeds the maximum by 1 nm. The second is at the limit."""
     b = Board("annular_odd", dru="""(version 1)
@@ -2191,6 +2205,17 @@ def arc_rect_overlap():
         body = f'(size 1 1) (layers "F.Cu") (net {b.net("A")} "A")'
         b.footprint(f"C{i}", 5 + 8 * i, 8, 90 if i % 2 else 0,
                     [("1", "smd", "rect", (0.7 + gap, 0), 0, body)], extra=drawing)
+    return b
+
+
+def arc_circle_ends():
+    """Seed 2027026818. Place a round pad at the same gap past each end of a drawn arc."""
+    b = Board("arc_circle_ends").outline(0, 0, 30, 15)
+    for x, y, ref in [(8, 0.33853, "P1"), (22, -1.83853, "P2")]:
+        arc = ('(fp_arc (start -0.4 0.1) (mid -0.29 -1) (end -0.4 -1.6) '
+               f'(stroke (width 0.09) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+        body = f'(size 0.930828 0.930828) (layers "F.Cu") (net {b.net(ref)} "{ref}")'
+        b.footprint(ref, x, 8, 0, [("1", "smd", "circle", (0.166989, y), 0, body)], extra=arc)
     return b
 
 
@@ -2784,6 +2809,17 @@ def net_zero_ties():
         extra='(net_tie_pad_groups "1" "2")')
     b.exclusions.append(["hole_clearance|35500000|10000000|e6ab6300-fb79-58f2-928c-b2124f45171d|"
                          "8a7f9588-fca3-5ac8-a144-841bf9d041c7", "T4 drill clearance"])
+    return b
+
+
+def pad_arc_paste():
+    """Seed 2027029362. A stroked arc adds 1 nm to the height above the anchor."""
+    b = Board("pad_arc_paste").outline(0, 0, 30, 15)
+    for i, margin in enumerate(("0.65", "0.650001", "0.650002")):
+        body = ('(size 0.4 0.4) (layers "F.Cu" "F.Paste" "F.Mask") '
+                f'(solder_paste_margin -{margin}) (options (clearance outline) (anchor circle)) '
+                '(primitives (gr_arc (start 0 0) (mid 0.4 0.4) (end 0.8 0) (width 0.1)))')
+        b.footprint(f"P{i + 1}", 5 + 10 * i, 8, 0, [("1", "smd", "custom", (0, 0), 0, body)])
     return b
 
 
@@ -8463,15 +8499,15 @@ BOARDS = ARC_BOARDS + [
     graphic_chain_limits, npth_via_clearance,
     zone_ties, zone_vertex, lengths, skews, from_to, from_to_cap, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
-    padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
+    padstacks, footprint_faults, pad_rules, pad_holes, annular_disabled, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
     uvia_no_classes, zone_query_assertion, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
     zone_query_paths, zone_query_tracks, codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts,
     crossing_no_holes, fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties, filled_edge_cuts, bus_clearances, rule_rect_properties, zone_islands,
-    straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles, net_of_group,
+    straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_circle_ends, arc_centres, turned_pads, pad_circles, net_of_group,
     track_shape, track_collinear, track_directed, track_precision, track_half_turn, rule_members, group_number, group_property, group_literal,
     rule_operators, rule_functions, class_pairs, class_priorities, circle_in_rect, edge_npth_and_multi, no_project_defaults, noncopper_keepout,
     corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, drawn_net_ties, graphic_tie_edges, ring_pad_search, net_zero_ties,
-    pad_chords, graphic_tie_positions, graphic_routes,
+    pad_arc_paste, pad_chords, graphic_tie_positions, graphic_routes,
     schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, outline_old, margin_edges, graphic_negative_width, outline_variables, edge_areas, dangling, unconnected, isolated,
     thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,

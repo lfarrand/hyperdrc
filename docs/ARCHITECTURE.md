@@ -643,6 +643,13 @@ arc point by half the stroke width and measures the distance again.
 If the point goes past the side, the distance can be positive. See
 `arc_rect_overlap`.
 
+For a round pad or via, KiCad checks that each candidate point lies
+within the arc sweep. The sum of the start angle and the sweep can round
+below the angle of the end point. KiCad then rejects that point, even
+if it is the closest one. HyperDRC applies this test to gaps inside
+the clearance limit as well as at the limit. In `arc_circle_ends`, only
+the pad near the start of the arc gives a clearance finding.
+
 **Net-tie pad groups.** `check_net_tie` follows KiCad's `FOOTPRINT::CheckNetTies`. In a net-tie
 footprint, the footprint's graphics that touch are one piece, and all pads that one piece joins
 must be in one group. If not, the finding is a `shorting_items`. This check looks on the front,
@@ -1103,6 +1110,13 @@ limit, the checker counts the pad as unchecked. KiCad skips `CheckPads` entirely
 both `padstack` and `through_hole_pad_without_hole` are ignored. Its project settings
 omit `padstack_invalid`, `assertion_failure`, `via_diameter`, `generic_error` and
 `generic_warning` from the list of editable severities.
+
+For the paste check, KiCad takes the bounding box of the whole custom pad.
+The box of a stroked arc extends 1 nm past the rounded half width on each
+side (`pad_arc_paste`). For annular width, KiCad checks each padstack entry,
+including entries on disabled inner layers. A rule must match at least one
+enabled layer to apply. On a four-layer board, an `inner` rule can thus check
+an entry on In7.Cu. A rule for In7.Cu alone cannot (`annular_disabled`).
 
 The checker joins the copper graphics of a net tie to find shorts across ungrouped pads.
 It truncates the intersections of sloping sides to whole nm before it projects the midpoint

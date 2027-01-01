@@ -168,6 +168,10 @@ TEST_CASE("padstack: custom pads", "[padstack]") {
     // A custom pad's size is the box round all its copper, here 1.2 by 0.4 mm.
     CHECK(found(custom("(gr_line (start 0 0) (end 0.9 0) (width 0.2))", "(solder_paste_margin -0.4)")) == one(kPaste));
     CHECK(found(custom("(gr_line (start 0 0) (end 0.9 0) (width 0.2))", "(solder_paste_margin -0.39)")).empty());
+    // The arc box adds 1 nm after rounding the half width. The anchor sets the lower bound.
+    const std::string arc = "(gr_arc (start 0 0) (mid 0.4 0.4) (end 0.8 0) (width 0.100001))";
+    CHECK(found(custom(arc, "(solder_paste_margin -0.650001)")).empty());
+    CHECK(found(custom(arc, "(solder_paste_margin -0.650002)")) == one(kPaste));
     // A plated custom pad: its hole can leave a part of it.
     const std::string body = "(options (clearance outline) (anchor rect)) (primitives (gr_line (start 0 0) (end 2 0) (width 0.2)))";
     CHECK(found(pth("custom", "(drill 1)", body, "0.5 0.5")).empty());

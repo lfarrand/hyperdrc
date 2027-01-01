@@ -3736,7 +3736,9 @@ private:
     // Gives the pad its padstack's shapes: which one each copper layer has, and those that
     // KiCad's pad checks look at.
     void stack_layers(PadStack& stack, Pad& pad) {
-        const int n = static_cast<int>(b_.copper_layers.size());
+        // ForEachUniqueLayer checks named inner layers even on boards that
+        // disable them. Keep their indices for rules and same-number pads.
+        const int n = static_cast<int>(b_.copper_layers.size() + b_.disabled_layers.size());
         const bool fib = stack.mode == PadStack::Mode::FrontInnerBack;
         std::map<int, std::uint8_t> index;  // entry key -> index into geoms
         for (auto& [key, g] : stack.entries) {
@@ -3752,19 +3754,13 @@ private:
         };
         pad.layer_shape.assign(static_cast<std::size_t>(n), 0);
         for (int l = 1; l < n; ++l) {
-            const int key = stack_key(b_.copper_layers[static_cast<std::size_t>(l)]);
+            const int key = stack_key(b_.layer_name(l));
             pad.layer_shape[static_cast<std::size_t>(l)] = shape_of(fib && key > 1 ? kInnerEntry : key);
-        }
-        // CheckNetTies also asks for the inner shape on a two-layer board.
-        const int inner = b_.layer_index("In1.Cu");
-        if (b_.disabled(inner) && shape_of(kInnerEntry) != 0) {
-            pad.layer_shape.resize(static_cast<std::size_t>(inner) + 1);
-            pad.layer_shape.back() = shape_of(kInnerEntry);
         }
         auto check = [&](int key) {
             int layer = Pad::kNotOnBoard;
             for (int l = 0; l < n; ++l)
-                if (stack_key(b_.copper_layers[static_cast<std::size_t>(l)]) == key) layer = l;
+                if (stack_key(b_.layer_name(l)) == key) layer = l;
             pad.checked_shapes.push_back(shape_of(key));
             pad.checked_layers.push_back(layer);
         };
