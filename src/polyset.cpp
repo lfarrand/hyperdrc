@@ -1611,14 +1611,27 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     std::vector<bool> grouped(neg.size());
     auto winds_once_clockwise = [](const Ring& ring, const Box2i& box) {
         const Point centre{std::midpoint(box.x0, box.x1), std::midpoint(box.y0, box.y1)};
+        // A simple ring can still have a narrow tip. Let D bound all
+        // radii and K be the least clockwise cross product. Each edge
+        // stays at least K/(2D) from the centre. Nonadjacent edges have
+        // at least one angular interval between them, with sine >= K/D².
+        // Their distance is therefore >= K²/(2D³). Require at least
+        // 16 nm. A waist with overlapping boxes has a gap < 11*sqrt(2)
+        // at a common coordinate on the longer edge's dominant axis.
+        const std::int64_t span = std::max(box.x1 - box.x0, box.y1 - box.y0) + 1;
+        std::int64_t least = INT64_MAX;
         Point a = ring.back();
         int turns = 0;
         for (Point b : ring) {
-            if (orient64(centre, a, b) >= 0) return false;
+            const auto u = delta(centre, a), v = delta(centre, b);
+            const auto cross = u.y * v.x - u.x * v.y;
+            if (cross <= 0) return false;
+            least = std::min(least, cross);
             if (a.y >= centre.y && b.y < centre.y) ++turns;
             a = b;
         }
-        return turns == 1;
+        const auto lower = least / span;
+        return turns == 1 && lower * lower >= 32 * span;
     };
     std::vector<std::uint32_t> bin_off(num_bins + 1, 0);
     std::size_t tall_count = 0;
@@ -1708,7 +1721,7 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
         // even when its sides do not touch. Leave the exterior probes
         // to split(), with the other copper present. Check both orders
         // because equal lengths use the first edge as the reference.
-        return e.ring_id == 0 && f.ring_id == 0 &&
+        return e.ring_id == f.ring_id &&
                ((collinear(a0, a1, b0, b1) && waist_overlap(a0, a1, b0, b1)) ||
                 (collinear(b0, b1, a0, a1) && waist_overlap(b0, b1, a0, a1)));
     };

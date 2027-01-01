@@ -375,6 +375,27 @@ def arc_roundrect_core():
     return arc_roundrect_tie(thick=True)
 
 
+def sliver_hole_tip():
+    """A narrow tip in a hole disappears before the union with the island."""
+    b = Board("sliver_hole_tip", severities={"copper_sliver": "error"}).outline(0, 0, 95, 20)
+    # Keep enough vertices for the plane cache. Dimensions are in nm.
+    plane = [(i * 25000, 0) for i in range(64)]
+    plane.extend([(1600000, 0), (1600000, 1600000), (0, 1600000), (0, 800000),
+                  (400000, 800000), (400000, 1200000), (799998, 1200000), (799641, 1198571),
+                  (799645, 1198572), (800002, 1200000), (1200000, 1200000), (1200000, 400000),
+                  (400000, 400000), (400000, 800000), (0, 800000)])
+    island = [(600000, 850000), (650000, 800000), (1000000, 800000), (1000000, 900000),
+              (850000, 900000), (799675, 1198700), (750000, 900000), (600000, 900000)]
+    b.raw(f'\t(zone (net 0) (net_name "") (layer "B.Cu") (uuid "{b.uuid()}") '
+          '(hatch edge 0.5) (min_thickness 0.1) (filled_areas_thickness no) '
+          '(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+          ' (polygon (pts (xy 4 4) (xy 5.6 4) (xy 5.6 5.6) (xy 4 5.6)))')
+    for ring in (plane, island):
+        pts = " ".join(f"(xy {4 + x / 1e6:.6f} {4 + y / 1e6:.6f})" for x, y in ring)
+        b.raw(f'\t\t(filled_polygon (layer "B.Cu") (pts {pts}))')
+    return b.raw('\t)')
+
+
 def sliver_scanline():
     """The last triangle adds a scan line through the two other triangles."""
     b = Board("sliver_scanline", severities={"copper_sliver": "error"}).outline(85, 150, 185, 160)
@@ -10440,7 +10461,7 @@ BOARDS = ARC_BOARDS + [
     post_machining, via_centre, via_stack_centre, via_stack_layers, via_stack_order, via_drill_order, via_class_drill, via_bus_drill,
     via_drill_limits, glyph_inscribed, glyph_angles, glyph_stroke, exclusions, exclusion_creepage_tie, exclusion_anchors, exclusion_shapes, exclusion_graphic_pad, exclusion_pads, severities, severity_exclusion,
     sliver_pad_arcs, sliver_pad_holes, annular_pad_holes, annular_pad_rotation, arc_roundrect_tie, arc_roundrect_core,
-    sliver_scanline, zone_arc_rounding, connection_odd_pads, connection_witnesses, connection_zone_order,
+    sliver_hole_tip, sliver_scanline, zone_arc_rounding, connection_odd_pads, connection_witnesses, connection_zone_order,
     neck_graphics, curved_slivers, slivers, sliver_limits, zones_intersect, zone_footprints, zone_mixed, zone_tip, connection_width, connection_width_custom,
 ] + CREEPAGE_BOARDS
 

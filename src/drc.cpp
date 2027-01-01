@@ -10081,9 +10081,18 @@ std::vector<Violation> copper_slivers(const Board& board, const Rules& rules, Dr
             for (auto i = group; i < count; ++i) {
                 if (source[i] != group || tip_layer[i] != i) continue;
                 try {
-                    if (auto copper = layer_copper(board, static_cast<int>(i), rules.max_error, planes,
-                                                   static_cast<int>(group)))
-                        layers[i] = polyset::slivers(*copper);
+                    const int layer = static_cast<int>(i);
+                    auto copper = layer_copper(board, layer, rules.max_error, planes, static_cast<int>(group));
+                    if (!copper) continue;
+                    auto tips = polyset::slivers(*copper);
+                    // Separate components can change the order of the
+                    // contours. Only the full union gives KiCad's order.
+                    if (planes && tips.size() > 1 && copper->size() > 1) {
+                        copper = layer_copper(board, layer, rules.max_error);
+                        if (!copper) continue;
+                        tips = polyset::slivers(*copper);
+                    }
+                    layers[i] = std::move(tips);
                 } catch (const std::overflow_error&) {
                     // A union can span more than the range even when each input fits.
                 } catch (...) {

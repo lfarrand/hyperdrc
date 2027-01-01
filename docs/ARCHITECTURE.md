@@ -88,18 +88,24 @@ A plane entirely inside a hole of another plane can form a separate
 group. The contours must not touch. A track that connects the two
 planes puts them back in the same group. The width check keeps nested
 planes together because the order of holes can change the cuts.
+If a layer has several contours and several slivers, the checker runs
+the full union to get the tips in contour order. Separate groups can
+give the same tips in a different order, as on seed 104094224.
 
 During fill verification, the checker can index a hole as one box.
 The hole must have at most 128 vertices and span at most five strips.
 Each edge must turn clockwise about the centre of the box. All edges
 together must make exactly one turn. This proves that the edges cannot
-cross each other. The checker still tests the edges against other
+cross each other. The checker also requires a lower bound of 16 nm
+on the distance between nonadjacent edges. If it cannot prove this
+bound, it checks the edges separately. The checker tests the edges against other
 contours and the open parts of bridges. It tests a long edge and
 a short entry in the first strip that contains both.
-If two sides of the outer contour can pass KiCad's approximate
+If two sides of an outer contour or a hole can pass KiCad's approximate
 collinearity and overlap tests, the checker sends the fill to the
 usual split and union procedure. A narrow tip can need a split even
-when its sides do not touch.
+when its sides do not touch. In `sliver_hole_tip`, the split removes
+a tip from the hole wall. The island then has a separate outer contour.
 
 For an item with at most 64 vertices and a hole with at most 128,
 the checker first tests a disc that contains all vertices of the item.

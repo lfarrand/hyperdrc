@@ -461,3 +461,32 @@ TEST_CASE("copper_sliver project exclusions match position and copper layer", "[
     REQUIRE(wrong_pos.violations.size() == 1);
     CHECK_FALSE(wrong_pos.violations[0].excluded());
 }
+
+TEST_CASE("Separate islands report slivers in full union order", "[sliver]") {
+    // As in seed 104094224, the lower tip comes second in the file.
+    test::Pcb p(false);
+    p.raw(R"((gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 5 1.5) (xy 1 2) (xy 1 3) (xy 0 3))
+              (stroke (width 0)) (fill yes) (layer "F.Cu")))");
+    p.raw(R"((gr_poly (pts (xy 10 5) (xy 11 5) (xy 11 6) (xy 15 6.5) (xy 11 7) (xy 11 8) (xy 10 8))
+              (stroke (width 0)) (fill yes) (layer "F.Cu")))");
+    const Board b = read_board(p.str());
+    const auto full = layer_copper(b, 0, 5000);
+    REQUIRE(full);
+    const auto expected = polyset::slivers(*full);
+    REQUIRE(expected.size() == 2);
+    REQUIRE(expected.front().tip == polyset::Point{15000000, 6500000});
+    for (int threads : {1, 8}) {
+        DrcOptions opt;
+        opt.threads = threads;
+        opt.checks = CheckSet{};
+        opt.checks.add(vt::kCopperSliver);
+        const auto result = run_drc(b, Rules{}, opt);
+        REQUIRE(result.sliver_layers_unchecked == 0);
+        REQUIRE(result.violations.size() == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            CHECK(result.violations[i].pos.x == expected[i].tip.x);
+            CHECK(result.violations[i].pos.y == expected[i].tip.y);
+            CHECK(result.violations[i].actual == expected[i].angle);
+        }
+    }
+}

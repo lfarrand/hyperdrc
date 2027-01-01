@@ -2684,6 +2684,13 @@
         "padstack_invalid/error": 1
       }
     },
+    "sliver_hole_tip": {
+      "why": "KiCad removes a thin tip inside a plane hole. The separate copper island has one sliver on B.Cu.",
+      "kicad": {
+        "copper_sliver/error": 1,
+        "isolated_copper/warning": 2
+      }
+    },
     "sliver_scanline": {
       "why": "The third triangle adds a scan line. The union of the other two triangles then has six corners and one sliver.",
       "kicad": {

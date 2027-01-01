@@ -755,6 +755,31 @@ TEST_CASE("A track can meet a diagonal hole edge at either end or along its clos
     }
 }
 
+TEST_CASE("A thin tip inside a plane hole cannot hide an island sliver", "[polyset][sliver]") {
+    // KiCad 10.0.9 Simplify removes the two vertices at the end of the
+    // thin tip. The island then has no connection to the plane.
+    Ring plane;
+    for (int i = 0; i < 64; ++i) plane.push_back({i * 25000, 0});
+    plane.insert(plane.end(), {{1600000, 0}, {1600000, 1600000}, {0, 1600000}, {0, 800000},
+                               {400000, 800000}, {400000, 1200000}, {799998, 1200000}, {799641, 1198571},
+                               {799645, 1198572}, {800002, 1200000}, {1200000, 1200000}, {1200000, 400000},
+                               {400000, 400000}, {400000, 800000}, {0, 800000}});
+    const Ring island{{600000, 850000}, {650000, 800000}, {1000000, 800000}, {1000000, 900000},
+                      {850000, 900000}, {799675, 1198700}, {750000, 900000}, {600000, 900000}};
+    const PolySet in{{plane, {}}, {island, {}}};
+    auto expected = simplify(in);
+    REQUIRE(expected.size() == 2);
+    const auto tips = slivers(expected);
+    REQUIRE(tips.size() == 1);
+    REQUIRE(tips.front().tip == Point{799675, 1198700});
+    PlaneCache cache(1);
+    auto actual = simplify_cached(in, &cache, {0});
+    CHECK(slivers(actual) == tips);
+    std::ranges::sort(actual, {}, &Region::outline);
+    std::ranges::sort(expected, {}, &Region::outline);
+    CHECK(actual == expected);
+}
+
 TEST_CASE("A plane with a narrow copper tip still needs the exterior waist test", "[polyset][sliver]") {
     // The two long sides do not touch. KiCad treats them as collinear.
     // The probes 10 nm from their midpoint both land outside the plane.
