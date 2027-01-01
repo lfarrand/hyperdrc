@@ -2796,6 +2796,11 @@ the component class cache while one still uses it. The fuzzer now sets
 Both checkers still read the same saved board.
 Item 24 still requires three consecutive successful scheduled runs.
 
+**1 January 2027.** Seeds 2027045308 and 2027046725 brought the list to
+215 seeds. The boards `dangling_arc_radius` and `pad_ring_paste` test the
+radius that KiCad uses for a track end and the size of a rotated custom
+pad. These local tests do not count as scheduled runs.
+
 #### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)
 
 **Baseline selection (2026-12-23).** Lee selected 10.0.9 for all remaining work. CI and the

@@ -23,6 +23,19 @@
         "isolated_copper/warning": 7
       }
     },
+    "dangling_arc_radius": {
+      "why": "Seed 2027045308. KiCad truncates the radius before it tests the track ends. The short arc on N1 connects at both ends. Moving its start 1 nm to the left on N2 leaves that end open.",
+      "kicad": {
+        "track_dangling/warning": 3,
+        "via_dangling/warning": 2
+      }
+    },
+    "pad_ring_paste": {
+      "why": "Seed 2027046725. After rotation the ring is 1.300002 mm high. The paste margins leave 2 nm on P1, 1 nm on P2 and no paste on P3.",
+      "kicad": {
+        "padstack/warning": 1
+      }
+    },
     "pad_crossing_fills": {
       "why": "Seeds 2027038988 and 2027039023. KiCad joins the primitives before it adds the anchor. Only P1 has two outlines.",
       "kicad": {

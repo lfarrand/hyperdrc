@@ -1063,5 +1063,15 @@
     "seed": 2027039990,
     "date": "2027-01-01",
     "cause": "The backdrilled pad extends the bounds of the unassigned net even after it loses all its copper. This permits a 0.5137 mm creepage path. See creep_bored_pad."
+  },
+  {
+    "seed": 2027045308,
+    "date": "2027-01-01",
+    "cause": "KiCad truncates the radius of the other arc before it rounds the gap at each track end. The start touches at 160000 nm. See dangling_arc_radius."
+  },
+  {
+    "seed": 2027046725,
+    "date": "2027-01-01",
+    "cause": "KiCad rotates both ends of the diameter of a custom pad ring before it calculates the centre. The paste margin leaves 2 nm. See pad_ring_paste."
   }
 ]

@@ -6759,6 +6759,34 @@ def outline_dimension_above():
     return horizontal_dimension("outline_dimension_above", -1, "(units 2) (units_format 2) (precision 4) (suppress_zeroes yes)")
 
 
+def dangling_arc_radius():
+    """Seed 2027045308. The start on N1 touches the other arc. On N2 it is 1 nm farther left."""
+    b = Board("dangling_arc_radius").outline(0, 0, 60, 45)
+    # Board.arc and Board.via use six significant digits. Keep whole nanometres here.
+    for name, dy, x in (("N1", 0, "46.637888"), ("N2", 10, "46.637887")):
+        net = b.net(name)
+        b.raw(f'\t(via (at 43.903145 {26+dy}.879492) (size 0.8) (drill 0.2) (layers "F.Cu" "B.Cu") '
+              f'(net {net}) (uuid "{b.uuid()}"))')
+        b.raw(f'\t(arc (start {x} {26+dy}.830872) (mid 45.252196 {27+dy}.443597) (end 43.77057 {27+dy}.126799) '
+              f'(width 0.12) (layer "F.Cu") (net {net}) (uuid "{b.uuid()}"))')
+        b.raw(f'\t(arc (start 42.388528 {24+dy}.836627) (mid 43.938904 {27+dy}.391767) (end 46.873663 {26+dy}.826435) '
+              f'(width 0.2) (layer "F.Cu") (net {net}) (uuid "{b.uuid()}"))')
+    return b
+
+
+def pad_ring_paste():
+    """Seed 2027046725. Only P3 loses all paste when KiCad rotates the diameter."""
+    b = Board("pad_ring_paste").outline(0, 0, 40, 20)
+    b.paste = True
+    for i, margin in enumerate(("1.3", "1.300001", "1.300002"), 1):
+        body = ('(size 0.8 0.15) (layers "F.Cu" "F.Mask" "F.Paste") '
+                f'(solder_paste_margin -{margin}) (options (clearance outline) (anchor rect)) '
+                '(primitives (gr_line (start 0 0) (end -0.608907 -1.4) (width 0.1)) '
+                '(gr_circle (center -0.608907 -1.4) (end -0.008907 -1.4) (width 0.1) (fill no)))')
+        b.footprint(f"P{i}", i * 10, 10, 246.3, [("1", "smd", "custom", (0, 0), 0, body)], extra="(attr smd)")
+    return b
+
+
 def arc_pad_stroke():
     """Seed 2027039558. The last arc candidate leaves a gap beside the turned pad."""
     b = Board("arc_pad_stroke").outline(0, 0, 30, 20)
@@ -8594,6 +8622,7 @@ ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
     sliver_drawings, sliver_odd, zone_detail, connection_scanline, connection_bridge, connection_via_span,
+    dangling_arc_radius, pad_ring_paste,
     connection_rect_order, connection_polygon_arc, pad_crossing_fills, pad_fill_edges, arc_pad_stroke,
     outline_dimension, outline_dimension_above,
     copper_alias, connection_silent,

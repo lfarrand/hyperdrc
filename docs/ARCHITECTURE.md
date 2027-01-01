@@ -495,8 +495,11 @@ each node. One net can have several clusters. The rules for zones are KiCad's:
 - An SMD pad is known only on its first copper layer. A plated pad is known from front to back.
 
 **Dangling items.** `find_dangling` reads the graph. A track end is connected when a zone, pad,
-via, board graphic or another track is within half the track's width of it. A track
-or graphic that reaches both ends counts once. KiCad selects the nearer end by
+via, board graphic or another track is within half the track's width of it.
+For a point on the sweep of another arc, KiCad truncates the radius to
+whole nanometres before it rounds the radial gap. A gap equal to the
+sum of the two half widths counts as contact (see `dangling_arc_radius`).
+A track or graphic that reaches both ends counts once. KiCad selects the nearer end by
 the distance to the graphic's position or to the other track's nearer end. A tie
 selects the end of the track instead of its start. A via is connected when its
 neighbours start on two different layers. `src/dangling.cpp` gives the details, with the names
@@ -1141,7 +1144,12 @@ omit `padstack_invalid`, `assertion_failure`, `via_diameter`, `generic_error` an
 
 For the paste check, KiCad takes the bounding box of the whole custom pad.
 The box of a stroked arc extends 1 nm past the rounded half width on each
-side (`pad_arc_paste`). For annular width, KiCad checks each padstack entry,
+side (`pad_arc_paste`). For a circular stroke, KiCad rotates and rounds both
+ends of the diameter before it calculates the centre and radius. In
+`pad_ring_paste` the radius rounds to 600000 nm. Rotating the centre
+directly gives 599999 nm and loses the last 2 nm of paste on P1.
+
+For annular width, KiCad checks each padstack entry,
 including entries on disabled inner layers. A rule must match at least one
 enabled layer to apply. On a four-layer board, an `inner` rule can thus check
 an entry on In7.Cu. A rule for In7.Cu alone cannot (`annular_disabled`).

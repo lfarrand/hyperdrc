@@ -1,5 +1,33 @@
 # Benchmarks
 
+## Night 4 follow-up on 2027-01-01
+
+We repeated the Callgrind test below on the same machine. We rebuilt
+`bcf6566d` for this comparison. All three input hashes matched the budget.
+
+| Board | Parent instructions | New instructions | Change | From parent | From budget |
+|---|---:|---:|---:|---:|---:|
+| video | 586,084,872 | 581,092,900 | −4,991,972 | −0.852% | −20.359% |
+| vme-wren | 6,229,704,092 | 6,218,012,735 | −11,691,357 | −0.188% | −5.306% |
+| jetson-agx-thor-baseboard | 5,918,620,058 | 5,909,286,269 | −9,333,789 | −0.158% | −2.865% |
+
+The dangling track check tests a straight track or via directly.
+When two straight tracks share an end, the distance there is zero.
+The checker skips the distance calculation for that end.
+
+KiCad 10.0.9 gave the same answer for each affected warning in 30 runs
+on each original board and 30 runs on each reduced board. The new boards
+`dangling_arc_radius` and `pad_ring_paste` test both sides of the limits.
+
+All 2,000 seeds from 2027045100 through 2027047099 matched. Of these,
+1,982 matched on the first run and 18 matched on a repeat run of KiCad.
+Both corrected seeds matched on the first run. All 200 fixed seeds and
+215 saved seeds matched. One saved seed (2027039364) needed a repeat.
+
+The checkers agreed on 7,275 findings on 390 fixtures and 1,507 findings
+on 13 demos. KiCad's reporting limits left 233 more findings outside
+the comparison. No finding in scope had a different severity.
+
 ## Night 4 parity on 2027-01-01
 
 We measured three Release builds on Ubuntu 26.04 x86-64 with GCC 13.4.0,

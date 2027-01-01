@@ -143,6 +143,17 @@ TEST_CASE("padstack: sizes, margins and corners", "[padstack]") {
     CHECK(found(smd("trapezoid", "(rect_delta 0 -1.1)")) == one(kDelta));
 }
 
+TEST_CASE("padstack: paste on a rotated ring uses both ends of its diameter", "[padstack]") {
+    auto ring = [](const std::string& margin) {
+        return found("(pad \"1\" smd custom (at 0 0 246.3) (size 0.8 0.15) " + kFront +
+                     " (options (clearance outline) (anchor rect)) (primitives (gr_line (start 0 0) (end -0.608907 -1.4) (width 0.1))"
+                     " (gr_circle (center -0.608907 -1.4) (end -0.008907 -1.4) (width 0.1) (fill no))) (solder_paste_margin " + margin + "))");
+    };
+    // The rotated radius rounds to 600000 nm. The box adds 50001 nm on each side.
+    CHECK(ring("-1.300001").empty());
+    CHECK(ring("-1.300002") == one(kPaste));
+}
+
 TEST_CASE("padstack: custom pads", "[padstack]") {
     auto rect = [](const std::string& a, const std::string& b) { return "(gr_rect (start " + a + ") (end " + b + ") (width 0) (fill yes))"; };
     CHECK(found(custom(rect("1 0", "2 1"))) == one(kIslands));

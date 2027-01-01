@@ -42,6 +42,9 @@ public:
     // Is p within the angles of the arc (sliceContainsPoint)?
     bool in_slice(Vec p) const;
 
+    // SHAPE_ARC::Collide(VECTOR2I) uses the truncated circle radius. Touching counts.
+    bool within(Vec p, double reach) const;
+
     // Does the arc's copper overlap the shape?
     bool meets_circle(Vec c, double r) const;
     bool meets_segment(Vec a, Vec b, double r) const;  // of half width r; touching counts
@@ -64,7 +67,6 @@ private:
         double d2;
     };
     Near nearest(Vec a, Vec b) const;
-    bool within(Vec p, double reach) const;
 
     Vec start_, end_;
     double half_;
