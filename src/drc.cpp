@@ -8293,9 +8293,9 @@ struct Checker {
                 const int first = first_edge[static_cast<std::size_t>(e.item)];
                 const auto next = static_cast<std::size_t>(edge.src_index + 1);
                 const bool last = next == board.edges.size() || board.edges[next].item != e.item;
-                const int parts = edge.src_index - first + 1;
-                if (last && (!e.corner_radius || e.curved) && parts > 1 && static_cast<std::size_t>(parts) <= elements.size())
-                    std::rotate(elements.end() - parts, elements.end() - 1, elements.end());
+                const int edge_count = edge.src_index - first + 1;
+                if (last && (!e.corner_radius || e.curved) && edge_count > 1 && static_cast<std::size_t>(edge_count) <= elements.size())
+                    std::rotate(elements.end() - edge_count, elements.end() - 1, elements.end());
             }
         }
 
