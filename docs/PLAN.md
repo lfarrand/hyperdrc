@@ -543,7 +543,7 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 99 | The groove width in the physical model | agent | `src/creepage.cpp`, `src/cli.cpp` | 98 | done 2026-12-30 |
 | 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
-| 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | done 2026-12-31 |
+| 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | done 2027-01-01 |
 | 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | done 2026-12-31 |
 | 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | done 2026-12-29 |
 | 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
@@ -2288,11 +2288,9 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   In both models, `--only creepage` gave the same creepage findings as a full
   run. See [the measurements](BENCHMARKS.md#creepage-on-public-fixtures).
 - **Still to do.**
-  - Complete the physical check of `05f48ec` in the report-only `mps-board`
-    job and compare it with the sharded KiCad result and raster lower bounds.
-    Only summary numbers may leave the job. The pinned row now requires an
-    applied rule, a net pair and a search in each model. A missing rules file
-    or incomplete check cannot establish agreement.
+  - Compare the physical result for `05f48ec` with the raster lower bounds
+    inside `mps-board`. Both models matched the sharded KiCad count on
+    2027-01-01. Only summary numbers may leave the job.
   - Record elapsed time and peak memory on the two-core benchmark VM in
     [BENCHMARKS.md](BENCHMARKS.md). The 5 s figure is a target. Item 4
     also remains open.
@@ -4473,7 +4471,7 @@ not have it. KiCad 11 has `kicad-cli api-server`.
 
 ### Group R: creepage, second round
 
-Item 15 stays open for the MPS board in the physical model. These items add what the
+Item 15 stays open for the raster comparison and VM measurements. These items add what the
 reassessment of 2026-12-22 found.
 
 #### 98. The minimum groove width in KiCad's model (done 2026-12-30)
@@ -4630,12 +4628,14 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
 - *Generator.* `parity_fuzz.py` writes half of its rounded outlines as one rectangle with a
   corner radius.
 
-#### 102. Creepage with copper graphics and text (done 2026-12-31)
+#### 102. Creepage with copper graphics and text (done 2027-01-01)
 
 **Implementation on 2026-12-30.** Both models use copper drawings on the board. The physical model
 also uses footprint drawings and stroke text. The tests include
 `creep_graphics` and board text boxes with saved glyphs. The local tests exclude the private
-board. The MPS job must still confirm the result for that board.
+board. The [private job](BENCHMARKS.md#private-creepage-checks-on-2027-01-01)
+completed both models on both snapshots after the silkscreen check gained
+support for the interior of axis-aligned knockout labels.
 
 **Why:** A creepage rule on a board with unread copper can give the note
 "creepage not fully checked". The MPS board has 6 such graphics.

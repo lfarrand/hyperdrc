@@ -804,9 +804,22 @@ The full report for `backdrill` flags copper near machined holes in both
 models. Physical creepage also flags possible paths down bores on that board
 and on `creep_backdrill`. Only KiCad's model is compared with KiCad.
 
-The pinned MPS snapshot still needs a complete physical run against both
-references and measurements of elapsed time and peak memory on the two-core
-benchmark VM. The target is under 5 s.
+## Private creepage checks on 2027-01-01
+
+The [private job on 1d407de](https://github.com/lfarrand/hyperdrc/actions/runs/53146504391/job/164575957683)
+completed all four checks. Every custom rule applied. Both rows for the
+pinned snapshot agree with the sharded KiCad reference count of zero.
+
+| Snapshot | Model | Rules | Pairs | Searches | Findings | Creepage (s) | Run (s) | Peak (MB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Pinned | KiCad | 33 | 6,668 | 53,000 | 0 | 30.15 | 30.64 | 262 |
+| Pinned | Physical | 33 | 43,365 | 323,452 | 0 | 122.33 | 122.82 | 318 |
+| Live | KiCad | 31 | 6,673 | 53,060 | 0 | 32.76 | 33.29 | 282 |
+| Live | Physical | 31 | 43,365 | 323,452 | 0 | 114.93 | 115.47 | 333 |
+
+These measurements come from GitHub Actions. The raster lower-bound comparison
+and the two-core benchmark VM measurements remain open. The target on that VM
+is under 5 s.
 
 ## Physical creepage at a blocked corner on 2026-12-28
 

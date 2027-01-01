@@ -61,9 +61,10 @@ Items 1 to 20 (planned 2026-11-18):
   and nightly (`tools/parity_fuzz.py`).
 - **F. Creepage** (14, 15). Item 14 supplies the engine for both faces and the
   walls. Item 15 checks creepage in both models. The comparison uses KiCad's
-  model on the fixtures and random boards. The physical model still needs a
-  complete check on the pinned MPS board and measurements of time and peak
-  memory. See the [design notes](research/mps-switching-cell/README.md).
+  model on the fixtures and random boards. Both models completed the
+  [private checks](BENCHMARKS.md#private-creepage-checks-on-2027-01-01).
+  The raster comparison and two-core VM measurements remain open.
+  See the [design notes](research/mps-switching-cell/README.md).
 - **B. Speed** (4 to 6): per-item broad-phase margin (item 4) and a one-pass, wide-scanning
   reader (item 5); a reader that builds less (item 6). Targets, not measurements: the MPS board's
   check at 150 ms or less (557 ms before item 4), the Jetson board at 0.5 s or less end to end
