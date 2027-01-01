@@ -335,6 +335,47 @@ TEST_CASE("Equal planes keep each sliver on its layer", "[sliver]") {
     CHECK(run_drc(b, Rules{}, only_sliver).violations.size() == 3);
 }
 
+TEST_CASE("Text changes the sliver union but keeps the same verified zone fill", "[sliver]") {
+    Board board = read_board(test::Pcb(false, 2).str());
+    Zone zone;
+    zone.filled = true;
+    zone.layers = 15;
+    zone.outline = {{{0, 0}, {1e6, 0}, {1e6, 1e6}, {5e6, 1.5e6}, {1e6, 2e6}, {1e6, 3e6}, {0, 3e6}}};
+    auto ring = zone.outline.front();
+    // A cut on the left joins a square hole to the outline.
+    ring.insert(ring.end(), {{0, 2e6}, {2e5, 2e6}, {8e5, 2e6}, {8e5, 1e6}, {2e5, 1e6},
+                             {2e5, 2e6}, {0, 2e6}});
+    for (int i = 1; i < 64; ++i) ring.push_back({0, 2e6 - i * 25000});
+    for (int l : {3, 0, 2, 1}) zone.fills.push_back({l, Polygon({ring})});
+    board.zones.push_back(zone);
+    Text box;
+    box.kind = Text::Box;
+    box.layer = 0;
+    box.box_start = {4e6, 1e6};
+    box.box_end = {6e6, 2e6};
+    board.texts.push_back(box);
+    box.layer = 2;
+    box.box_start.x = 5.5e6;
+    board.texts.push_back(box);
+
+    ZonePlaneIndex planes(board);
+    REQUIRE(layer_copper(board, 0, 20000, &planes));
+    REQUIRE(planes.cache.slots[planes.base[0][1]].plane);
+    const auto reused = layer_copper(board, 2, 20000, &planes, 0);
+    REQUIRE(reused);
+    CHECK(reused == layer_copper(board, 2, 20000, &planes));
+    for (int threads : {1, 4}) {
+        DrcOptions opt;
+        opt.threads = threads;
+        opt.checks = CheckSet{};
+        opt.checks.add(vt::kCopperSliver);
+        const auto result = run_drc(board, Rules{}, opt);
+        CHECK(result.sliver_layers_unchecked == 0);
+        REQUIRE(result.violations.size() == 3);
+        for (int i = 0; i < 3; ++i) CHECK(result.violations[i].layer == i + 1);
+    }
+}
+
 TEST_CASE("Sliver via circles keep their vertex order and check every centre", "[sliver]") {
     test::Pcb vias(false), drawings(false);
     vias.via(2, 2, 0.5, 0.2, "N").via(4, 2, 0.5, 0.2, "N").via(6, 2, 1, 0.2, "N");

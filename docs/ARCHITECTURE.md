@@ -84,10 +84,16 @@ distant contour can add a scan line that affects rounding at a crossing.
 
 The sliver check uses `simplify_cached` to process separate groups of copper
 and reuse verified zone fills. It collects the scan lines of the full layer.
-The first group with a possible edge crossing sorts the heights. All
-later groups use the same sorted list. If no group needs it, there is no sort.
-Before the radix sort it removes exact repeats of a height. A hash collision
-can leave a repeat for the final sort and unique step.
+A plane entirely inside a hole of another plane can form a separate
+group. The contours must not touch. A track that connects the two
+planes puts them back in the same group. The width check keeps nested
+planes together because the order of holes can change the cuts.
+
+To test an item against a hole of up to 128 vertices, the checker first
+tests the octagonal bounds of the item. If all the bounds are strictly
+to the right of each edge of the clockwise hole, the item is inside.
+Otherwise the checker tests the edges and a point of the item.
+For larger holes it uses the edge index directly.
 For a short ring the checker tests the spans on x + y and x − y before
 it walks the edges. It keeps ties and tests contact with integer arithmetic.
 Clipper2 groups the bounds of 16 consecutive split subtrees. It skips a
@@ -104,8 +110,8 @@ or `fracture` on each net. It keeps the scan lines of all copper on that
 net and layer. If all the shapes reach Clipper in one group and no
 outline splits, the local scan lines already include every height.
 Otherwise the first possible crossing starts the search for extra heights.
-For a single group with a verified plane and at least 4096 vertices, the
-checker sorts only the heights in the open interval. It uses the full
+For a set with a verified plane and at least 4096 heights, the
+checker first sorts only the heights in the open interval. It uses the full
 sorted list once the searches have visited as many entries as the list
 contains. See the
 [comparison of the two methods](research/polygon-union/README.md#scan-lines).
@@ -1139,8 +1145,10 @@ checks. KiCad treats hatched fills as solid here. For a rounded rectangle
 without fill, it strokes each straight part and each corner arc once.
 The sliver check uses the rotated bounds of stroke text. Text boxes
 contribute their filled outline and any visible border. The connection width
-check can share identical planes that have different text. The sliver check
-keeps those layers separate. See the `sliver_text` fixture.
+check can share identical planes that have different text. One worker
+checks all layers in each such group for slivers. It reuses the verified
+zone fills but makes a separate union for each layer with text. This
+keeps the scan lines and tips of each layer. See the `sliver_text` fixture.
 Each worker makes a layer union and checks only its outer contours. The check omits
 contours of five or fewer vertices. At each tip it skips steps under 800 nm on both
 axes, tests whether the chord enters the polygon and compares the angle and chord

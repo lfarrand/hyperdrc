@@ -1,5 +1,56 @@
 # Benchmarks
 
+## Copper sliver checks on 2027-01-01
+
+We restored the instruction budgets from `95afe2b` and kept the 2% limit.
+We compared the change with `3826c8b` on ub-5, Ubuntu 26.04 x86-64.
+Both Release builds used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0.
+We disabled outline fonts and used one thread, `--all-track-errors` and
+`--creepage-kicad`. All three input hashes matched the budget.
+The original budget used GCC 13.3.0, glibc 2.39 and Callgrind 3.22.0.
+
+| Board | Instructions before | Instructions after | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 603,389,852 | 603,394,447 | +0.0008% | −17.30% |
+| vme-wren | 8,806,053,269 | 7,860,192,227 | −10.74% | +19.70% |
+| jetson-agx-thor-baseboard | 6,024,994,195 | 5,903,335,962 | −2.02% | −2.96% |
+
+**vme-wren still fails the gate.** The limit is 6,697,723,455 instructions.
+The full check used 1,162,468,772 more. The count for `copper_slivers`,
+including its calls, fell from 2,991,229,611 to 2,046,705,324. Of the
+remaining count, 1,735,915,357 instructions went to `simplify_cached`.
+This includes checks of zone fills that the connection width check reuses.
+
+To measure that shared work, we ran a separate profile with
+`--skip copper_sliver`. The connection width check then used
+2,035,006,457 instructions, up from 1,563,759,413. The full board
+without slivers used 6,284,819,890 instructions. This left 412,903,565
+instructions for slivers under the limit. The measured cost of adding
+slivers was 1,575,372,337 instructions. The gate uses all checks.
+
+We also timed the zone stage on the shared host. We ran each build
+ten times per thread count and reversed the order after each pair.
+With all checks on, the median fell from 607 to 424 ms with one thread
+and from 339 to 231 ms with eight threads. With only `copper_sliver`
+on and one thread, the median fell from 349 to 165 ms.
+
+The sliver check now separates copper islands inside plane holes. It keeps
+the scan lines of all groups on a layer. Layers with identical fills and
+different text reuse the verified planes. Each layer with text still has
+its own union. On all 12 layers of vme-wren, the 50,024 outer contours
+matched the full union in HyperDRC. We sorted the contours for this test
+and compared all 899,759 vertices in order within each contour.
+
+With KiCad 10.0.9, the 487 fixtures and 13 demos matched 11,502 findings,
+including 33 copper slivers. There were no missed or extra findings and
+no severity differences in scope. KiCad stopped before we could compare
+580 more findings. HyperDRC marked 50 fixture reports and five demo reports
+incomplete. On vme-wren, the report identified an ambiguous `fromTo()`
+path. The sliver check ran on all 12 layers.
+The reports matched the parent with one and eight threads in
+both modes after removal of the run fields. All 200 fixed seeds and
+313 saved seeds passed. Eight seeds required KiCad reruns.
+
 ## Car 5 polygon sweep on 2027-01-01
 
 We measured four Release builds on ub-5 with Ubuntu 26.04 x86-64,
@@ -405,13 +456,11 @@ to the polygon operations cut the sliver count from 1,659,612,157 to
 1,564,182,330. Both boards also use fewer conversions for grid searches
 and store the width search links with the vertices.
 
-Only vme-wren needs a new budget. With all four new silk and mask checks
-and no slivers it stays below the old 6,566,395,545 instructions. The
-12 layer unions take the full run above the 2% limit. The new budget is
-the measured 8,915,611,326 instructions. The 2% tolerance stays the same.
-The vme-wren entry records its local tools. The file's original tool and
-commit fields still apply to video and Jetson. Check the counts again on
-Ubuntu 24.04 when CI runs.
+At that time, only vme-wren exceeded the limit. With all four new silk
+and mask checks and no slivers it stayed below 6,566,395,545 instructions.
+The 12 layer unions took the full run above the 2% limit. That revision
+set the budget to the measured 8,915,611,326 instructions. We later
+[restored the original budget](#copper-sliver-checks-on-2027-01-01).
 
 KiCad 10.0.9 and HyperDRC matched 11,288 findings on 425 fixtures and
 13 demos. There were no missed findings, extras or severity differences

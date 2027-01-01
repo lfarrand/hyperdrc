@@ -1235,6 +1235,46 @@ struct ActivePlane {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> bridge_item_holes;  // (hole_idx, bridge_items idx)
     std::size_t source_idx = 0;
 
+    // A verified hole has negative winding. It contains the item if
+    // the whole octagonal box is strictly to the right of every edge.
+    // The span check limits each axis to 1e9 nm before this test.
+    static bool contains_box(const Ring& hole, const Box2i& box) {
+        Point a = hole.back();
+        for (Point b : hole) {
+            const auto dx = std::int64_t{b.x} - a.x, dy = std::int64_t{b.y} - a.y;
+            const auto x = dy < 0 ? box.x1 : box.x0;
+            const auto y = dx < 0 ? box.y0 : box.y1;
+            const auto cross = dx * (std::int64_t{y} - a.y) - dy * (std::int64_t{x} - a.x);
+            if (cross >= 0) {
+                // The rectangle corner maximises the cross product.
+                // The diagonal bound cuts off at least this much x plus
+                // y travel from the corner. Each nm reduces the maximum
+                // by at least the smaller of the two coefficients.
+                const auto cut = dy < 0 ? (dx < 0 ? std::int64_t{x} - y - box.v1 : std::int64_t{x} + y - box.u1)
+                                        : (dx < 0 ? box.u0 - x - y : box.v0 - x + y);
+                if (cross >= cut * std::min(std::abs(dx), std::abs(dy))) return false;
+            }
+            a = b;
+        }
+        return true;
+    }
+
+    // A connected contour that misses the hole boundary is inside
+    // if one vertex is inside. This also covers a plane with holes of
+    // its own. All its copper lies within its outer contour.
+    bool inside_hole(const Ring& other, const Box2i& box, std::vector<std::uint32_t>& candidates) {
+        vp->hole_index.overlapping(box, candidates);
+        for (auto h : candidates) {
+            if (!box.strictly_inside(vp->h_boxes[h])) continue;
+            const Ring& hole = vp->region.holes[h];
+            // For a large hole use the edge index directly. For a small
+            // hole try the box first. If it fails, test the actual ring.
+            if (hole.size() <= 128 && contains_box(hole, box)) return true;
+            if (!hole_touches_ring(h, other, box) && hole_contains_pt(h, other.front())) return true;
+        }
+        return false;
+    }
+
     bool hole_touches_ring(std::uint32_t h, const Ring& other, const Box2i& q) {
         const Ring& hr = vp->region.holes[h];
         if (hr.size() <= 48) {
@@ -1835,7 +1875,8 @@ static std::vector<std::int32_t> layer_scanlines(const PolySet& input, const aut
     return heights;
 }
 
-PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids) {
+static PolySet simplify_components(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids,
+                                   bool separate_islands) {
     if (input.empty()) return {};
     auto cached_plane = [&](std::size_t i) -> std::shared_ptr<const VerifiedPlane> {
         if (!cache || i >= cache_ids.size()) return {};
@@ -2080,6 +2121,7 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
     const std::size_t n_comps = comps.size();
     DSU super_dsu(n_planes + n_comps);
     if (n_planes > 0) {
+        std::vector<std::uint32_t> cand_holes;
         for (std::size_t a = 0; a < n_planes; ++a) {
             const VerifiedPlane& pa = *planes[a].vp;
             for (std::size_t b = a + 1; b < n_planes; ++b) {
@@ -2087,15 +2129,19 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
                 if (!pa.o_box.overlaps(pb.o_box)) continue;
                 Box2i combined = pa.o_box;
                 combined.expand(pb.o_box);
-                if (!within_safe_span(combined) ||
-                    pa.o_index.touches_ring(pb.region.outline, pb.o_box) ||
-                    pa.o_index.point_inside(pb.region.outline[0]) ||
-                    pb.o_index.point_inside(pa.region.outline[0])) {
-                    super_dsu.unite(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b));
+                if (within_safe_span(combined) && !pa.o_index.touches_ring(pb.region.outline, pb.o_box)) {
+                    // Separate islands still contribute all their scan lines.
+                    // A track that spans the gap joins the groups below.
+                    if (pa.o_index.point_inside(pb.region.outline.front())) {
+                        if (separate_islands && planes[a].inside_hole(pb.region.outline, pb.o_box, cand_holes)) continue;
+                    } else {
+                        if (!pb.o_index.point_inside(pa.region.outline.front())) continue;
+                        if (separate_islands && planes[b].inside_hole(pa.region.outline, pa.o_box, cand_holes)) continue;
+                    }
                 }
+                super_dsu.unite(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b));
             }
         }
-        std::vector<std::uint32_t> cand_holes;
         for (std::size_t ci = 0; ci < n_comps; ++ci) {
             const ItemComp& c = comps[ci];
             for (std::size_t pi = 0; pi < n_planes; ++pi) {
@@ -2128,20 +2174,7 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
                         }
                         continue;
                     }
-                    // Inside p.O: independent if strictly inside any hole without touching it.
-                    // All holes of a VerifiedPlane are pairwise disjoint and all horizontal
-                    // bridges stay inside solid copper outside every hole's open interior.
-                    p.hole_index.overlapping(it.box, cand_holes);
-                    bool inside_hole = false;
-                    for (std::uint32_t h : cand_holes) {
-                        if (it.box.strictly_inside(p.h_boxes[h]) &&
-                            !ap.hole_touches_ring(h, it.region.outline, it.box) &&
-                            ap.hole_contains_pt(h, it.region.outline[0])) {
-                            inside_hole = true;
-                            break;
-                        }
-                    }
-                    if (inside_hole) continue;
+                    if (ap.inside_hole(it.region.outline, it.box, cand_holes)) continue;
                     touches_plane = true;
                     break;
                 }
@@ -2277,7 +2310,7 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
         return true;
     };
 
-    scan.sparse = !planes.empty() && supers.size() == 1 && scan.heights.size() >= 4096;
+    scan.sparse = !planes.empty() && scan.heights.size() >= 4096;
 
     // Phase E: simplify each independent super-component.
     PolySet result;
@@ -2556,6 +2589,10 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
     return result;
 }
 
+PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids) {
+    return simplify_components(std::move(input), cache, cache_ids, true);
+}
+
 PolySet simplify(PolySet input) {
     // A distant contour can add a scan line between two nearly coincident
     // edges. Clipper rounds their positions there and can add a vertex.
@@ -2625,7 +2662,8 @@ std::vector<Ring> fracture_cached(PolySet input, PlaneCache* cache, const std::v
         Point low;
     };
     std::vector<Ring> result;
-    for (Region& region : simplify_cached(std::move(input), cache, cache_ids)) {
+    // A separate union can change hole order. Fracture uses that order for cuts.
+    for (Region& region : simplify_components(std::move(input), cache, cache_ids, false)) {
         if (region.holes.empty()) {
             result.push_back(std::move(region.outline));
             continue;

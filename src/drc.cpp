@@ -10055,7 +10055,7 @@ struct Checker {
 // Slivers belong to the layer, with no item IDs. Keep every tip, including
 // two tips on the same layer. Collect layers in stack order after the workers finish.
 std::vector<Violation> copper_slivers(const Board& board, const Rules& rules, DrcResult& res,
-                                      std::vector<std::size_t> source, ZonePlaneIndex* planes = nullptr) {
+                                      const std::vector<std::size_t>& source, ZonePlaneIndex* planes = nullptr) {
     if (rules.severity(vt::kCopperSliver) == "ignore") return {};
     const auto count = board.copper_layers.size();
     // Text contributes to slivers only. Keep the common planes for the
@@ -10064,25 +10064,31 @@ std::vector<Violation> copper_slivers(const Board& board, const Rules& rules, Dr
     for (const auto& text : board.texts)
         if (static_cast<std::size_t>(text.layer) < count && (!text.hidden || text.kind == Text::Box))
             has_text[static_cast<std::size_t>(text.layer)] = true;
-    std::vector<std::size_t> first(count, count);
+    std::vector<std::size_t> first(count, count), tip_layer(count);
     for (std::size_t i = 0; i < count; ++i) {
         auto& layer = first[source[i]];
         if (!has_text[i] && layer == count) layer = i;
-        source[i] = has_text[i] ? i : layer;
+        tip_layer[i] = has_text[i] ? i : layer;
     }
     std::vector<std::optional<std::vector<polyset::Sliver>>> layers(count);
     std::vector<std::exception_ptr> errors(count);
     std::atomic<std::size_t> next{0};
     const auto check = [&] {
-        for (auto i = next.fetch_add(1); i < count; i = next.fetch_add(1)) {
-            if (source[i] != i) continue;
-            try {
-                if (auto copper = layer_copper(board, static_cast<int>(i), rules.max_error, planes))
-                    layers[i] = polyset::slivers(*copper);
-            } catch (const std::overflow_error&) {
-                // A union can span more than the range even when each input fits.
-            } catch (...) {
-                errors[i] = std::current_exception();
+        // One worker owns each group of identical fills. Text can change
+        // the union and its scan lines, but cannot change the input planes.
+        for (auto group = next.fetch_add(1); group < count; group = next.fetch_add(1)) {
+            if (source[group] != group) continue;
+            for (auto i = group; i < count; ++i) {
+                if (source[i] != group || tip_layer[i] != i) continue;
+                try {
+                    if (auto copper = layer_copper(board, static_cast<int>(i), rules.max_error, planes,
+                                                   static_cast<int>(group)))
+                        layers[i] = polyset::slivers(*copper);
+                } catch (const std::overflow_error&) {
+                    // A union can span more than the range even when each input fits.
+                } catch (...) {
+                    errors[i] = std::current_exception();
+                }
             }
         }
     };
@@ -10095,7 +10101,7 @@ std::vector<Violation> copper_slivers(const Board& board, const Rules& rules, Dr
     std::vector<Violation> out;
     for (std::size_t i = 0; i < count; ++i) {
         if (errors[i]) std::rethrow_exception(errors[i]);
-        const auto& tips = layers[source[i]];
+        const auto& tips = layers[tip_layer[i]];
         if (!tips) {
             ++res.sliver_layers_unchecked;
             continue;

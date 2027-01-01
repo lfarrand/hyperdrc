@@ -755,6 +755,46 @@ TEST_CASE("A track can meet a diagonal hole edge at either end or along its clos
     }
 }
 
+TEST_CASE("A copper island in a plane hole keeps its sliver until copper covers the tip", "[polyset][sliver]") {
+    const Ring island = make_fractured_plane(pointed(500000, 90000), {ngon(-500000, 0, 50000, 64, false)});
+    struct Case { int right; bool track; bool tip; };
+    for (auto [right, track, tip] : {Case{1500000, false, true}, Case{500000, false, true},
+                                     Case{400000, false, false}, Case{-1100000, false, false},
+                                     Case{1500000, true, false}}) {
+        CAPTURE(right, track);
+        const Ring outer = make_fractured_plane(box(-3000000, -3000000, 3000000, 3000000),
+            {reversed(box(-1500000, -1000000, right, 1000000)), ngon(0, 2000000, 200000, 64, false)});
+        PolySet shapes{{outer, {}}, {island, {}}};
+        if (track) shapes.push_back({box(200000, -60000, 1800000, 60000), {}});
+        for (int order = 0; order < 2; ++order) {
+            CAPTURE(order);
+            PlaneCache cache(2);
+            auto actual = simplify_cached(shapes, &cache, {0, 1});
+            REQUIRE(cache.slots[0].plane);
+            REQUIRE(cache.slots[1].plane);
+            auto expected = unite(shapes);
+            // Compare each contour in vertex order. Independent components
+            // and holes can arrive in either order.
+            std::ranges::sort(actual, {}, &Region::outline);
+            std::ranges::sort(expected, {}, &Region::outline);
+            REQUIRE(actual.size() == expected.size());
+            for (std::size_t k = 0; k < actual.size(); ++k) {
+                CAPTURE(k);
+                CHECK(actual[k].outline == expected[k].outline);
+                CHECK(std::ranges::is_permutation(actual[k].holes, expected[k].holes));
+            }
+            const auto tips = slivers(actual);
+            if (tip) {
+                REQUIRE(tips.size() == 1);
+                CHECK(tips[0].tip == Point{500000, 0});
+            } else {
+                CHECK(tips.empty());
+            }
+            std::swap(shapes[0], shapes[1]);
+        }
+    }
+}
+
 TEST_CASE("simplify un-fractures verified planes and handles every interaction phase", "[polyset]") {
     // Concave notched outer contour (>= 80 vertices along jagged edge) with small, tall, and >48-vertex holes.
     Ring outer;

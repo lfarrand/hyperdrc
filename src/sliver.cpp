@@ -25,7 +25,9 @@ constexpr double low_def = 20000;  // ARC_LOW_DEF in nm
 
 std::int32_t nm(double x) {
     if (!(x >= INT32_MIN && x <= INT32_MAX)) throw std::overflow_error("copper outside the KiCad range");
-    return static_cast<std::int32_t>(std::round(x));
+    // Saved fills and translated circle vertices usually have whole nm.
+    const auto i = static_cast<std::int32_t>(x);
+    return x == i ? i : static_cast<std::int32_t>(std::round(x));
 }
 
 P integer(Vec v) { return {nm(v.x), nm(v.y)}; }
@@ -306,7 +308,9 @@ bool append_polygon_arc(std::vector<Vec>& points, Vec start, Vec mid, Vec end) {
     return true;
 }
 
-std::optional<PolySet> layer_copper(const Board& board, int layer, double max_error, ZonePlaneIndex* planes) {
+std::optional<PolySet> layer_copper(const Board& board, int layer, double max_error, ZonePlaneIndex* planes,
+                                    int fill_layer) {
+    if (fill_layer < 0) fill_layer = layer;
     if (layer < 0 || layer >= 64 || ((board.sliver_unread >> layer) & 1)) return {};
     PolySet out;
     std::vector<std::size_t> cache_ids;
@@ -385,11 +389,17 @@ std::optional<PolySet> layer_copper(const Board& board, int layer, double max_er
                 const Zone& zone = board.zones[zi];
                 for (std::size_t fi = 0; fi < zone.fills.size(); ++fi) {
                     const ZoneFill& f = zone.fills[fi];
-                    if (f.layer != layer) continue;
+                    if (f.layer != fill_layer) continue;
                     if (zone.thick_outline) return {};
                     const std::size_t ring_base = planes ? planes->base[zi][fi] : 0;
                     const auto& rings = f.poly.rings();
                     for (std::size_t ri = 0; ri < rings.size(); ++ri) {
+                        if (planes && planes->cache.slots[ring_base + ri].plane) {
+                            cache_ids.resize(out.size(), SIZE_MAX);
+                            cache_ids.push_back(ring_base + ri);
+                            out.emplace_back();
+                            continue;
+                        }
                         const auto& points = rings[ri];
                         Ring r;
                         r.reserve(points.size());

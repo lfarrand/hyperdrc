@@ -14,9 +14,8 @@
       "inputs_sha256": "55a25536a185afa22e05fd940d82c983ac1b2447444a5d84dd863db48971504f"
     },
     "vme-wren": {
-      "instructions": 8915611326,
-      "inputs_sha256": "5042e81373ecb03f46942e7ff51f44a13bd2ca56f0c3adc1660e97c443d6f793",
-      "cause": "Copper text enables copper_sliver on all 12 layers. With the four new mask and silk checks, the count rises from 6,321,030,774 to 8,915,611,326 when slivers run (+2,594,580,552). Measured on ub-5 with GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0. See docs/BENCHMARKS.md."
+      "instructions": 6566395545,
+      "inputs_sha256": "5042e81373ecb03f46942e7ff51f44a13bd2ca56f0c3adc1660e97c443d6f793"
     },
     "jetson-agx-thor-baseboard": {
       "instructions": 6083579883,

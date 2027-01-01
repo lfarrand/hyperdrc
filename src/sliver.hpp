@@ -42,6 +42,8 @@ PolySet custom_pad_polygon(const PadGeom& g, const Pad& pad, double error);
 
 // Join all nets on one layer for the copper sliver check. No value means
 // the layer has copper that we cannot include in the union.
-std::optional<PolySet> layer_copper(const Board& board, int layer, double max_error, ZonePlaneIndex* planes = nullptr);
+// Only use a different fill layer when plane_sources has proved equal fills.
+std::optional<PolySet> layer_copper(const Board& board, int layer, double max_error, ZonePlaneIndex* planes = nullptr,
+                                    int fill_layer = -1);
 
 }  // namespace hd

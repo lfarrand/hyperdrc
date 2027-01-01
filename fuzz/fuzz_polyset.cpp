@@ -12,6 +12,7 @@
 
 #include "polyset_oracle.hpp"
 #include "../src/connection_width.hpp"
+#include "../src/polyset_cache.hpp"
 
 namespace {
 using namespace hd::polyset;
@@ -154,6 +155,29 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (curves.next() & 1) stroke_bezier(a, m, c, d, width, opt);
 
     const PolySet s = b.set(), t = b.set();
+    // Put a pointed island inside a plane hole. Move its tip across
+    // the sloping edge in nm steps. Both planes need at least 64 points
+    // for the cached union. Check every outer vertex in contour order.
+    if (size >= 4 && data[0] == 254) {
+        const int slope = (data[1] - 128) * 1001;
+        const int tip = 800000 + slope / 2 + data[2] - 128;
+        const Ring window{{-1500000, -1000000}, {800000, -1000000},
+                          {800000 + slope, 1000000}, {-1500000, 1000000}};
+        const Ring outer{{-3000000, -3000000}, {3000000, -3000000}, {3000000, 3000000}, {-3000000, 3000000}};
+        const Ring island{{-1000000, -400000}, {0, -400000}, {0, -60000}, {tip, 0},
+                          {0, 60000}, {0, 400000}, {-1000000, 400000}};
+        const auto frame = fracture({{outer, {window, circle({0, 2000000}, 200000, {}, 64)}}});
+        const auto inner = fracture({{island, {circle({-500000, 0}, 50000, {}, 64)}}});
+        if (frame.size() != 1 || inner.size() != 1) std::abort();
+        PolySet planes{{frame.front(), {}}, {inner.front(), {}}};
+        if (data[3] & 1) std::swap(planes[0], planes[1]);
+        auto outlines = [&](const PolySet& set) {
+            auto result = b.outlines_only(set);
+            std::ranges::sort(result, {}, &Region::outline);
+            return result;
+        };
+        if (outlines(simplify_cached(planes, nullptr, {})) != outlines(unite(planes))) std::abort();
+    }
     // The small random sets rarely produce long lists of horizontal joins.
     // Join two bars with dividers of different widths. Each gap is a hole.
     if (size >= 2 && data[0] == 255) {
