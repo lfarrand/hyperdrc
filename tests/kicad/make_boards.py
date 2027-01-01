@@ -6774,6 +6774,43 @@ def dangling_arc_radius():
     return b
 
 
+def annular_front_ratio():
+    """Seed 104097207. A padstack sets the radius of the corner without a chamfer."""
+    b = Board("annular_front_ratio", rules={"min_via_annular_width": 0.13}).outline(0, 0, 40, 20)
+    for i, ratio in enumerate(("0.0144", "0", "0.25"), 1):
+        body = ('(size 0.7 0.7) (drill 1.2) (layers "*.Cu" "*.Mask") '
+                '(padstack (mode custom) (layer "F.Cu" (shape roundrect) (size 0.7 0.7) '
+                f'(roundrect_rratio {ratio}) (chamfer_ratio 0.4515) (chamfer top_right bottom_right bottom_left)))')
+        b.footprint(f"P{i}", i * 10, 10, 45, [("1", "thru_hole", "circle", (0, 0), 0, body)])
+    return b
+
+
+def thermal_pad_union():
+    """Seed 104099124. One stored spoke crosses the expanded union of the pad and its arc."""
+    b = Board("thermal_pad_union", rules={"min_resolved_spokes": 4}).outline(0, 0, 20, 20)
+    custom = (' (options (clearance outline) (anchor circle))'
+              ' (primitives (gr_poly (pts (xy 0.5 0.4) (xy -0.5 0.4)'
+              ' (arc (start -0.5 -0.3) (mid 0 -0.6) (end 0.5 -0.3))) (width 0) (fill yes))'
+              ' (gr_arc (start 1.2 0.4) (mid 0.8 0.7) (end 0.3 0.3) (width 0.15)))')
+    smd_pad(b, "P1", 10, 10, 0.4, 0.4, "N1", shape="custom", angle=45, extra=custom)
+    b.raw(filled_zone(b, "N1", "F.Cu", [(11.1, 9.5, 13, 9.7)], (6, 6, 14, 14))
+          .replace("connect_pads yes", "connect_pads"))
+    return b
+
+
+def tie_arc_centre():
+    """Seed 104099818. The placed arc misses the marker on its polygonal outline."""
+    b = Board("tie_arc_centre").outline(65, 5, 85, 25)
+    arc = ('(fp_arc (start -1.8 -0.369097) (mid -0.088257 0.1) (end -0.75 -1.35) '
+           f'(stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    line = ('(fp_line (start 0.8 -0.874406) (end -1.85 -0.339204) '
+            f'(stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    pads = [("1", "smd", "circle", (-1.65923, 0.356028), 0, '(size 0.574873 0.574873) (layers "F.Cu" "F.Mask")'),
+            ("2", "smd", "circle", (0.00301, -0.377344), 0, '(size 0.959094 0.959094) (layers "F.Cu" "F.Mask")')]
+    b.footprint("T1", 75, 15, 242, pads, extra='(net_tie_pad_groups "1" "2") ' + arc + " " + line)
+    return b
+
+
 def pad_ring_paste():
     """Seed 2027046725. Only P3 loses all paste when KiCad rotates the diameter."""
     b = Board("pad_ring_paste").outline(0, 0, 40, 20)
@@ -8622,7 +8659,7 @@ ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
     sliver_drawings, sliver_odd, zone_detail, connection_scanline, connection_bridge, connection_via_span,
-    dangling_arc_radius, pad_ring_paste,
+    dangling_arc_radius, pad_ring_paste, annular_front_ratio, thermal_pad_union, tie_arc_centre,
     connection_rect_order, connection_polygon_arc, pad_crossing_fills, pad_fill_edges, arc_pad_stroke,
     outline_dimension, outline_dimension_above,
     copper_alias, connection_silent,

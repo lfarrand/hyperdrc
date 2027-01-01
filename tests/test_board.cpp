@@ -1415,6 +1415,7 @@ TEST_CASE("the simple footprint fields and the full tree give the same pads", "[
         CHECK(a.at.x == b.at.x);
         CHECK(a.at.y == b.at.y);
         CHECK(a.angle == b.angle);
+        CHECK(a.corner_ratio == b.corner_ratio);
         CHECK(a.copper.at(0).rratio == b.copper.at(0).rratio);
         CHECK(a.copper.at(0).kind == b.copper.at(0).kind);
         CHECK(a.copper.at(0).size.x == b.copper.at(0).size.x);

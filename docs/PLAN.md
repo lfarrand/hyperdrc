@@ -2799,7 +2799,11 @@ Item 24 still requires three consecutive successful scheduled runs.
 **1 January 2027.** Seeds 2027045308 and 2027046725 brought the list to
 215 seeds. The boards `dangling_arc_radius` and `pad_ring_paste` test the
 radius that KiCad uses for a track end and the size of a rotated custom
-pad. These local tests do not count as scheduled runs.
+pad. Seeds 104097207, 104099124 and 104099818 brought the list to 218.
+The boards `annular_front_ratio`, `thermal_pad_union` and `tie_arc_centre`
+test the front layer corner ratio, the outline of a custom pad at half
+the thermal gap and the graphic named in a net-tie short.
+These local tests do not count as scheduled runs.
 
 #### 25. Move the baseline to KiCad 10.0.9 (done 2026-12-27)
 

@@ -538,8 +538,10 @@ For `min_resolved_spokes`, KiCad requires one unquoted number. It reads
 the signed decimal integer before a point or exponent. HyperDRC uses the
 same 64-bit conversion as Linux KiCad 10.0.9, then takes the low 32 bits
 as a signed integer. In `thermals`, both `+4.5e+0` and `4294967300` set a minimum of four.
-The checker can offset a convex custom pad when one polygon contains the other
-parts. It reports other custom outlines as incomplete.
+For a custom pad, KiCad joins the anchor and primitives at the project
+tolerance before rotation. The thermal check expands the placed copper by
+half the gap plus 20 µm, cuts any holes open and tests the first outline
+(`thermal_pad_union`). A failed conversion leaves this check incomplete.
 
 ## The checker
 
@@ -680,6 +682,10 @@ footprint, the footprint's graphics that touch are one piece, and all pads that 
 must be in one group. If not, the finding is a `shorting_items`. This check looks on the front,
 the first inner and the back layer only. It includes `In1.Cu` even on two-layer boards,
 where a through-hole pad can still have its inner annulus for this check.
+KiCad names a graphic only if it hits the marker within 1 nm. For an arc,
+the test uses the centre and ordered ends rotated with the footprint.
+Fitting a circle through the three placed points can move the stroke
+across the marker (`tie_arc_centre`).
 The reader decodes quoted strings before it splits pad groups. KiCad accepts up to
 two hexadecimal or three octal digits for one byte. Both readers reject a string
 that is invalid UTF-8, from raw bytes or from numeric escapes: KiCad reads such a name as an
@@ -1904,6 +1910,9 @@ gives a note, and the board is not fully checked (exit 3):
   (`kicad_rotated_distance`). For the annular ring, KiCad rounds half the size
   of a rectangle or trapezoid before rotation. This includes rounded and chamfered
   corners. It truncates half the size of a circle or oval. See `annular_odd`.
+  The pad and its F.Cu padstack entry set the same corner ratio in file order.
+  For a chamfered pad, the other corners keep a radius of one quarter of
+  the short side unless the file gives a ratio, including zero (`annular_front_ratio`).
   Ties within a nanometre on turned geometry depend on KiCad's
   integer arithmetic: turned points are rounded to whole nm as `RotatePoint` rounds them
   (`rotate_board`), and between straight shapes (tracks, vias, round and oval pads, holes) the

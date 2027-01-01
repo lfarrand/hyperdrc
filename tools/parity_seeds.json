@@ -840,6 +840,21 @@
     "cause": "A DRC_WARNING marker displays empty text. Its pen still contributes to the missing outline marker. See outline_variables."
   },
   {
+    "seed": 104097207,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the F.Cu corner ratio of 0.0144 on the chamfered pad. Its annular width is 109952 nm. See annular_front_ratio."
+  },
+  {
+    "seed": 104099124,
+    "date": "2027-01-01",
+    "cause": "KiCad joins the polygon and arc before it expands the custom pad to count thermal spokes. See thermal_pad_union."
+  },
+  {
+    "seed": 104099818,
+    "date": "2027-01-01",
+    "cause": "KiCad rotates the arc centre with the footprint. Only the two pads appear in the short. See tie_arc_centre."
+  },
+  {
     "seed": 2027015198,
     "date": "2027-01-01",
     "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D99 near curved walls. See creep_groove_custom."

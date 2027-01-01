@@ -30,6 +30,25 @@
         "via_dangling/warning": 2
       }
     },
+    "annular_front_ratio": {
+      "why": "Seed 104097207. Only P1 has a ring below 0.13 mm. Its F.Cu entry sets a corner ratio of 0.0144. P2 has a square corner and P3 uses 0.25.",
+      "kicad": {
+        "annular_width/error": 1,
+        "padstack/warning": 3
+      }
+    },
+    "thermal_pad_union": {
+      "why": "Seed 104099124. One spoke crosses the outline at the end of the custom pad arc. The zone requires four.",
+      "kicad": {
+        "starved_thermal/error": 1
+      }
+    },
+    "tie_arc_centre": {
+      "why": "Seed 104099818. The marker lies 37 nm outside the rotated arc stroke. KiCad names both pads and no graphic.",
+      "kicad": {
+        "shorting_items/error": 1
+      }
+    },
     "pad_ring_paste": {
       "why": "Seed 2027046725. After rotation the ring is 1.300002 mm high. The paste margins leave 2 nm on P1, 1 nm on P2 and no paste on P3.",
       "kicad": {

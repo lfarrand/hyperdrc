@@ -3009,24 +3009,32 @@ class RunTests(unittest.TestCase):
     def test_zone_connections_fail_closed(self):
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
             import make_boards as m
-        for item in ("custom pad", "unknown fill", "line"):
+        for item in ("custom pad", "rounded primitive", "unknown fill", "line"):
             b = m.Board("unchecked_zone")
             b.outline(-5, -5, 8, 5)
-            if item != "custom pad":
+            if item in ("unknown fill", "line"):
                 m.smd_pad(b, "P", 0, 0, 1, 1, "GND")
                 if item == "line":
                     b.raw('(gr_line (start 1 0) (end 3 0) (stroke (width 0.2) (type solid)) (layer "F.Cu"))')
                 else:
                     b.raw('(gr_rect (start 1 0) (end 3 1) (fill) (stroke (width 0.2) (type solid)) (layer "F.Cu"))')
             else:
+                # A line joins the anchor. A rounded rectangle still lacks an exact outline.
+                primitive = ("(gr_line (start 0 0) (end 1 0) (width 0.2))" if item == "custom pad" else
+                             "(gr_rect (start 0 0) (end 1 1) (radius 0.1) (width 0) (fill yes))")
                 m.smd_pad(b, "P", 0, 0, 1, 1, "GND", shape="custom",
                           extra=" (options (clearance outline) (anchor circle))"
-                                " (primitives (gr_line (start 0 0) (end 1 0) (width 0.2)))")
+                                f" (primitives {primitive})")
             b.raw(m.filled_zone(b, "GND", "F.Cu", [(-2, -2, 2, 2)]).replace("connect_pads yes", "connect_pads"))
             b.write(self.tmp)
             result = subprocess.run([os.environ["HD_BIN"], "--input", os.path.join(self.tmp, b.name + ".kicad_pcb"),
                                      "--report", "-", "-q"], capture_output=True, text=True)
             report = json.loads(result.stdout)
+            if item == "custom pad":
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(report["complete"], report["notes"])
+                self.assertEqual(report["counts"], {})
+                continue
             if item == "line":
                 # The board line has no net. It overlaps the GND fill.
                 self.assertEqual(result.returncode, 2, result.stderr)

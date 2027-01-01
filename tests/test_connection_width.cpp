@@ -277,7 +277,7 @@ TEST_CASE("Connection width uses placed custom pad primitives", "[connection_wid
     g.primitives.push_back(p);
     pad.copper[0] = build_pad_copper(g, pad.at, pad.angle);
     CHECK_FALSE(pad_outlines(pad, 0, 5000).empty());
-    CHECK_FALSE(custom_outlines(pad.copper[0], pad.at, 45, 5000, false).empty());
+    CHECK_FALSE(custom_outlines(g, pad.at, 45, 5000, false).empty());
     g.anchor = PadShapeKind::Circle;
     pad.copper[0] = build_pad_copper(g, pad.at, pad.angle);
     CHECK_FALSE(pad_outlines(pad, 0, 5000).empty());

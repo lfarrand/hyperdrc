@@ -7153,7 +7153,7 @@ struct Checker {
             for (const auto& c : pad.copper) {
                 if (hit || !c.box.overlaps(box)) continue;
                 if (c.custom) {
-                    for (const auto& outline : custom_outlines(c, pad.at, pad.angle, rules.max_error, false)) {
+                    for (const auto& outline : custom_outlines(*c.custom, pad.at, pad.angle, rules.max_error, false)) {
                         std::vector<Vec> ring;
                         for (auto q : outline) ring.push_back({static_cast<double>(q.x), static_cast<double>(q.y)});
                         if (near_fill(Polygon({std::move(ring)}), p, minimum)) hit = true;

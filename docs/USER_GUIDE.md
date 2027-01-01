@@ -935,8 +935,9 @@ project. HyperDRC ignores them too, and says so in a note.
   The pad can override the connection type and thermal gap. Otherwise pad rules
   take precedence over footprint rules, then local footprint and zone settings.
   Width affects the fill. Refill the board in KiCad after you change it.
-  If the pad needs a polygon union or the geometry exceeds the integer range
-  of the test, the report marks the check incomplete.
+  For a custom pad, the checker joins the anchor and primitives before it
+  counts spokes. The report marks the check incomplete if the outline cannot
+  be built or the geometry exceeds the integer range of the test.
 
 ### Copper necks, slivers and zone intersections
 

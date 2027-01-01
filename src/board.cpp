@@ -349,7 +349,7 @@ bool is_unsigned_int(const std::string& s) {
 struct SimpleFields {
     std::string_view text;
     std::string_view value, number, shape, layer, net, pin, pin_name;
-    bool quoted_net = false, has_angle = false;
+    bool quoted_net = false, has_angle = false, has_ratio = false;
     unsigned layer_flags = 0;
     Vec at{}, size{};
     double angle = 0, ratio = 0;
@@ -417,7 +417,8 @@ struct SimpleFields {
             else if (other == "B.Paste") layer_flags |= Pad::kBackPaste;
             else return false;
         }
-        if (take("(roundrect_rratio ") && (!numeric(ratio) || !take(")"))) return false;
+        has_ratio = take("(roundrect_rratio ");
+        if (has_ratio && (!numeric(ratio) || !take(")"))) return false;
         if (take("(net ")) {
             space();
             quoted_net = text.starts_with('"');
@@ -3536,6 +3537,7 @@ private:
         g.size = fields.size;
         if (g.size.x <= 0 || g.size.y <= 0) g.size = {1000, 1000};  // KiCad makes such a pad 1 um
         g.rratio = std::clamp(fields.ratio, 0.0, 0.5);
+        if (fields.has_ratio) pad.corner_ratio = g.rratio;
         finish_pad(n, fp, pad, std::move(g), false);
     }
 
@@ -3554,6 +3556,8 @@ private:
         }
         PadGeom g;
         g.shape = shape_kind(n.atom_at(3), n.line);
+        // The pad and its F.Cu entry both set the same ratio, in file order.
+        g.rratio = -1;  // an explicit zero gives a square corner
         if (const SNode* at = n.find("at")) {  // KiCad: no (at) puts the pad on the footprint's anchor
             pad.at = place(point(*at));
             pad.angle = at->size() > 3 && !at->items[3].is_list ? at->number_at(3) : 0.0;
@@ -3667,10 +3671,8 @@ private:
             pad.layer_flags |= Pad::kFrontCu | Pad::kBackCu;
         }
         if (g.size.x <= 0 || g.size.y <= 0) g.size = {1000, 1000};  // KiCad makes such a pad 1 um
-        // PAD starts with a radius of one quarter of the short side. A
-        // chamfer leaves this radius on the other corners unless the file
-        // gives a ratio (including zero).
-        if (g.shape == PadShapeKind::ChamferedRect && !n.find("roundrect_rratio")) g.rratio = 0.25;
+        if (g.rratio >= 0) pad.corner_ratio = g.rratio;
+        else g.rratio = g.shape == PadShapeKind::ChamferedRect ? pad.corner_ratio : 0;
         pad.bores = read_bores(n);
         pad.uuid = uuid_of(n);
         pad.line = n.line;
@@ -3697,7 +3699,6 @@ private:
             if (pg.shape == PadShapeKind::Custom && pg.sliver_incomplete)
                 b_.sliver_unread |= pad.has_hole() ? UINT64_MAX : pad.layers;
         }
-        if (n.find("roundrect_rratio")) pad.corner_ratio = g.rratio;
         if (const auto* angle = n.find("thermal_bridge_angle")) pad.thermal_angle = angle->number_at(1);
         else if (g.shape == PadShapeKind::Circle || (g.shape == PadShapeKind::Custom &&
                  g.anchor == PadShapeKind::Circle && version_ > 20211014))

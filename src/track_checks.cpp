@@ -577,8 +577,8 @@ polyset::Ring via_outline(const Via& v, int layer, OutlineCache* cache) {
 
 // PAD::MergePrimitivesAsPolygon. Join the primitives in the pad frame.
 // Rotate only after the union, then inflate for ERROR_OUTSIDE.
-std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double angle, double error, bool outside) {
-    const auto& g = *c.custom;
+std::vector<polyset::Ring> custom_outlines(const PadGeom& g, Vec at, double angle, double error, bool outside,
+                                           std::int32_t clearance, std::int32_t offset_error) {
     const auto hx = half_of(g.size.x), hy = half_of(g.size.y);
     PolySet anchor, parts;
     auto circle = [&](Vec centre, double radius, bool outer) {
@@ -635,19 +635,22 @@ std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double an
         }
     }
     const auto local = polyset::combine(polyset::Op::Union, anchor, polyset::simplify(std::move(parts)));
-    const auto centre = to_p(at) + rotate(to_p(c.offset), angle);
+    const auto centre = to_p(at) + rotate(to_p(g.offset), angle);
     PolySet placed;
     for (auto& ring : polyset::fracture(local)) {
         for (auto& p : ring) p = checked(rotate({p.x, p.y}, angle) + centre);
         placed.push_back({std::move(ring), {}});
     }
-    if (outside) placed = polyset::offset(placed, 5000);
+    if (outside) {
+        const auto distance = polyset::curve::integer(double(clearance) + offset_error);
+        placed = polyset::offset(placed, distance, polyset::Join::Round, offset_error);
+    }
     return polyset::fracture(std::move(placed));
 }
 
 std::vector<polyset::Ring> pad_outlines(const Pad& pad, int layer, double error) {
     const auto& c = pad.copper_on(layer);
-    if (c.custom) return custom_outlines(c, pad.at, pad.angle, error, true);
+    if (c.custom) return custom_outlines(*c.custom, pad.at, pad.angle, error, true);
     if (c.kind == PadShapeKind::RoundRect && c.rratio >= 0 && c.rratio <= 0.5) {
         // TransformShapeToPolygon rounds each half size to the nearest nm.
         const P centre = to_p(pad.at) + rotate(to_p(c.offset), pad.angle);

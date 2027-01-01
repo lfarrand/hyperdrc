@@ -659,6 +659,25 @@ TEST_CASE("a custom pad uses the number of spoke proxies", "[zones][thermal]") {
     CHECK(r.violations[0].ignored_spokes == 1);
     CHECK_THAT(describe(b, r.violations[0]), ContainsSubstring("isolated island"));
     CHECK(thermal(thermal_board("custom", options + proxies)).violations.size() == 1);
-    const auto complex = thermal_board("custom", options + "(gr_line (start 0 0) (end 2 0) (width 1)))");
+}
+
+TEST_CASE("thermal spokes use the union of custom pad primitives", "[zones][thermal]") {
+    const std::string options = "(options (clearance outline) (anchor circle)) (primitives ";
+    auto complex = thermal_board("custom", options + "(gr_line (start 0 0) (end 2 0) (width 1)))");
+    const auto merged = thermal(complex);
+    CHECK_FALSE(merged.thermals_unchecked);
+    CHECK(merged.violations.empty());  // the entire fill lies inside the expanded line
+    const auto narrow = thermal_board("custom", options + "(gr_line (start 0 0) (end 0.9 0) (width 0.2)))");
+    const auto one = thermal(narrow);
+    REQUIRE_FALSE(one.thermals_unchecked);
+    REQUIRE(one.violations.size() == 1);
+    CHECK(one.violations[0].actual == 1);
+
+    auto& c = complex.pads.at(0).copper.at(0);
+    auto unsupported = std::make_shared<PadGeom>(*c.custom);
+    unsupported->primitives.at(0).approximate = true;
+    c.custom = unsupported;
+    CHECK(thermal(complex).thermals_unchecked);
+    c.custom.reset();
     CHECK(thermal(complex).thermals_unchecked);
 }

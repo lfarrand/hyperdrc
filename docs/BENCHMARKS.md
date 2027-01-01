@@ -1,5 +1,28 @@
 # Benchmarks
 
+## Three nightly parity fixes on 2027-01-01
+
+We compared the changes for seeds 104097207, 104099124 and 104099818
+with `f0370026` on Ubuntu 26.04 x86-64. Both Release builds used GCC 13.4.0
+with outline fonts off. Callgrind 3.26.0 counted one run per board with
+glibc 2.43 and `--threads 1 --all-track-errors --creepage-kicad`.
+All three input hashes matched the unchanged budget.
+
+| Board | Parent instructions | New instructions | Change | From parent | From budget |
+|---|---:|---:|---:|---:|---:|
+| video | 581,530,715 | 581,208,806 | −321,909 | −0.055% | −20.343% |
+| vme-wren | 6,224,936,247 | 6,224,180,242 | −756,005 | −0.012% | −5.212% |
+| jetson-agx-thor-baseboard | 5,911,471,928 | 5,910,933,065 | −538,863 | −0.009% | −2.838% |
+
+KiCad 10.0.9 and HyperDRC agreed on 7,281 findings on 393 fixtures
+and 1,507 on 13 demos. No severity differed. KiCad's limits left
+233 more findings outside the comparison. Each new fixture failed on
+the parent and passed after the fix.
+
+All three corrected seeds matched on the first run. All 200 fixed seeds
+and 218 saved seeds matched. Two fixed seeds and three saved seeds
+needed a repeat run of KiCad.
+
 ## Night 4 follow-up on 2027-01-01
 
 We repeated the Callgrind test below on the same machine. We rebuilt
