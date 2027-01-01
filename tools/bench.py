@@ -112,7 +112,7 @@ an earlier run can never stand in for a failed one.
 """
 import argparse
 from decimal import Decimal
-from collections import Counter
+from collections import Counter, deque
 import hashlib
 import json
 import math
@@ -3024,7 +3024,7 @@ def connection_keys(kicad, ours, scope, board_text):
     return ks, os_
 
 
-def mask_witnesses(kicad, ours, findings, severity):
+def mask_witnesses(kicad, ours, findings, severity, ours_severity):
     """KiCad 10.0.9 RC_ITEM::GetJsonViolation writes only the first two IDs.
     A simple opening has three. Worker order decides which exposed item is
     visible in JSON. Match each occurrence to one triple with that opening
@@ -3047,23 +3047,44 @@ def mask_witnesses(kicad, ours, findings, severity):
         key = (kind, tuple(sorted(ids)))
         if ids in choices and key in findings:
             rows.append((key, severity_label(v), choices[ids]))
-    # Reassign an earlier match if a later witness has only one choice.
-    matched = {}
-
-    def assign(index, seen):
-        for triple in rows[index][2]:
-            if triple in seen:
-                continue
-            seen.add(triple)
-            if triple not in matched or assign(matched[triple], seen):
-                matched[triple] = index
-                return True
-        return False
-
-    for i, (key, _, _) in enumerate(rows):
+    # Start with free exact matches. Then take the cheapest augmenting path
+    # from any unmatched row. Each new label mismatch costs one, and replacing
+    # a mismatched assignment refunds one. This maximises the number matched
+    # first, then minimises severity differences even when reassignment is needed.
+    keys, owner = {}, {}
+    for i, (key, label, candidates) in enumerate(rows):
         findings.discard(key)
-        assign(i, set())
-    keys = {i: triple for triple, i in matched.items()}
+        for triple in candidates:
+            if triple not in owner and ours_severity[triple] == label:
+                keys[i], owner[triple] = triple, i
+                break
+    while len(keys) < len(rows):
+        cost = {i: 0 for i in range(len(rows)) if i not in keys}
+        queue = deque(cost)
+        previous = {}
+        best = None
+        while queue:
+            i = queue.popleft()
+            for triple in rows[i][2]:
+                label = ours_severity[triple]
+                total = cost[i] + (rows[i][1] != label)
+                j = owner.get(triple)
+                if j is None:
+                    if best is None or total < best[0]:
+                        best = total, i, triple
+                else:
+                    total -= rows[j][1] != label
+                    if j not in cost or total < cost[j]:
+                        cost[j], previous[j] = total, i
+                        queue.append(j)
+        if best is None:
+            break
+        _, i, triple = best
+        while i in keys:
+            owner[triple] = i
+            keys[i], triple = triple, keys[i]
+            i = previous[i]
+        keys[i], owner[triple] = triple, i
     for i, (key, level, _) in enumerate(rows):
         result = keys.get(i, key)
         if result in findings:
@@ -3088,7 +3109,7 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=No
     osev = severities(ours, edge_roles=edge_roles, is_kicad=False)
     field_keys(kicad, scope, k, ksev, True)
     field_keys(ours, scope, o, osev, False)
-    mask_witnesses(kicad, ours, k, ksev)
+    mask_witnesses(kicad, ours, k, ksev, osev)
     repeated_text_limits(kicad, k, ksev)
     repeated_text_limits(ours, o, osev)
     for make_keys in (angle_keys, sliver_keys, length_keys, skew_keys, via_count_keys, gap_keys, uncoupled_keys, profile_keys, unconnected_keys, zone_keys):

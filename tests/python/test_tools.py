@@ -225,6 +225,23 @@ class ScanTests(unittest.TestCase):
                 result = bench.compare_reports(kicad, ours, scope)
                 self.assertEqual((result["both"], result["severity_diff"]), (2, expected))
 
+        # Two distinct bridges can have the same visible pair. Neither report's
+        # order determines which bridge carries an exclusion or a warning.
+        coated = dict(excluded=True, comment="coated")
+        for left, right, expected in ((coated, {}, 0), (coated, dict(excluded=True, comment="other"), 0),
+                                      (dict(severity="warning"), {}, 0), (coated, None, 1)):
+            kicad, ours = report("gv", "gv"), report("gvt", "gvf")
+            for data in (kicad, ours):
+                data["violations"][0].update(left)
+                data["violations"][1].update(right or {})
+            if right is None:
+                ours["violations"][0]["comment"] = "different"
+            for a, b in itertools.product((1, -1), repeat=2):
+                with self.subTest(left=left, right=right, orders=(a, b)):
+                    result = bench.compare_reports({"violations": kicad["violations"][::a]},
+                                                   {"violations": ours["violations"][::b]}, scope)
+                    self.assertEqual((result["both"], result["severity_diff"]), (2, expected))
+
     def test_board_comments(self):
         text = ('# unmatched ( "\n(kicad_pcb (net 1 "A#1")\n'
                 '\t # (segment (uuid hidden))\r\n(via (uuid real)))\n# end')
