@@ -4307,6 +4307,18 @@ class PrivateSummaryTests(unittest.TestCase):
                 self.assertEqual(line.split("|")[3].strip(), "0")
             self.assertTrue(creepage_summary.checked_row("Public", "physical", *result)[0])
 
+    def test_incomplete_surface_status_keeps_board_text_private(self):
+        for note, expected in [
+                ("outline font text on PRIVATE: silkscreen clearance not fully checked", "surface check, outline font text"),
+                ("PRIVATE: silkscreen clearance not fully checked", "surface check"),
+                ("PRIVATE on solder mask not checked", "solder mask"),
+                ("PRIVATE", None)]:
+            report = {"complete": False, "notes": [None, note]}
+            ok, line = creepage_summary.checked_row("Pinned", "physical", 3, report, 1, 2)
+            self.assertFalse(ok)
+            self.assertNotIn("PRIVATE", line)
+            self.assertIn("| incomplete" + (" (" + expected + ")" if expected else "") + " |", line)
+
     def test_creepage_failures_keep_each_row_private(self):
         secret = "synthetic-private-text"
         partial = {"complete": False, "notes": [secret, "creepage not fully checked: 1 arc(s) within reach of a "
