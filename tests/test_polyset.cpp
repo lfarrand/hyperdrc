@@ -773,6 +773,36 @@ TEST_CASE("A plane with a narrow copper tip still needs the exterior waist test"
     CHECK(simplify_cached(in, &cache, {0}) == expected);
 }
 
+TEST_CASE("A plane tip splits at the rounded overlap and distance limits", "[polyset][sliver]") {
+    // KiCad 10.0.9 Simplify. The first two overlaps have squared lengths
+    // of 650 and 653 nm². The other two squared distances round to 101
+    // and 100 nm² when both ends of the tip move 1 nm to the left.
+    struct Case { int dx, dy, width; bool split; };
+    for (Case c : {Case{7, 23, 4, false}, {9, 22, 4, true}, {1718, 3805, 11, false}, {1719, 3805, 11, true}}) {
+        CAPTURE(c.dx, c.dy, c.width);
+        Ring plane;
+        for (int i = 0; i < 64; ++i) plane.push_back({i * 25000, 0});
+        const Point tip{800000 - c.dx, 1600000 + c.dy};
+        plane.insert(plane.end(), {{1600000, 0}, {1600000, 1600000}, {800000 + c.width, 1600000},
+                                   {tip.x + c.width, tip.y}, tip, {800000, 1600000}, {0, 1600000},
+                                   {0, 800000}, {400000, 800000}, {400000, 1200000}, {1200000, 1200000},
+                                   {1200000, 400000}, {400000, 400000}, {400000, 800000}, {0, 800000}});
+        for (bool start_at_tip : {false, true}) {
+            CAPTURE(start_at_tip);
+            if (start_at_tip) std::rotate(plane.begin(), std::ranges::find(plane, tip), plane.end());
+            const PolySet in{{plane, {}}};
+            const auto expected = simplify(in);
+            REQUIRE(expected.size() == 1);
+            const auto& outline = expected.front().outline;
+            REQUIRE((std::ranges::find(outline, tip) == outline.end()) == c.split);
+            PlaneCache cache(1);
+            CHECK(simplify_cached(in, &cache, {0}) == expected);
+            // The next layer supplies an empty ring for each stored plane.
+            if (cache.slots[0].plane) CHECK(simplify_cached({{}}, &cache, {0}) == expected);
+        }
+    }
+}
+
 TEST_CASE("A disc inside a hole must clear every edge of the hole", "[polyset][sliver]") {
     // The nearest point on the sloping side is (30000, 40000).
     // Check an exact tangent and a 1 nm change on either side.
