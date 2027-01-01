@@ -220,7 +220,7 @@ void drawing(PolySet& out, const GraphicGeom& g) {
 
 // PAD::MergePrimitivesAsPolygon uses the project's error for the anchor
 // and primitives. It joins them in the pad frame before it places the pad.
-PolySet custom_pad_polygon(const PadGeom& g, const Pad& pad, double error) {
+PolySet merge_pad_primitives(const PadGeom& g, double error) {
     PolySet anchor, parts;
     if (g.anchor == PadShapeKind::Rect) {
         const auto x = nm(g.size.x), y = nm(g.size.y);
@@ -247,6 +247,11 @@ PolySet custom_pad_polygon(const PadGeom& g, const Pad& pad, double error) {
         anchor.clear();
         for (Ring& r : polyset::fracture(std::move(merged))) anchor.push_back({std::move(r), {}});
     }
+    return anchor;
+}
+
+PolySet custom_pad_polygon(const PadGeom& g, const Pad& pad, double error) {
+    PolySet anchor = merge_pad_primitives(g, error);
     const Vec centre = pad.at + kicad_rotate(g.offset, pad.angle);
     for (auto& region : anchor)
         for (Point& p : region.outline)

@@ -23,6 +23,48 @@
         "isolated_copper/warning": 7
       }
     },
+    "pad_crossing_fills": {
+      "why": "Seeds 2027038988 and 2027039023. KiCad joins the primitives before it adds the anchor. Only P1 has two outlines.",
+      "kicad": {
+        "padstack_invalid/error": 1,
+        "copper_sliver/warning": 2
+      }
+    },
+    "connection_bridge": {
+      "why": "Seed 2027039364. KiCad cuts the hole at the top of its vertical side. The three necks measure 0.1100, 0.1335 and 0.1457 mm.",
+      "kicad": {
+        "connection_width/warning": 3
+      }
+    },
+    "outline_dimension": {
+      "why": "Seed 2027039409. The aligned dimension sets the board bounds. The missing outline marker is at (76.5, 35.275875) mm.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "text_on_edge_cuts/error": 1
+      }
+    },
+    "arc_pad_stroke": {
+      "why": "Seed 2027039558. The last arc candidate leaves 0.0708 mm of clearance to the turned pad. The nearest candidate would give a short.",
+      "kicad": {
+        "clearance/error": 1
+      }
+    },
+    "creep_bored_pad": {
+      "why": "Seed 2027039990. A backdrill removes the copper of B1. Its box still permits a 0.5137 mm path from the via to G1.",
+      "kicad": {
+        "creepage/error": 1,
+        "track_dangling/warning": 1,
+        "via_dangling/warning": 1
+      }
+    },
+    "connection_scanline": {
+      "why": "Seed 2027036206. A distant arc adds scan lines on F.Cu. KiCad reports the 0.2000 mm neck only on the identical tracks on B.Cu.",
+      "kicad": {
+        "track_dangling/warning": 5,
+        "connection_width/warning": 1,
+        "unconnected_items/error": 2
+      }
+    },
     "connection_via_span": {
       "why": "Seed 2027019612. The microvia starts on disabled In17.Cu. KiCad includes its B.Cu pad in the 0.0398 mm neck but names only the through via.",
       "kicad": {
@@ -3073,6 +3115,17 @@
       "why": "The project variable inserts an incomplete rule. KiCad rejects the file. The width rule does not apply to the dangling track.",
       "kicad": {
         "track_dangling/warning": 1
+      }
+    },
+    "pad_fill_edges": {
+      "why": "The 1 nm stroke adds no width to the filled triangle. The filled rectangle shares one edge with the anchor. Both plated pads have one outline.",
+      "kicad": {}
+    },
+    "outline_dimension_above": {
+      "why": "The dimension above its witnesses reads 3 (mm). Its label puts the missing outline marker at (76.5, 33.275875) mm.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "text_on_edge_cuts/error": 1
       }
     }
   }

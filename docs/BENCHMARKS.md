@@ -1,5 +1,46 @@
 # Benchmarks
 
+## Night 4 parity on 2027-01-01
+
+We measured three Release builds on Ubuntu 26.04 x86-64 with GCC 13.4.0,
+glibc 2.43 and Callgrind 3.26.0. We disabled outline fonts and used
+`--threads 1 --all-track-errors --creepage-kicad`. All three input hashes
+matched the budget. The last two columns compare the final instruction
+count with Night 3 and with the unchanged budget.
+
+| Board | Night 3 (`dea91a7b`) | First Night 4 build (`0068d135`) | Final Night 4 build | From Night 3 | From budget |
+|---|---:|---:|---:|---:|---:|
+| video | 586,381,146 | 585,007,460 | 586,095,700 | −0.049% | −19.673% |
+| vme-wren | 6,236,707,444 | 6,392,923,106 | 6,229,781,811 | −0.111% | −5.126% |
+| jetson-agx-thor-baseboard | 5,977,273,722 | 6,115,594,329 | 5,918,972,099 | −0.975% | −2.706% |
+
+The first Night 4 build added 154,665,226 instructions in `fracture_cached`
+on vme-wren and 137,236,491 on Jetson, including calls. The connection
+width check collected and sorted all vertex heights for each net and layer.
+The increase in `layer_scanlines` was 115,971,891 and 92,906,177 instructions.
+The scan loop in Clipper2 also checked the intervals between local heights.
+
+The final build sorts heights only when an edge can change order.
+For a large plane with few crossings it searches strips of heights.
+Clipper2 reads the sorted list of local minima directly. The plane check
+reuses the bin of each vertex for the next edge. The polygon index uses
+narrower horizontal bands on large fills.
+
+KiCad 10.0.9 matched 7,269 findings on 388 fixtures in the worktree and
+1,507 on 13 demos. Its limits left 233 more findings beyond comparison.
+On the old `bore_routes` board, clipping the arc at both pads gave 6.2838 mm
+or 6.2837 mm. A 1 mm straight section at J2 leaves only U2 on the arc.
+KiCad printed 7.2837 mm in all 45 tests with different paths and allocator
+settings. All 14 findings in scope matched. KiCad can still name a different
+second item for the same length finding.
+
+The first and final Night 4 builds gave the same HyperDRC findings on
+all 401 boards and all 2,000 seeds from 2027045100 through 2027047099.
+KiCad matched 1,977 seeds on the first run and 21 more on a repeat run.
+Two differences also occurred on Night 3. Seed 2027045308 gave one extra
+`track_dangling` warning on a pair of arcs and a via. Seed 2027046725 gave
+one extra `padstack` warning for the solder paste margin of a custom pad.
+
 ## Routing on 2026-12-31
 
 We compared Car 4b with `72b5ff0a` on Ubuntu 26.04 x86-64. We used

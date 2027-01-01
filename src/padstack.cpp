@@ -232,6 +232,22 @@ private:
                 out_.complete = false;
                 return;
             }
+            // A filled polygon can cross itself. KiCad simplifies the primitives
+            // before adding the anchor. Rounding at a crossing can join or split
+            // outlines that a single sweep of all the edges counts differently.
+            if (std::any_of(g.primitives.begin(), g.primitives.end(), [](const auto& x) {
+                    return !x.proxy && x.kind == PadPrimitive::Kind::Poly && x.filled;
+                })) {
+                try {
+                    if (merge_pad_primitives(g, max_error_).size() > 1)
+                        invalid("(custom pad shape must resolve to a single polygon)");
+                } catch (const std::invalid_argument&) {
+                    out_.complete = false;
+                } catch (const std::runtime_error&) {
+                    out_.complete = false;
+                }
+                return;
+            }
             PadGeom own = g;  // MergePrimitivesAsPolygon works in the pad's own frame
             own.offset = {};
             const Region merged(kicad_poly::pad(own, {}, 0, max_error_));

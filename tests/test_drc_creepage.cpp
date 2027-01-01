@@ -1551,6 +1551,12 @@ TEST_CASE("creepage: disabled or drilled-out copper extends the net box without 
         CHECK(paths().empty());
         p.via(35, 25, 0.6, 0.3, "", "In6.Cu", "In8.Cu", "buried");
     }
+    SECTION("a pad with all copper removed by a backdrill") {
+        p.segment(5, 5, 6, 5, 0.2, "B.Cu", "");
+        CHECK(paths().empty());
+        p.raw(R"((footprint "L:B1" (layer "F.Cu") (at 35 25) (pad "" np_thru_hole circle (at 0 0)
+                  (size 0.6 0.6) (drill 0.3) (backdrill (size 0.7) (layers "B.Cu" "F.Cu")) (layers "*.Cu" "*.Mask"))))");
+    }
     SECTION("a via with all copper removed by two bores") {
         p.segment(5, 5, 6, 5, 0.2, "B.Cu", "");
         CHECK(paths().empty());

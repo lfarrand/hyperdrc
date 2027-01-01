@@ -4222,8 +4222,11 @@ struct Checker {
                 const bool rounded = g.geom.shape == GraphicShape::Rect && g.geom.corner_radius > 0 && g.geom.pts.size() >= 2;
                 grow(net_box[static_cast<std::size_t>(flash.graphic_net[i])], rounded ? round_rect_graphic_box(g.geom) : g.copper.box);
             }
+            // A bore can remove all the flashed copper of a pad. Connectivity
+            // still uses its original box if the pad has an annular ring.
             for (const Pad& p : board.pads)
-                if (!p.layers && pad_on_copper(p, p.disabled)) grow(net_box[static_cast<std::size_t>(p.net)], pad_box(p));
+                if ((!p.layers || p.bores.layers) && pad_on_copper(p, p.layers | p.disabled))
+                    grow(net_box[static_cast<std::size_t>(p.net)], pad_box(p));
             for (std::size_t i = 0; i < board.tracks.size(); ++i)
                 if (board.disabled(board.tracks[i].layer))
                     grow(net_box[static_cast<std::size_t>(flash.track_net[i])], creep_parent_box({ItemKind::Track, static_cast<int>(i)}));
@@ -7992,7 +7995,7 @@ std::optional<BBox> drawing_text_box(const Text& t, const Board& board, const Ru
     const double y = t.vertical == "Center" ? -std::floor(height / 2) : t.vertical == "Top" ? -extra : extra - height;
     BBox box = Checker::empty_box();
     for (Vec corner : {Vec{x, y}, Vec{x + width, y}, Vec{x, y + height}, Vec{x + width, y + height}}) {
-        const Vec p = t.at + kicad_rotate(corner, t.angle);
+        const Vec p = t.dimension_label.value_or(t.at) + kicad_rotate(corner, t.angle);
         Checker::grow(box, segment_box(p, p, 0));
     }
     return box;
@@ -8019,6 +8022,16 @@ Vec board_centre(const Board& board, const Rules& rules, std::vector<std::string
     for (const auto& t : board.texts) {
         if ((t.kind == Text::Box || t.kind == Text::Cell) && t.box) {
             Checker::grow(box, *t.box);
+        } else if (t.dimension_label && t.box) {
+            if (auto bounds = drawing_text_box(t, board, rules)) {
+                // PCB_DIMENSION_BASE::GetBoundingBox includes the last nm.
+                Checker::grow(*bounds, *t.box);
+                ++bounds->maxx;
+                ++bounds->maxy;
+                Checker::grow(box, *bounds);
+            } else {
+                deferred.push_back(&t);
+            }
         } else if (t.kind == Text::Plain) {
             if (const auto bounds = drawing_text_box(t, board, rules)) Checker::grow(box, *bounds);
             else deferred.push_back(&t);

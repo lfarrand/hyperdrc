@@ -288,7 +288,10 @@ TEST_CASE("kicad_int: the corner radius closes the arc for a round rectangle", "
     pad.rect = true;
     pad.r = 190515;
     const double gap = hd::closest_cores(arc, pad).dist - arc.r - pad.r;
-    CHECK_FALSE(collision(arc, pad, gap, 64148));  // Use the ordinary gap.
+    const auto open = collision(arc, pad, gap, 64148);
+    REQUIRE(open);
+    CHECK(open->hit);
+    CHECK(open->actual == 27936);  // The ordinary gap rounds to 27937 nm.
     const auto inside = collision(arc, pad, gap, 64149);
     REQUIRE(inside);
     CHECK_FALSE(inside->hit);  // Both ends of every side are too far inside the disc.

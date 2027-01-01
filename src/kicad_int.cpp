@@ -661,7 +661,10 @@ std::optional<Hit> collision(const CoreShape& a, const CoreShape& b, double gap,
         return pad.rect && pad.r > 0 && arc.curved && !arc.arc.line && kicad_ring_sweep(arc.arc) &&
                length(arc.arc.s - arc.arc.e) < clearance + pad.r;
     };
-    if (!chords && !(arc_rect && gap < 0) && !disc(a, b) && !disc(b, a)) {
+    // Each stroked side uses SHAPE_ARC::Collide(SEG). Its last colliding
+    // candidate can leave clearance even when the nearest one overlaps.
+    const bool stroked = (a.poly && a.r > 0 && b.curved) || (b.poly && b.r > 0 && a.curved);
+    if (!chords && !(arc_rect && gap < 0) && !(stroked && gap < clearance) && !disc(a, b) && !disc(b, a)) {
         if (std::abs(gap) > band && std::abs(gap - clearance) > band) return std::nullopt;
         // A core inside the other core, or two edges that cross.
         if (!arc_rect && gap + a.r + b.r <= 0) return Hit{true, 0};

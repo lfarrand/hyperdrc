@@ -1190,6 +1190,27 @@ TEST_CASE("net-tie cache uses the integer ring distance to a rectangle", "[drc][
         if (v.type == vt::kClearance) CHECK(v.actual == 48847);
 }
 
+TEST_CASE("a self-crossing fill joins the other primitives before the anchor", "[drc][pads]") {
+    const auto b = load_board(std::filesystem::path(HD_TEST_KICAD) / "pad_crossing_fills.kicad_pcb");
+    REQUIRE(b.pads.size() == 2);
+    const auto first = check_pad(b.pads[0], 5000);
+    const auto second = check_pad(b.pads[1], 5000);
+    REQUIRE(first.complete);
+    REQUIRE(second.complete);
+    REQUIRE(first.found.size() == 1);
+    CHECK(std::string_view(first.found.front().type) == vt::kPadstackInvalid);
+    CHECK(second.found.empty());
+}
+
+TEST_CASE("a turned pad side uses the last colliding arc candidate", "[drc][pads]") {
+    const auto b = load_board(std::filesystem::path(HD_TEST_KICAD) / "arc_pad_stroke.kicad_pcb");
+    const auto result = check(b, rules0());
+    CHECK(count(result, vt::kShorting) == 0);
+    REQUIRE(count(result, vt::kClearance) == 1);
+    for (const auto& v : result.violations)
+        if (v.type == vt::kClearance) CHECK(v.actual == 70799);
+}
+
 TEST_CASE("a net-tie exclusion can use the lower UUID pad's net code zero", "[drc][pads]") {
     const auto pads = smd("1", 0, 0, "") + smd("2", 1.1, 0, "");
     for (const bool tie : {false, true}) {

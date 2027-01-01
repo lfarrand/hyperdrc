@@ -492,8 +492,10 @@ struct Text {
     // parseRenderCache makes a separate outline glyph from each polygon.
     // Empty if KiCad would render the text again or the cache cannot be verified.
     PolySet glyphs;
-    // Exact bounding box for Box/Cell; conservative upper bound for Dimension.
+    // Box/Cell bounds. For dimensions, the line bounds if the label was
+    // placed, otherwise a conservative bound used only to prove containment.
     std::optional<BBox> box;
+    std::optional<Vec> dimension_label;
     // Saved render_cache on a board text box whose text needs font metrics
     // (LinebreakText) to verify whether KiCad keeps it or regenerates it.
     std::optional<RenderCache> unverified_cache;

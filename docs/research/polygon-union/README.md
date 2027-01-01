@@ -185,12 +185,30 @@ end where rounding cannot reverse the order. In other cases it tests the
 intermediate heights in descending order. It reuses the storage of an edge
 after the edge leaves the active list.
 
+Clipper2 already sorts local minima in descending order of height. The
+scan takes the next height from that list or from the queue of active
+edge tops, whichever is higher. At a tie it removes all edge tops at
+that height and inserts all the local minima in the same step.
+
+A verified plane can remove most of the copper from the union. The
+checker keeps the original heights, including those of the removed
+items. For a large plane in a single group it divides the signed 32-bit
+range into 4096 strips. It visits each strip that overlaps the open
+interval between two local scan lines, then sorts the distinct heights
+in that interval. If repeated searches visit as many entries as a full
+pass, the next search sorts the full list. The full sort uses three
+stable radix passes for lists of 1024 entries or more.
+
 We compared the rings from `simplify_cached` with KiCad 10.0.9 on the same
 7,483 net sets, 12 layers and 3,000 random sets. All rings had the same
 vertices. The sequence of rings or the starting point differed on 1,009
-net sets, 12 layers and 108 random sets. The connection width check still
-uses local scan lines when it joins the copper of each net. Its vertices
-can differ at a rounding limit.
+net sets, 12 layers and 108 random sets.
+
+Seed 2027036206 showed that the scan lines also affect connection width.
+In `connection_scanline` both layers have the same two straight tracks.
+Only F.Cu has a distant arc on the same net. KiCad reports a 0.2000 mm
+neck on B.Cu only. The connection width check now keeps the heights of
+all components of each net on each layer before it joins the copper.
 
 ### Input order
 

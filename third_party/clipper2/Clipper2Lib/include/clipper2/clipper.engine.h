@@ -217,6 +217,13 @@ namespace Clipper2Lib {
 		void AddPaths(const Paths64& paths, PathType polytype, bool is_open);
 	};
 
+	// HyperDRC: supply sorted, distinct heights covering the open scan interval.
+	struct ScanlineSource {
+		virtual const std::vector<int32_t>& Between(int64_t bottom, int64_t top) = 0;
+	protected:
+		~ScanlineSource() = default;
+	};
+
 	// ClipperBase -------------------------------------------------------------
 
 	class ClipperBase {
@@ -235,7 +242,7 @@ namespace Clipper2Lib {
 		LocalMinimaList::iterator current_locmin_iter_;
 		std::vector<Vertex*> vertex_lists_;
 		std::priority_queue<int64_t> scanline_list_;
-		const std::vector<int32_t>* extra_lines_ = nullptr;
+		ScanlineSource* extra_lines_ = nullptr;
 		IntersectNodeList intersect_nodes_;
         HorzSegmentList horz_seg_list_;
 		std::vector<HorzJoin> horz_join_list_;
@@ -318,7 +325,7 @@ namespace Clipper2Lib {
 	public:
 		virtual ~ClipperBase();
 		// HyperDRC: sorted scan lines of the other components of this union.
-		void ExtraScanlines(const std::vector<int32_t>* lines) { extra_lines_ = lines; }
+		void ExtraScanlines(ScanlineSource* lines) { extra_lines_ = lines; }
 		int ErrorCode() const { return error_code_; }
 		void PreserveCollinear(bool val) { preserve_collinear_ = val; }
 		bool PreserveCollinear() const { return preserve_collinear_;}

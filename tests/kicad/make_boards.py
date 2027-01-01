@@ -6698,6 +6698,104 @@ def zone_detail():
     return b
 
 
+def pad_crossing_fills():
+    """Seeds 2027038988 and 2027039023. The filled polygons cross themselves."""
+    b = Board("pad_crossing_fills").outline(0, 0, 30, 20)
+    for ref, x, size, parts in [
+        ("P1", 5, "1.4 1.3",
+         '(gr_poly (pts (xy 0.6 0.2) (xy 1.4 -1.35) (xy 1 0.3) (xy -0.4 0)) (width 0.2) (fill no)) '
+         '(gr_poly (pts (xy 1.3 -0.7) (xy 0.3 0.708076) (xy -1.48 0) (xy -1.25 1.15)) (width 0) (fill yes)) '
+         '(gr_line (start 0.45 -0.772878) (end -0.65 -0.4) (width 0.2))'),
+        ("P2", 15, "0.764362 0.957274",
+         '(gr_circle (center -1.01 1.43) (end -0.362711 1.43) (width 0) (fill yes)) '
+         '(gr_poly (pts (xy -1.131892 1.2) (xy -0.37 -0.75) (xy -0.522667 1.34) (xy 0.880031 -0.55)) (width 0) (fill yes))'),
+    ]:
+        body = (f'(size {size}) (layers "F.Cu") (options (clearance outline) (anchor circle)) '
+                f'(primitives {parts})')
+        b.footprint(ref, x, 10, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+    return b
+
+
+def connection_bridge():
+    """Seed 2027039364. A cut to the top of a vertical edge leaves three necks."""
+    b = Board("connection_bridge", rules={"min_connection": 0.162001}).outline(0, 0, 20, 20)
+    body = ('(size 1.2 0.26) (layers "F.Cu") (options (clearance outline) (anchor circle)) '
+            '(primitives (gr_rect (start 0.535797 0.3) (end -0.236176 1.4) (width 0.1) (fill no)))')
+    b.footprint("P1", 10, 10, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+    return b
+
+
+def pad_fill_edges():
+    """A one-nanometre stroke and a shared edge at the rectangular anchor."""
+    b = Board("pad_fill_edges").outline(0, 0, 30, 20)
+    for i, part in enumerate([
+        '(gr_poly (pts (xy 0 0) (xy 1.5 -1) (xy 1.5 1)) (width 0.000001) (fill yes))',
+        '(gr_rect (start 0.5 -0.4) (end 1.5 0.4) (width 0) (fill yes))',
+    ]):
+        body = ('(size 1 1) (drill 0.3) (layers "*.Cu" "*.Mask") (options (clearance outline) (anchor rect)) '
+                f'(primitives {part})')
+        b.footprint(f"P{i+1}", 5 + 10*i, 10, 0, [("1", "thru_hole", "custom", (0, 0), 0, body)])
+    return b
+
+
+def horizontal_dimension(name, height, fmt):
+    b = Board(name)
+    b.raw(f'\t(dimension (type aligned) (layer "Edge.Cuts") (uuid "{b.uuid()}") '
+          f'(pts (xy 75 35) (xy 78 35)) (height {height}) (format {fmt}) '
+          '(style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5) '
+          '(extension_offset 0.5) (keep_text_aligned yes)) '
+          f'(gr_text "d" (at 75 34 0) (layer "Edge.Cuts") (uuid "{b.uuid()}") '
+          '(effects (font (size 1 1) (thickness 0.15)))))')
+    return b
+
+
+def outline_dimension():
+    """Seed 2027039409. The dimension sets all four limits of the board."""
+    return horizontal_dimension("outline_dimension", 1, "(units 3) (units_format 1) (precision 4)")
+
+
+def outline_dimension_above():
+    """A negative height puts the label above the witnesses. Drop the trailing zeroes."""
+    return horizontal_dimension("outline_dimension_above", -1, "(units 2) (units_format 2) (precision 4) (suppress_zeroes yes)")
+
+
+def arc_pad_stroke():
+    """Seed 2027039558. The last arc candidate leaves a gap beside the turned pad."""
+    b = Board("arc_pad_stroke").outline(0, 0, 30, 20)
+    arc = ('(fp_arc (start -1.55 0.1) (mid 1.7 0.6) (end -1.15 -1.1) '
+           '(stroke (width 0.1) (type solid)) (layer "B.Cu") (uuid "4be85ee0-6e91-547a-936c-bdd27c8f0321"))')
+    pad = ('(pad "3" thru_hole roundrect (at -1.584699 -0.329799 30) (size 0.869254 0.773119) '
+           f'(drill 0.250001) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.25) (net {b.net("N1")} "N1") (uuid "d3b9e603-7e44-5c3e-9cd0-6d96385391e8"))')
+    b.footprint("T1", 15, 10, 30, [], extra=arc + " " + pad)
+    return b
+
+
+def creep_bored_pad():
+    """Seed 2027039990. The bored pad extends the bounds of the unassigned net."""
+    b = creep_board("creep_bored_pad", "(rule groove (constraint creepage (min 0.8mm)))\n",
+                    rules={"min_groove_width": 0.04634})
+    b.footprint("G1", 5, 15, 0, [("", "np_thru_hole", "oval", (0, 0), 0,
+                '(size 1 1.6) (drill oval 1 1.6) (layers "*.Cu" "*.Mask")')])
+    b.footprint("B1", 25, 15.8995, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                '(size 0.6 0.6) (drill 0.3) (backdrill (size 0.7) (layers "B.Cu" "F.Cu")) (layers "*.Cu" "*.Mask")')])
+    b.track(4.475, 26.5, 4.475, 23.5, 0.3, "B.Cu", "")
+    b.via(6.175, 15, 0.45, 0.2, "HV2")
+    return b
+
+
+def connection_scanline():
+    """Seed 2027036206. Only the front layer has the distant arc."""
+    b = Board("connection_scanline", rules={"min_connection": 0.212}).outline(0, 0, 50, 40)
+    net = b.net("A")
+    # Keep the coordinates in whole nm. Board.track and Board.arc use six significant digits.
+    for layer in ("F.Cu", "B.Cu"):
+        for start, end in (("14.90533 35.16456", "13.504018 37.600392"), ("16.495982 32.399608", "14.90533 35.16456")):
+            b.raw(f'\t(segment (start {start}) (end {end}) (width 0.2) (layer "{layer}") (net {net}) (uuid "{b.uuid()}"))')
+    b.raw('\t(arc (start 43.928298 35.696082) (mid 44.567636 35.728862) (end 44.944033 35.211026) '
+          f'(width 0.12) (layer "F.Cu") (net {net}) (uuid "{b.uuid()}"))')
+    return b
+
+
 def connection_via_span():
     """Seed 2027019612. The microvia flashes on B.Cu despite its disabled start layer."""
     b = Board("connection_via_span", inner=4, rules={"min_connection": 0.111999}).outline(0, 0, 20, 20)
@@ -6899,7 +6997,7 @@ REVIEW_CREEPAGE_BOARDS = [creep_nested_panel, creep_floating_npth,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
                           creep_groove, creep_groove_crossings, creep_groove_vee, creep_groove_limit,
-                          creep_groove_padstack, creep_bored_via, creep_bare_drill, creep_groove_custom,
+                          creep_groove_padstack, creep_bored_pad, creep_bored_via, creep_bare_drill, creep_groove_custom,
                           creep_groove_slots, creep_groove_arcs, creep_groove_walls,
                           creep_groove_guard, creep_groove_open, creep_groove_round,
                           creep_arc_hole, creep_outline_overlap, creep_panel_outside, creep_copper_text,
@@ -7396,11 +7494,14 @@ def bore_routes():
         b.arc((10, 10), (30, 10.1), (50, 10), 0.2, layer, "A")
         b.track(9.35, 9, 9.35, 11, 0.2, layer, "B")
     terminal("U2", 10, 20, "L")
-    bored_pad(b, "J2", 14, 20, "L", "")
+    bored_pad(b, "J2", 14, 21, "L", "")
     b.arc((10, 20), (12, 18), (14, 20), 0.2, "In2.Cu", "L")
     b.via(10, 30, 0.6, 0.3, "V", machining=BD % 1)
     bored_pad(b, "J3", 50, 30, "V", "")
     b.arc((10, 30), (30, 30.1), (50, 30), 0.2, "In2.Cu", "V")
+    # Only U2 clips the arc. If both pads clip it, KiCad rounds the
+    # length differently depending on which pad it visits first.
+    b.track(14, 20, 14, 21, 0.3, "In2.Cu", "L")
     return b
 
 
@@ -8492,7 +8593,9 @@ def physical_inner():
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge, flex_edges,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
-    sliver_drawings, sliver_odd, zone_detail, connection_via_span, connection_rect_order, connection_polygon_arc,
+    sliver_drawings, sliver_odd, zone_detail, connection_scanline, connection_bridge, connection_via_span,
+    connection_rect_order, connection_polygon_arc, pad_crossing_fills, pad_fill_edges, arc_pad_stroke,
+    outline_dimension, outline_dimension_above,
     copper_alias, connection_silent,
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,
@@ -9573,13 +9676,14 @@ def disabled_layer():
         off, b.uuid()))
     b.raw('\t(gr_text_box "TB" (start 11 51) (end 15 54) (layer "%s") (uuid "%s") %s (border yes) (stroke (width 0.1) (type solid)))' % (
         off, b.uuid(), font))
-    dimension = ('(dimension (type aligned) (layer "%s") (uuid "%s") (pts (xy %g 52) (xy %g 52)) (height 2)%s'
+    dimension = ('(dimension (type %s) (layer "%s") (uuid "%s") (pts (xy %g 52) (xy %g 52)) (height 2)%s'
                  ' (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))'
                  ' (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (extension_height 0.58)'
                  ' (extension_offset 0.5) keep_text_aligned))')
-    for x, own, text in ((20, off, off), (30, "F.Fab", off), (40, off, "F.Fab")):   # the text's layer decides
+    # The text's layer decides. Check the label on both kinds of dimension.
+    for kind, x, own, text in (("orthogonal", 20, off, off), ("aligned", 30, "F.Fab", off), ("aligned", 40, off, "F.Fab")):
         uid = b.uuid()
-        b.raw("\t" + dimension % (own, uid, x, x + 5, ' (gr_text "5" (at %g 53 0) (layer "%s") (uuid "%s") %s)' % (
+        b.raw("\t" + dimension % (kind, own, uid, x, x + 5, ' (gr_text "5" (at %g 53 0) (layer "%s") (uuid "%s") %s)' % (
             x + 2, text, b.uuid(), font)))
     b.raw('\t(target plus (at 50 52) (size 3) (width 0.1) (layer "%s") (uuid "%s"))' % (off, b.uuid()))
     b.raw('\t(barcode (at 60 52 0) (layer "%s") (size 5 5) (text "abc") (text_height 1) (type qr) (ecc_level L) (uuid "%s"))' % (
@@ -9606,7 +9710,7 @@ def disabled_layer():
                        ("fp_poly", "(pts (xy -5 4) (xy -4 5) (xy -5 5)) %s (fill yes)"),
                        ("fp_curve", "(pts (xy -5 6) (xy -4 7) (xy -3 5) (xy -2 6)) %s")):
         parts.append('(%s %s (layer "%s") (uuid "%s"))' % (head, body % line, off, u()))
-    parts.append(dimension % (off, u(), 80, 85, ""))
+    parts.append(dimension % ("aligned", off, u(), 80, 85, ""))
     parts.append('(barcode (at 3 8 0) (layer "%s") (size 3 3) (text "abc") (text_height 1) (type qr) (ecc_level L) (uuid "%s"))' % (off, u()))
     parts.append(table % (u(), off, cells(0, off)))
     parts.append('(zone (net 0) (net_name "") (layers "*.Cu") (uuid "%s") (name "fp") (hatch edge 0.5) (connect_pads (clearance 0))'

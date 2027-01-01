@@ -87,7 +87,14 @@ and reuse verified zone fills. It keeps the scan lines of the full layer.
 If two edges can change order between two local scan lines, the check also
 tests the intervening scan lines from other groups. The order of the
 contours can change. The connection width check uses `fracture_cached`
-or `fracture` on each net. It uses local scan lines. See the
+or `fracture` on each net. It keeps the scan lines of all copper on that
+net and layer. If all the shapes reach Clipper in one group and no
+outline splits, the local scan lines already include every height.
+Otherwise the first possible crossing starts the search for extra heights.
+For a single group with a verified plane and at least 4096 vertices, the
+checker sorts only the heights in the open interval. It uses the full
+sorted list once the searches have visited as many entries as the list
+contains. See the
 [comparison of the two methods](research/polygon-union/README.md#scan-lines).
 `offset` sends each region to Clipper2 as a group. The wrapper throws an
 exception if a result point is outside the coordinate range. The annular width check
@@ -122,7 +129,11 @@ provider that builds it.
   until the last step. `stroke_bezier` returns an oval for each segment.
 
 For custom pads, `PAD::MergePrimitivesAsPolygon` uses the project error for
-the anchor and primitives. The sliver and single-pad annular width checks
+the anchor and primitives. For a filled polygon, the padstack check uses
+the same merge in pad coordinates. It simplifies all primitives before
+it adds the anchor. Rounding at a crossing can change the number of
+outlines in either direction (see `pad_crossing_fills`).
+The sliver and single-pad annular width checks
 share `custom_pad_polygon`. If KiCad exchanges an arc's ends, it calculates
 a new midpoint. It joins the primitives to the anchor and cuts each hole
 to the outer edge before rotation. The cut splits the edge. Keep both
@@ -279,7 +290,14 @@ footprint fields. The reader keeps hidden fields for drawing rules and text vari
 The last visibility setting has priority.
 Without an effects block, a new user field takes the initial layer style.
 A built-in field keeps its original style. A dimension uses its nested text UUID if present. The position is the first dimension
-point. KiCad visits cells of board tables only. Text uses the copper layer indices
+point. For the missing outline marker, a horizontal aligned dimension with
+outward arrows and outside text can set the board limits. The reader places
+the label over the crossbar and measures the extension lines and arrows.
+It calculates the metric value from the endpoints because the saved text
+can be stale. The Edge.Cuts report uses the same dimension label, including
+the unit format and the suppression of trailing zeroes (see
+`outline_dimension` and `outline_dimension_above`).
+KiCad visits cells of board tables only. Text uses the copper layer indices
 followed by the other layers. This keeps the copper masks unchanged.
 
 The first font size is the height. For a pen of 0 or 1 nm, KiCad divides the width by
@@ -572,6 +590,10 @@ at the limit. A full circle can use a different test even far from a tie. For a
 radius of at least `INT_MAX / 2.0` nm the segment test uses the two chords that meet
 at the midpoint. For a circle they form the diameter through the specified end.
 
+Each stroked side of a pad uses the arc and segment test even inside the
+clearance limit. The last candidate that hits can leave a gap where the
+nearest candidate gives a short (see `arc_pad_stroke`).
+
 An axis-aligned round rectangle has an inner rectangle and four strokes.
 For each stroke, KiCad adds the corner radius to the effective clearance.
 If a positive sweep exceeds 180 degrees and the gap between the arc ends
@@ -776,6 +798,12 @@ It also saves the circle of a via by radius. It checks the coordinates again
 after it puts each outline in position.
 `polyset::fracture` simplifies the copper and joins each hole to the nearest edge on
 the left. It tests the edges in insertion order, including the edges of earlier holes.
+A distant arc can change the rounded positions of two edges at a track
+joint. In `connection_scanline` the arc on F.Cu removes a 0.2000 mm neck.
+The same tracks on B.Cu still have the neck.
+If both neighbours of the bridge vertex lie below it and the next edge
+is vertical, the checker lets Clipper choose the start of the hole.
+The choice can change the cut and expose a third neck (`connection_bridge`).
 
 `src/connection_width.cpp` tests the corners in outline order. A grid limits the search to
 nearby corners. For equal distances the checker uses KiCad's Morton order. It searches
@@ -1681,6 +1709,8 @@ connectivity to get these boxes before it selects a layer. Board graphics, pads,
 and vias on disabled copper layers can extend a box. They add no path on those layers.
 A via still extends its net's box when two bores remove all its copper.
 KiCad then skips the via when it adds path endpoints (`creep_bored_via`).
+A pad with a ring before backdrilling also extends the box, even when
+the bore removes the entire ring (`creep_bored_pad`).
 An unplated hole without a ring can supply a path endpoint but does not extend its net's
 box (see `creep_disabled`). KiCad tests every distinct padstack shape for the ring.
 Even a circle on an unused layer can exclude the pad from the box when its diameter

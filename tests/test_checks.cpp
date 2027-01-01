@@ -369,6 +369,41 @@ TEST_CASE("Margin is checked separately from the outline in a selected edge run"
     CHECK(b.outline.empty());
 }
 
+TEST_CASE("missing outline marker uses the dimension label and extension lines", "[checks][outline]") {
+    const Board b = load_board(fs::path(HD_TEST_KICAD) / "outline_dimension.kicad_pcb");
+    const auto result = run_drc(b, Rules{});
+    CHECK(result.outline_not_checked.empty());
+    const auto marker = std::ranges::find(result.violations, vt::kInvalidOutline, &Violation::type);
+    REQUIRE(marker != result.violations.end());
+    CHECK(marker->pos.x == 76500000);
+    CHECK(marker->pos.y == 35275875);
+    const auto text = std::ranges::find(result.violations, vt::kTextOnEdge, &Violation::type);
+    REQUIRE(text != result.violations.end());
+    CHECK(text->pos.x == 75000000);
+    CHECK(text->pos.y == 35000000);
+
+    const auto above = load_board(fs::path(HD_TEST_KICAD) / "outline_dimension_above.kicad_pcb");
+    REQUIRE(above.texts.size() == 1);
+    CHECK(above.texts.front().value == "3 (mm)");
+    REQUIRE(above.edge_texts.size() == 1);
+    CHECK(above.edge_texts.front().text == above.texts.front().value);
+    const auto other = run_drc(above, Rules{});
+    CHECK(other.outline_not_checked.empty());
+    const auto upper = std::ranges::find(other.violations, vt::kInvalidOutline, &Violation::type);
+    REQUIRE(upper != other.violations.end());
+    CHECK(upper->pos.x == 76500000);
+    CHECK(upper->pos.y == 33275875);
+
+    // The reader accepts fractional numbers. Precision truncates to zero,
+    // so the only zero in the label is the integer part.
+    const auto fractional = read_board(R"((kicad_pcb (version 20241229)
+        (dimension (type aligned) (layer "Edge.Cuts") (pts (xy 0 0) (xy 0.1 0))
+          (format (units 2) (precision 0.5) (suppress_zeroes yes))
+          (gr_text "0" (at 0 0) (layer "Edge.Cuts")))))");
+    REQUIRE(fractional.edge_texts.size() == 1);
+    CHECK(fractional.edge_texts.front().text == "0 mm");
+}
+
 TEST_CASE("missing outline marker bounds text boxes, tables, and interior dimensions", "[checks][outline]") {
     const std::string hdr = "(kicad_pcb (version 20240108) (layers (0 \"F.Cu\" signal) (37 \"F.SilkS\" user) (44 \"Edge.Cuts\" user)) ";
     DrcOptions o;

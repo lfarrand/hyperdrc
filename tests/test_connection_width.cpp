@@ -36,6 +36,26 @@ std::vector<Violation> necks(const Board& b, const Rules& rules) {
 }
 }  // namespace
 
+TEST_CASE("Connection width uses scan lines from the same net and layer", "[connection_width]") {
+    Board b = load_board(fixture.parent_path() / "connection_scanline.kicad_pcb");
+    const auto rules = widths(b, 212000);
+    const auto hits = necks(b, rules);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().layer == 1);
+    CHECK(hits.front().actual == 200000);
+
+    REQUIRE(b.tracks.back().arc);
+    b.tracks.back().net = 0;
+    CHECK(necks(b, rules).size() == 2);
+}
+
+TEST_CASE("A vertical hole edge keeps the cut that exposes the third neck", "[connection_width]") {
+    const auto b = load_board(fixture.parent_path() / "connection_bridge.kicad_pcb");
+    const auto hits = necks(b, widths(b, 162001));
+    REQUIRE(hits.size() == 3);
+    CHECK(hits.back().actual == 145680);
+}
+
 TEST_CASE("Connection width rounds half the pad height up to a whole nm", "[connection_width]") {
     const Board b = load_board(fixture.parent_path() / "connection_odd_pads.kicad_pcb");
     const auto hits = necks(b, widths(b, 200000));

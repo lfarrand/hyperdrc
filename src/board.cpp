@@ -1221,6 +1221,34 @@ private:
         return {};
     }
 
+    static std::optional<std::string> aligned_dimension_label(const SNode& dim, const SNode& pts) {
+        // PCB_DIM_ALIGNED measures between the two points, even when the saved
+        // label has fewer decimal places. The report uses the displayed label.
+        const auto* type = dim.find("type");
+        const auto* format = dim.find("format");
+        if (!type || type->atom_at(1) != "aligned" || !format || !format->find("units") ||
+            (format->find("units")->atom_at(1) != "2" && format->find("units")->atom_at(1) != "3") ||
+            format->find("override_value")) return std::nullopt;
+        const auto ends = pts.find_all("xy");
+        const auto* digits = format->find("precision");
+        const auto places = digits ? digits->number_at(1) : 4;
+        if (ends.size() != 2 || !(places >= 0 && places <= 5)) return std::nullopt;
+        std::ostringstream label;
+        label.precision(static_cast<int>(places));
+        label << std::fixed << std::round(length(point(*ends[1]) - point(*ends[0]))) / 1e6;
+        auto value = label.str();
+        if (flag(format->find("suppress_zeroes")) && label.precision() > 0) {
+            while (value.back() == '0') value.pop_back();
+            if (value.back() == '.') value.pop_back();
+        }
+        const auto* suffix = format->find("units_format");
+        if (!suffix || suffix->atom_at(1) == "1") value += " mm";
+        else if (suffix->atom_at(1) == "2") value += " (mm)";
+        if (const auto* prefix = format->find("prefix")) value = prefix->atom_at(1) + value;
+        if (const auto* end = format->find("suffix")) value += end->atom_at(1);
+        return value;
+    }
+
     static std::pair<std::string, std::string> item_text_and_field(const SNode& n) {
         const std::string& h = n.head();
         if (h == "gr_text" || h == "gr_text_box" || h == "fp_text_box")
@@ -1241,6 +1269,7 @@ private:
         }
         if (h == "dimension") {
             if (const SNode* pts = n.find("pts")) {
+                if (auto label = aligned_dimension_label(n, *pts)) return {std::move(*label), {}};
                 std::vector<Vec> xy;
                 for (const SNode& p : pts->items)
                     if (p.is_list && p.head() == "xy" && p.size() > 2) xy.push_back(point(p));
@@ -2548,6 +2577,37 @@ private:
         read_text(text ? *text : n, fp, place, &n);
     }
 
+    // PCB_DIM_ALIGNED::updateGeometry and updateText, for a horizontal
+    // measurement with outside text and outward arrows. Keep t.at at the
+    // first witness point for the text_on_edge_cuts finding.
+    static bool dimension_bounds(Text& t, const SNode& dim) {
+        const auto* style = dim.find("style");
+        if (!style || !dim.find("height") || !style->find("text_position_mode") ||
+            style->find("text_position_mode")->atom_at(1) != "0" || !flag(style->find("keep_text_aligned")) ||
+            (style->find("arrow_direction") && style->find("arrow_direction")->atom_at(1) != "outward") ||
+            !style->find("extension_height") || !style->find("extension_offset") || !style->find("arrow_length") ||
+            !style->find("thickness") || t.footprint >= 0 || t.italic || t.bold || t.mirrored ||
+            t.horizontal != "Center" || t.vertical != "Center") return false;
+        const Vec end = point(*dim.find("pts")->find_all("xy")[1]);
+        if (end.x <= t.at.x || end.y != t.at.y) return false;
+        const double height = coord(*dim.find("height"), 1);
+        const double extension = coord(*style->find("extension_height"), 1);
+        const double offset = coord(*style->find("extension_offset"), 1);
+        const double arrow = coord(*style->find("arrow_length"), 1);
+        const double half = std::trunc(coord(*style->find("thickness"), 1) / 2);
+        if (height == 0 || extension < 0 || offset < 0 || arrow < 0 || half < 0) return false;
+        const double bar = t.at.y + height;
+        const double sign = height > 0 ? 1 : -1;
+        const Vec tip = kicad_rotate({arrow, 0}, 27.5);
+        const double first = t.at.y + sign * offset, last = bar + sign * extension;
+        const double overhang = std::max(0.0, tip.x - (end.x - t.at.x));
+        t.box = BBox{t.at.x - overhang - half, std::min({first, last, bar - std::abs(tip.y)}) - half,
+                     end.x + overhang + half, std::max({first, last, bar + std::abs(tip.y)}) + half};
+        t.dimension_label = Vec{t.at.x + std::round((end.x - t.at.x) / 2), bar - t.height - t.thickness};
+        t.angle = 0;
+        return true;
+    }
+
     // Parse a trailing (render_cache text angle (polygon ...) ...) node into
     // glyphs, returning false if absent, not the last child, or malformed.
     static bool parse_render_cache_node(const SNode& n, std::string& text, double& angle, PolySet& glyphs) {
@@ -2643,6 +2703,7 @@ private:
         t.uuid = uuid_of(n);
         const SNode* layer = n.find("layer");
         const SNode* at = n.find("at");
+        bool aligned_label = false;
         if (parent && parent->head() == "dimension") {
             t.kind = Text::Dimension;
             if (const auto* type = parent->find("type"); type && type->atom_at(1) == "leader") t.kind = Text::Leader;
@@ -2656,30 +2717,9 @@ private:
             if (t.uuid.empty()) t.uuid = uuid_of(*parent);
             if (const auto* pts = parent->find("pts")) {
                 at = pts->find("xy");
-                // PCB_DIM_ALIGNED measures between the two points, even when the saved
-                // label has fewer decimal places. The report uses the displayed label.
-                const auto* type = parent->find("type");
-                const auto* format = parent->find("format");
-                if (type && type->atom_at(1) == "aligned" && format && format->find("units") &&
-                    format->find("units")->atom_at(1) == "2" && !format->find("override_value")) {
-                    const auto ends = pts->find_all("xy");
-                    const auto* digits = format->find("precision");
-                    const auto places = digits ? digits->number_at(1) : 4;
-                    if (ends.size() == 2 && places >= 0 && places <= 5) {
-                        std::ostringstream label;
-                        label.precision(static_cast<int>(places));
-                        label << std::fixed << std::round(length(point(*ends[1]) - point(*ends[0]))) / 1e6;
-                        t.value = label.str();
-                        if (flag(format->find("suppress_zeroes")) && places > 0) {
-                            while (t.value.back() == '0') t.value.pop_back();
-                            if (t.value.back() == '.') t.value.pop_back();
-                        }
-                        const auto* suffix = format->find("units_format");
-                        if (!suffix || suffix->atom_at(1) == "1") t.value += " mm";
-                        else if (suffix->atom_at(1) == "2") t.value += " (mm)";
-                        if (const auto* prefix = format->find("prefix")) t.value = prefix->atom_at(1) + t.value;
-                        if (const auto* end = format->find("suffix")) t.value += end->atom_at(1);
-                    }
+                if (auto label = aligned_dimension_label(*parent, *pts)) {
+                    t.value = std::move(*label);
+                    aligned_label = true;
                 }
             }
         } else if (parent) {
@@ -2780,7 +2820,7 @@ private:
                 const double half = stroke && stroke->find("width") ? std::trunc(std::max(0.0, coord(*stroke->find("width"), 1)) / 2) : 0;
                 t.box = BBox{bx.minx - half, bx.miny - half, bx.maxx + half, bx.maxy + half};
             }
-        } else if (t.kind == Text::Dimension && !t.outline && parent) {
+        } else if (t.kind == Text::Dimension && !t.outline && parent && !(aligned_label && dimension_bounds(t, *parent))) {
             constexpr double kFar = std::numeric_limits<double>::infinity();
             BBox bx{kFar, kFar, -kFar, -kFar};
             auto merge = [&](Vec p) {

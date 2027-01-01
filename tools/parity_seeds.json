@@ -1028,5 +1028,40 @@
     "seed": 2027029756,
     "date": "2027-01-01",
     "cause": "The inner annular width rule also checks the padstack entry on disabled In7.Cu. HyperDRC lost the layer identity and missed a 0.0699 mm ring. See annular_disabled."
+  },
+  {
+    "seed": 2027036206,
+    "date": "2027-01-01",
+    "cause": "A distant arc adds scan lines to the copper union of its net on F.Cu. Without them HyperDRC reported an extra 0.2000 mm neck at a track joint. See connection_scanline."
+  },
+  {
+    "seed": 2027038988,
+    "date": "2027-01-01",
+    "cause": "The filled polygon crosses a stroked polygon. KiCad leaves two outlines when it adds the anchor of P1. See pad_crossing_fills."
+  },
+  {
+    "seed": 2027039023,
+    "date": "2027-01-01",
+    "cause": "KiCad simplifies the filled polygon with the circle before adding the anchor of P2. This gives one outline. See pad_crossing_fills."
+  },
+  {
+    "seed": 2027039364,
+    "date": "2027-01-01",
+    "cause": "A vertical side had two leftmost vertices. Reusing the cut at the lower vertex lost a 0.1457 mm neck. See connection_bridge."
+  },
+  {
+    "seed": 2027039409,
+    "date": "2027-01-01",
+    "cause": "The aligned dimension determines the position of the missing outline marker. Its saved label can be stale. See outline_dimension."
+  },
+  {
+    "seed": 2027039558,
+    "date": "2027-01-01",
+    "cause": "The last arc candidate on a rounded pad side leaves 0.0708 mm of clearance. The nearest candidate gave a short. See arc_pad_stroke."
+  },
+  {
+    "seed": 2027039990,
+    "date": "2027-01-01",
+    "cause": "The backdrilled pad extends the bounds of the unassigned net even after it loses all its copper. This permits a 0.5137 mm creepage path. See creep_bored_pad."
   }
 ]

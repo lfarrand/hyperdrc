@@ -74,9 +74,10 @@ bool Polygon::axis_rectangle() const {
 namespace {
 inline std::size_t grid_bin(double v, double origin, double inv_step, std::size_t limit) {
     const double d = (v - origin) * inv_step;
-    if (!(d > 0.0)) return 0;
-    const double lim = static_cast<double>(limit - 1);
-    return d >= lim ? (limit - 1) : static_cast<std::size_t>(d);
+    // The grids and bands are bounded. Clamp queries outside the polygon
+    // before converting the coordinate to a signed integer.
+    const auto last = static_cast<int>(limit - 1);
+    return static_cast<int>(std::min(std::max(0.0, d), static_cast<double>(last)));
 }
 }  // namespace
 
@@ -107,8 +108,8 @@ void Polygon::build_index() {
     ix->inv_cell = 1.0 / ix->cell;
     const std::size_t ncell = ix->nx * ix->ny;
     ix->cell_start.assign(ncell + 1, 0);
-    // Fine horizontal bands for point-in-polygon: ~8 edges per band, capped at 4096.
-    const std::size_t target_bands = std::clamp<std::size_t>(edges_.size() / 8, 16, 4096);
+    // Fine horizontal bands for point-in-polygon: ~8 edges per band, capped at 16384.
+    const std::size_t target_bands = std::clamp<std::size_t>(edges_.size() / 8, 16, 16384);
     ix->band = std::max(h / static_cast<double>(target_bands), 1.0);
     ix->nbands = static_cast<std::size_t>(std::floor(h / ix->band)) + 1;
     ix->inv_band = 1.0 / ix->band;
@@ -117,7 +118,7 @@ void Polygon::build_index() {
     struct Span {
         std::uint32_t x0, x1, y0, y1, b0, b1;
     };
-    std::vector<Span> spans(edges_.size());
+    const auto spans = std::make_unique_for_overwrite<Span[]>(edges_.size());
     std::size_t ei = 0;
     for (const auto& ring : rings_) {
         const std::size_t m = ring.size();
