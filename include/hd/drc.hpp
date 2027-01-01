@@ -290,6 +290,7 @@ struct DrcResult {
     std::size_t pair_gaps_unchecked = 0;  // Coordinates outside the integer range or a custom pad boundary.
     std::size_t via_drills_unchecked = 0;  // No usable drill in the effective net class.
     std::size_t annular_widths_unchecked = 0;  // Same-number pads outside the polygon calculation.
+    bool silk_knockout_unchecked = false;
     std::size_t mask_faces_unchecked = 0;  // Healed mask outside KiCad's range or with uncertain curves.
     std::size_t mask_faces_sampled = 0;    // Subset with sampled arcs or uncertain custom pads.
     std::size_t track_lengths_unchecked = 0;  // Length outside KiCad's signed 32-bit range.

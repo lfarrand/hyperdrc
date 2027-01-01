@@ -3512,6 +3512,13 @@
         "unconnected_items/error": 1
       }
     },
+    "silk_knockout": {
+      "why": "Each face has a line inside the cutout of a knockout I and a line that crosses its inner boundary without reaching its outer edge. Only the latter overlaps the silk. The two back labels are unmirrored.",
+      "kicad": {
+        "silk_overlap/warning": 2,
+        "nonmirrored_text_on_back_layer/warning": 2
+      }
+    },
     "silk_nested_fp": {
       "why": "One footprint supplies the board. The circle in the second footprint cuts out the first pair. Only the second pair gives a mask warning.",
       "kicad": {

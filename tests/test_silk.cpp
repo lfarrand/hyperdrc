@@ -364,13 +364,18 @@ TEST_CASE("Split labels cross the edge and a custom target can be copper", "[sil
     CHECK(custom == 3);
 }
 
-TEST_CASE("A stroke knockout has a frame and an unchecked interior", "[silk]") {
+TEST_CASE("A stroke knockout subtracts its lettering from the silkscreen", "[silk]") {
     const auto b = silk_board(R"(
         (gr_text "I" (at 10 10) (layer F.SilkS knockout) (effects (font (size 2.1 2.1) (thickness 0.2))))
         (gr_line (start 10.2 10) (end 11 10) (width 0.1) (layer F.SilkS))
         (gr_line (start 10 9.5) (end 10 10.5) (width 0.1) (layer F.SilkS)))");
-    CHECK(b.items_not_checked == 1);
-    CHECK(count_by_type(run_drc(b, Rules{})).at(vt::kSilkOverlap) == 1);
+    CHECK(b.items_not_checked == 0);
+    const auto result = run_drc(b, Rules{});
+    CHECK_FALSE(result.silk_knockout_unchecked);
+    CHECK(count_by_type(result).at(vt::kSilkOverlap) == 1);
+    auto invalid = b;
+    invalid.texts.front().thickness = 0;
+    CHECK(run_drc(invalid, Rules{}).silk_knockout_unchecked);
 }
 
 TEST_CASE("Silk arcs meet rings and the board outline", "[silk]") {

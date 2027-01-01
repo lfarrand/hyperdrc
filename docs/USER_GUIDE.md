@@ -1536,8 +1536,9 @@ Read these limits before you use one of these reports as a sign-off:
 
 - **Text geometry.** The pair checks use KiCad stroke text on copper. The report
   identifies unsupported layouts, knockout text on enabled copper and missing
-  outline geometry. The edge check handles axis-aligned stroke-font knockout
-  labels on disabled copper layers. It also checks the border and glyphs
+  outline geometry. Silkscreen checks handle axis-aligned stroke-font knockout
+  labels, including the cutouts. The edge check handles these labels on
+  disabled copper layers. It also checks the border and glyphs
   of a turned stroke text box on a disabled copper layer.
 - **Creepage along unread copper text.** This includes unsupported layouts, glyphs
   with holes and text boxes with a polygon outline, multiple layers or an

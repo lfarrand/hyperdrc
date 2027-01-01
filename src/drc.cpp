@@ -1655,7 +1655,7 @@ struct Checker {
             if (t.knockout && board.disabled(t.layer)) {
                 if (parts.edge) {
                     try {
-                        auto polygons = knockout_copper(t);
+                        auto polygons = knockout_material(t);
                         if (polygons.empty()) knockout_unchecked = true;
                         for (auto& polygon : polygons) {
                             s.poly = &knockout_polygons.emplace_back(std::move(polygon));
@@ -7913,8 +7913,8 @@ struct Checker {
     // PCB_TEXT::TransformTextToPolySet builds its bounding hull after
     // simplifying the stroke polygons. For quarter turns the hull is
     // axis-aligned. Subtract the glyphs so even a cut inside a letter
-    // sees the right copper. Only the edge provider sees disabled layers.
-    std::vector<Polygon> knockout_copper(const Text& t) const {
+    // sees the remaining material on silk or disabled copper.
+    std::vector<Polygon> knockout_material(const Text& t) const {
         using namespace polyset;
         if (t.thickness <= 0) return {};
         const CurveOptions options{curve::integer(rules.max_error), ErrorSide::Inside};
@@ -8098,14 +8098,20 @@ struct Checker {
                 }
                 return;
             }
-            const auto frame = t.knockout ? knockout_frame(t, rules.max_error) : std::vector<TextStroke>{};
-            if (!frame.empty()) {
-                frames.emplace_back(std::vector<std::vector<Vec>>{{frame[0].a, frame[1].a, frame[2].a, frame[3].a}});
-                Shape interior = s;
-                interior.poly = &frames.back();
-                elements.push_back(interior);
+            if (t.knockout) {
+                try {
+                    auto material = knockout_material(t);
+                    if (material.empty()) result.silk_knockout_unchecked = true;
+                    for (auto& polygon : material) {
+                        s.poly = &frames.emplace_back(std::move(polygon));
+                        elements.push_back(s);
+                    }
+                } catch (const std::runtime_error&) {
+                    result.silk_knockout_unchecked = true;
+                }
+                return;
             }
-            for (const auto& stroke : t.knockout ? frame : t.strokes) {
+            for (const auto& stroke : t.strokes) {
                 s.a = stroke.a;
                 s.b = stroke.b;
                 s.r = stroke.radius;
@@ -8483,18 +8489,6 @@ struct Checker {
             });
         }
 
-        // A knockout frame also surrounds some items completely. A
-        // witness outside every stroke is in the remaining material.
-        // Allow for integer rounding of the end caps. When this cannot
-        // prove contact, the reader's incomplete note stays in force.
-        auto in_ink = [](const SurfaceItem& item, const Shape& part, Vec witness) {
-            const Text* t = item.rule.text;
-            if (!t || !t->knockout || !part.poly) return false;
-            return std::any_of(t->strokes.begin(), t->strokes.end(), [&](const auto& stroke) {
-                return closest_point_segment(witness, stroke.a, stroke.b).dist <= stroke.radius + 2;
-            });
-        };
-
         // Positive minimum solder mask web width: KiCad tests each silk item
         // against the healed whole-board solder mask polygon (1-item finding).
         if (board.mask_min_width > 0 && mask >= 0 && check_mask) {
@@ -8541,7 +8535,6 @@ struct Checker {
                                 const Closest c = closest_cores(a, m, need + a.r + kEps);
                                 const double gap = c.dist - a.r;
                                 if (!collides(gap, need, a, m)) continue;
-                                if (in_ink(x, a, c.pa)) continue;
                                 hit = true;
                                 best_c = c;
                                 best_gap = gap;
@@ -8662,7 +8655,6 @@ struct Checker {
             const double limit = edge ? std::min(edge_search, std::max(0.0, need - rules.epsilon)) : need;
             const auto [c, gap] = crossing ? RingGap{{0, *crossing, *crossing}, 0} : silk_gap(a, b, edge, limit);
             if (!crossing && !collides(gap, limit, a, b)) return;
-            if (in_ink(x, a, c.pa) || in_ink(y, b, c.pb)) return;
             // Only the target must touch the board. For silk/silk KiCad
             // visits both directions. The edge provider has no such filter.
             // Only distances through the stroke radius matter. Keep a
@@ -11381,6 +11373,7 @@ bool same_result(const DrcResult& a, const DrcResult& b) {
            a.physical_unchecked == b.physical_unchecked &&
            a.text_thickness_unchecked == b.text_thickness_unchecked &&
            a.text_thickness_unchecked_uuids == b.text_thickness_unchecked_uuids &&
+           a.silk_knockout_unchecked == b.silk_knockout_unchecked &&
            a.mask_faces_unchecked == b.mask_faces_unchecked && a.mask_faces_sampled == b.mask_faces_sampled &&
            a.net_ties_unchecked == b.net_ties_unchecked &&
            a.net_lengths_unchecked == b.net_lengths_unchecked &&

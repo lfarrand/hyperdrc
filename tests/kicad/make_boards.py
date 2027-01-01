@@ -5659,6 +5659,19 @@ def silk_open_outline():
     return b
 
 
+def silk_knockout():
+    """A line entirely within the hull can cross a letter's cutout boundary."""
+    b = Board("silk_knockout", rules={"min_silk_clearance": 0}).outline(0, 0, 30, 20)
+    for side, angle in (("F", 0), ("B", 90)):
+        for x, reach in ((8, 0.1), (22, 0.3)):
+            b.raw(f'\t(gr_text "I" (at {x} 10 {angle}) (layer "{side}.SilkS" knockout) (uuid "{b.uuid()}") '
+                  '(effects (font (size 2.1 2.1) (thickness 0.4))))')
+            end = (x, 10 + reach) if angle else (x + reach, 10)
+            b.raw(f'\t(gr_line (start {x} 10) (end {end[0]} {end[1]}) (stroke (width 0.05) (type solid)) '
+                  f'(layer "{side}.SilkS") (uuid "{b.uuid()}"))')
+    return b
+
+
 def silk_edges():
     """KiCad tests the copper edge search radius before the silk clearance."""
     b = Board("silk_edges", rules={"min_silk_clearance": 0.1, "min_copper_edge_clearance": 0},
@@ -10373,7 +10386,7 @@ BOARDS = ARC_BOARDS + [
     silk_curve_order, silk_curve_footprint, connection_rect_rotated, connection_scanline_via, connection_ring_bridge, padstack_front_radius,
     disabled_turned_box, disabled_box_lines, creep_arc_slot_wall, outline_markup, outline_dimension_label,
     arc_pad_slice, mask_bored_pad, mask_both_faces, mask_tertiary_via, mask_disabled_via, creep_groove_arc_wall, silk_mask_round_rect,
-    silk_corner_arc, silk_corner_line, disabled_knockout, silk_joined_outline, outline_cutouts, courtyard_strip, silk_open_outline, silk_edges, silk_mask_ignored, silk,
+    silk_corner_arc, silk_corner_line, disabled_knockout, silk_joined_outline, outline_cutouts, courtyard_strip, silk_open_outline, silk_knockout, silk_edges, silk_mask_ignored, silk,
     silk_footprint_hole, silk_nested_fp, silk_tiny_arc, graphic_tie_ring, mask_bored_via,
     silk_area_bounds, mask_inset_shapes, mask_arc_pads, silk_circle_inside, silk_cutout, silk_cutout_link, silk_unjoined_cutout,
     creep_bored_box, creep_unflashed_hole, creep_table_labels,

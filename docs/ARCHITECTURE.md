@@ -476,6 +476,12 @@ See `NOTICE` for the source and licence. Each stroke keeps the item
 identity of its text. The pair checks use the placed strokes. The
 checker keeps drawings on technical layers separate from copper.
 
+For axis-aligned stroke-font knockout text, `Checker::knockout_material`
+joins the stroke polygons, expands their bounding rectangle by KiCad's
+margin and subtracts the strokes. Silkscreen checks and the edge check on
+disabled copper use the resulting polygons, including their holes. A failed
+polygon operation makes the check incomplete. See `silk_knockout`.
+
 The silkscreen check compares items on each face with the board edge,
 other silkscreen items and mask openings. The mask check applies local
 margins and custom rules. A positive minimum web width can join adjacent

@@ -3268,12 +3268,11 @@ private:
         if (version_ < 20210606 && value.find('~') != value.npos) return "legacy overbar text";
         if ((silk || b_.disabled(t.layer)) && t.knockout && !box && std::fmod(style.angle, 90) == 0) {
             // Keep the strokes as holes. The edge check subtracts them at
-            // the project's max_error. Silk only supports the outer frame.
+            // the project's max_error, as do the silkscreen checks.
             t.knockout = false;
             const auto reason = stroke_text(t, value, style);
             t.knockout = true;
-            if (!reason.empty() || !silk) return reason;
-            return "knockout text interior";
+            return reason;
         }
         return stroke_text(t, value, style);
     }

@@ -60,6 +60,7 @@ Usage:
 
 Checks project tuning profiles for missing names, track width, pair gap and clearance.
 Checks silkscreen overlap, edge clearance, mask openings and solder mask bridges.
+Silkscreen checks include axis-aligned stroke-font knockout labels.
 Uses custom silk and mask rules. Knockouts, missing glyphs and unsupported layouts
 or mask shapes can make the check incomplete.
 Checks tracks, arcs, vias, pads, copper graphics, stroke text and zone fills against each other,
@@ -1111,6 +1112,10 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         if (r.physical_unchecked) {
             incomplete = true;
             b.notes.push_back("physical clearance not fully checked: unsupported geometry on a selected layer");
+        }
+        if (r.silk_knockout_unchecked) {
+            incomplete = true;
+            b.notes.push_back("knockout text: silkscreen clearance not fully checked (polygon construction failed)");
         }
         if (r.mask_faces_unchecked) {
             incomplete = true;
