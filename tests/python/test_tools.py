@@ -1133,6 +1133,12 @@ class CompareTests(unittest.TestCase):
         c = check()
         self.assertEqual((c["both"], c["capped"], c["missed"], c["extra"]), (199, 1, 0, 0))
         self.assertEqual(c["clearances_after_short_limit"], [(a, b)])
+        # A JSON gap of -0.000002 mm becomes -2e-06 when Python reads it.
+        tiny = dict(short, gap=-2e-6, pos=[24.999999, 105.074999])
+        self.assertEqual(check(h=tiny)["clearances_after_short_limit"], [(a, b)])
+        self.assertEqual(check(h=tiny, rows=[])["missed"], 1)
+        for gap in (-2.1e-6, -1e-7, 2e-6, -1e-5, float("-inf"), -2147.483648):
+            self.assertEqual(check(h=dict(tiny, gap=gap))["missed"], 1, gap)
         for comment in ("# harmless", "# )", "# (", '# stray "', "# (segment", '\t# (uuid hidden)'):
             source = comment + "\n" + board.replace("(segment", "\n" + comment + "\n(segment") + "\n# end"
             self.assertEqual(check(pcb=source)["clearances_after_short_limit"], [(a, b)])
@@ -3324,20 +3330,25 @@ class RunTests(unittest.TestCase):
     def test_short_limit_on_copper_text_boxes(self):
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
             import make_boards
-        for count in (190, 210):
-            board = make_boards.Board(f"box{count}")
+        for count, end in ((190, 1), (210, 1), (210, -0.15)):
+            board = make_boards.Board(f"box{count}" + ("_tiny" if end < 0 else ""))
             board.outline(0, 0, 220, 150)
             for i in range(count):
                 x, y = 5 + i % 20 * 10, 5 + i // 20 * 10
                 board.raw(f'(gr_text_box "I" (start {x-2} {y-2}) (end {x+2} {y+2}) (layer "F.Cu") '
                           f'(uuid "{board.uuid()}") (effects (font (size 1.5 1.5) (thickness 0.2))))')
-                board.track(x - 1, y, x + 1, y, 0.1, "F.Cu", "probe")
+                # At -0.15 the stroke of I overlaps the end by 1 nm.
+                board.track(x - 1, y, x + end, y, 0.1, "F.Cu", "probe")
             board.write(self.tmp)
             pcb = os.path.join(self.tmp, board.name + ".kicad_pcb")
             row = bench.bench_board(pcb, os.environ["HD_BIN"], self.out, bench.find_kicad_cli())
             c = row["compare"]
             self.assertEqual(row["hyperdrc_counts"]["shorting_items"], count)
             self.assertEqual((c["missed"], c["extra"], c["severity_diff"]), (0, 0, 0))
+            if end < 0:
+                with open(os.path.join(self.out, board.name + ".hyperdrc.json")) as f:
+                    gaps = {v["gap"] for v in json.load(f)["violations"] if v["type"] == "shorting_items"}
+                self.assertEqual(gaps, {-1e-6})
             shorts = c["by_type"]["shorting_items"]
             self.assertEqual((shorts["both"], shorts["capped"]), (min(count, 199), max(0, count - 199)))
             with open(os.path.join(self.out, board.name + ".kicad.json")) as f:

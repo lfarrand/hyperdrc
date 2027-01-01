@@ -2229,6 +2229,12 @@ lists their UUIDs. The comparison reads the pad number, type and footprint refer
 from the board. It checks the full pad description with the displayed net name.
 A missing identity or an ambiguous net name leaves the clearance unmatched. The test generates this board in a temporary directory.
 
+For a track and a copper text box, the comparison asks KiCad to confirm
+the short with a point on the original track. It accepts JSON distances
+in exponent form only when they represent whole nanometres. The CI test
+includes 210 contacts with 1 nm of overlap. A missing confirmation leaves
+the clearance unmatched.
+
 On each pull request the CI job compares 200 generated boards and then checks the seeds
 in `tools/parity_seeds.json`. The nightly job compares
 5,000 more. The random tests require a complete HyperDRC report. Each finding in scope

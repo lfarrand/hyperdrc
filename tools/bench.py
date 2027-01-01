@@ -2419,9 +2419,17 @@ def box_probe_track(short, clearance, names, items, nets):
         return rows[0]
 
     def nm(value):
-        if type(value) not in (int, float, str) or not re.fullmatch(r"-?\d{1,4}(?:\.\d{1,6})?", str(value)):
+        # JSON numbers can stringify as -2e-06. Keep the board grammar
+        # strict and require whole nanometres for both sources.
+        if type(value) is float:
+            if not math.isfinite(value):
+                raise ValueError("invalid dimension")
+        elif type(value) not in (int, str) or not re.fullmatch(r"-?\d{1,4}(?:\.\d{1,6})?", str(value)):
             raise ValueError("invalid dimension")
-        n = int(Decimal(str(value)) * 1000000)
+        scaled = Decimal(str(value)) * 1000000
+        if scaled != scaled.to_integral_value():
+            raise ValueError("fractional nanometre")
+        n = int(scaled)
         if abs(n) > 2147483647:
             raise ValueError("outside board range")
         return n
