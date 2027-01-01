@@ -515,7 +515,25 @@ class RepositoryTests(unittest.TestCase):
     def setUp(self):
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             ci = f.read()
-        self.job = re.search(r"^  coverage:\n(.*?)^  \w[\w-]*:\n", ci, re.M | re.S).group(1)
+        self.jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", ci.split("\njobs:\n", 1)[1], re.M | re.S))
+        self.job = self.jobs["coverage-cpp"]
+
+    def test_coverage_runs_in_parallel_and_requires_both_results(self):
+        python = self.jobs["coverage-python"]
+        for job in (self.job, python):
+            self.assertNotIn("needs:", job)
+            self.assertNotIn("continue-on-error", job)
+            self.assertIn("packages: kicad kicad-demos", job)
+        self.assertIn("--fail-under-line 90", self.job)
+        self.assertIn("HD_BIN: build/hyperdrc", python)
+        self.assertIn("coverage run --branch", python)
+        self.assertIn("coverage report -m --fail-under=90", python)
+        self.assertIn('coverage report --include="$script" --fail-under=90', python)
+        gate = self.jobs["coverage"]
+        self.assertIn("needs: [coverage-cpp, coverage-python]", gate)
+        self.assertIn("if: always()", gate)
+        for name in ("coverage-cpp", "coverage-python"):
+            self.assertIn('test "${{ needs.' + name + '.result }}" = success', gate)
 
     def test_the_baseline_is_correct(self):
         data = cc.load_baseline(cc.BASELINE)

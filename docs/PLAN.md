@@ -4801,7 +4801,7 @@ when an item that is not related moves.
 
 **Done (2026-12-25).** `--format sarif` writes the report as SARIF 2.1.0. The files of all the
 boards in `tests/kicad` agree with the schema of OASIS, and their results are the findings of the
-JSON report (`tests/python/test_sarif.py`, in the coverage job of CI).
+JSON report (`tests/python/test_sarif.py`, in the Python coverage job of CI).
 - *Fingerprint:* a hash of the type and the sorted item ids, then a number for findings with the
   same type and items. Its name is `primaryLocationLineHash`, because GitHub reads no other name.
 - *Not complete:* a check that is not complete gives `executionSuccessful: false` and an
@@ -5092,7 +5092,7 @@ Verify the job summary and the measured limit after each batch.
   classes with the same priority, HyperDRC used the first assigned one. KiCad uses the first by
   name. The board for (2) and (3) is `class_pairs`.
 - *Not in the number.* The random boards of `tools/parity_fuzz.py` also run code. They need
-  KiCad, and the `coverage` job does not install it.
+  KiCad. The `coverage-cpp` job installs it for the fixed boards and excludes random boards from this count.
 
 **Why.** Count the source lines that the compared boards do not execute.
 A unit test can agree with an incorrect implementation.
@@ -5265,6 +5265,9 @@ and saved the new corpus.
 | New corpus and mutator | 79.2% | 87.5% | 86.0% | 87.1% | 86.8% |
 
 #### 118. Unit tests for the fixture scripts (done 2026-12-25)
+
+The `coverage-python` job runs alongside `coverage-cpp`. It builds the Release CLI for
+integration tests. The required `coverage` check passes only if both jobs succeed.
 
 The three test files are in `tests/python`. They do not run KiCad, and `ctest` runs them. The
 Python coverage gate includes `tests/kicad`, with a limit of 90% for each script. Measured on
