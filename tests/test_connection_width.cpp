@@ -36,11 +36,47 @@ std::vector<Violation> necks(const Board& b, const Rules& rules) {
 }
 }  // namespace
 
+TEST_CASE("Connection width uses scan lines from the same net and layer", "[connection_width]") {
+    Board b = load_board(fixture.parent_path() / "connection_scanline.kicad_pcb");
+    const auto rules = widths(b, 212000);
+    const auto hits = necks(b, rules);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().layer == 1);
+    CHECK(hits.front().actual == 200000);
+
+    REQUIRE(b.tracks.back().arc);
+    b.tracks.back().net = 0;
+    CHECK(necks(b, rules).size() == 2);
+}
+
+TEST_CASE("A vertical hole edge keeps the cut that exposes the third neck", "[connection_width]") {
+    const auto b = load_board(fixture.parent_path() / "connection_bridge.kicad_pcb");
+    const auto hits = necks(b, widths(b, 162001));
+    REQUIRE(hits.size() == 3);
+    CHECK(hits.back().actual == 145680);
+}
+
 TEST_CASE("Connection width rounds half the pad height up to a whole nm", "[connection_width]") {
     const Board b = load_board(fixture.parent_path() / "connection_odd_pads.kicad_pcb");
     const auto hits = necks(b, widths(b, 200000));
     REQUIRE(hits.size() == 2);
     for (const auto& v : hits) CHECK(v.actual == 187998);
+}
+
+TEST_CASE("Custom pad rectangles give the same widths from all four starting corners", "[connection_width]") {
+    for (const auto* corners : {"(start 0.35 -0.77) (end -0.4 0.321922)", "(start -0.4 -0.77) (end 0.35 0.321922)",
+                                "(start 0.35 0.321922) (end -0.4 -0.77)", "(start -0.4 0.321922) (end 0.35 -0.77)"}) {
+        CAPTURE(corners);
+        hd::test::Pcb p(false);
+        p.raw(std::string(R"((footprint "L:P1" (layer "F.Cu") (at 25 45 290)
+              (pad "1" smd custom (at 0 0 290) (size 0.7 0.7) (layers "F.Cu")
+              (options (clearance outline) (anchor circle)) (primitives (gr_rect )") +
+              corners + " (width 0.1) (fill no)))))");
+        const auto b = read_board(p.str());
+        const auto hits = necks(b, widths(b, 222000));
+        REQUIRE(hits.size() == 4);
+        CHECK(hits.back().actual == 181337);
+    }
 }
 
 TEST_CASE("A custom pad polygon can have an arc beyond its narrow connection", "[connection_width]") {
@@ -241,7 +277,7 @@ TEST_CASE("Connection width uses placed custom pad primitives", "[connection_wid
     g.primitives.push_back(p);
     pad.copper[0] = build_pad_copper(g, pad.at, pad.angle);
     CHECK_FALSE(pad_outlines(pad, 0, 5000).empty());
-    CHECK_FALSE(custom_outlines(pad.copper[0], pad.at, 45, 5000, false).empty());
+    CHECK_FALSE(custom_outlines(g, pad.at, 45, 5000, false).empty());
     g.anchor = PadShapeKind::Circle;
     pad.copper[0] = build_pad_copper(g, pad.at, pad.angle);
     CHECK_FALSE(pad_outlines(pad, 0, 5000).empty());
@@ -503,6 +539,18 @@ TEST_CASE("An empty neck search only applies to the same flashed items", "[conne
     REQUIRE(hits.size() == 1);
     CHECK(hits.front().layer == 1);
     CHECK(hits.front().actual == 150000);
+}
+
+TEST_CASE("connection_width flashes a via beyond its layer set but only names indexed items", "[connection_width]") {
+    test::Pcb p(false, 4);
+    p.via(4.675, 15, 0.45, 0.4, "A").via(5, 15, 0.2, 0.12, "A", "In17.Cu", "B.Cu", "micro");
+    const Board b = read_board(p.str());
+    const auto hits = necks(b, widths(b, 111999));
+    REQUIRE(hits.size() == 1);
+    CHECK(hits.front().layer == 5);
+    CHECK(hits.front().actual == 39782);
+    REQUIRE(hits.front().items.size() == 1);
+    CHECK(hits.front().items.front().index == 0);
 }
 
 TEST_CASE("connection_width uses per-layer via padstack diameter", "[connection_width]") {

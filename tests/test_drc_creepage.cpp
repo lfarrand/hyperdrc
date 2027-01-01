@@ -1513,7 +1513,19 @@ TEST_CASE("creepage: every padstack shape decides whether an unplated pad extend
     }
 }
 
-TEST_CASE("creepage: disabled copper extends the net box without adding a path", "[creepage][drc][groove]") {
+TEST_CASE("creepage: a round drill on an unflashed layer is a zero-length segment", "[creepage][drc][groove]") {
+    Pcb p(false, 2);
+    p.edge_rect(0, 0, 40, 30).segment(19, 15.21, 21, 15.21, 0.2, "In1.Cu", "HV");
+    p.raw(R"((footprint "L:P1" (layer "F.Cu") (at 20 15) (pad "1" thru_hole circle (at 0 0)
+              (size 0.5 0.5) (drill 0.4) (layers "*.Cu" "*.Mask") (remove_unused_layers yes) (keep_end_layers yes))))");
+    const Board b = read_board(p.str());
+    for (const auto& paths : {creepage(check(b, with_rules(b, kHv), true)), creepage(grooves(b, 0.5, 1))}) {
+        REQUIRE(paths.size() == 1);
+        CHECK(paths.front().actual == 0);
+    }
+}
+
+TEST_CASE("creepage: disabled or drilled-out copper extends the net box without adding a path", "[creepage][drc][groove]") {
     Pcb p(false);
     p.edge_rect(0, 0, 40, 30).segment(20.8, 14, 20.8, 16, 0.2, "B.Cu", "HV");
     p.raw(R"((footprint "L:H1" (layer "F.Cu") (at 20 15) (pad "" np_thru_hole circle (at 0 0)
@@ -1538,6 +1550,20 @@ TEST_CASE("creepage: disabled copper extends the net box without adding a path",
         p.segment(5, 5, 6, 5, 0.2, "In6.Cu", "");
         CHECK(paths().empty());
         p.via(35, 25, 0.6, 0.3, "", "In6.Cu", "In8.Cu", "buried");
+    }
+    SECTION("a pad with all copper removed by a backdrill") {
+        p.segment(5, 5, 6, 5, 0.2, "B.Cu", "");
+        CHECK(paths().empty());
+        p.raw(R"((footprint "L:B1" (layer "F.Cu") (at 35 25) (pad "" np_thru_hole circle (at 0 0)
+                  (size 0.6 0.6) (drill 0.3) (backdrill (size 0.7) (layers "B.Cu" "F.Cu")) (layers "*.Cu" "*.Mask"))))");
+    }
+    SECTION("a via with all copper removed by two bores") {
+        p.segment(5, 5, 6, 5, 0.2, "B.Cu", "");
+        CHECK(paths().empty());
+        p.raw("(via (at 35 25) (size 0.6) (drill 0.3) (layers F.Cu B.Cu) (net \"\") "
+              "(backdrill (size 0.6) (layers B.Cu B.Cu)) (tertiary_drill (size 0.6) (layers F.Cu F.Cu)))");
+        // A path to the via would be shorter than the path to the unplated hole.
+        p.segment(35.5, 24, 35.5, 26, 0.2, "B.Cu", "HV");
     }
     const auto found = paths();
     REQUIRE(found.size() == 1);

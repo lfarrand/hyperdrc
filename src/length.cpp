@@ -373,7 +373,7 @@ std::vector<Id> length_path(const CopperGraph& g, std::size_t from, std::size_t 
     if (from == to || from >= g.pads || to >= g.pads) return {};
     const Id start = g.pad(from), end = g.pad(to);
     const int net = g.nodes[start].net;
-    if (!net || g.nodes[end].net != net) return {};
+    if (net <= 0 || g.nodes[end].net != net) return {};
     std::vector<bool> seen(g.nodes.size());
     std::vector<Id> queue{start};
     seen[start] = true;

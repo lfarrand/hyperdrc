@@ -1,0 +1,3 @@
+(version 1)
+(rule "turned" (condition "A.Type == 'Text Box' && A.Orientation == 90deg") (constraint text_height (min 2mm)))
+(rule "block" (condition "A.Type == 'Text Box' && A.Orientation == 90deg") (constraint disallow text))

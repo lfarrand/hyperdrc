@@ -1115,7 +1115,8 @@ TEST_CASE("length: delay requires a separate calculation", "[dru][length]") {
     CHECK(file.errors.empty());
     REQUIRE(file.rules.size() == 4);
     CHECK_FALSE(file.rules[0].applied());
-    CHECK_FALSE(file.rules[1].applied());
+    CHECK(file.rules[1].applied());
+    CHECK(file.rules[1].constraints.front().max == 2147483647);
     CHECK(file.rules[2].applied());
     CHECK(file.rules[3].applied());
     CHECK_FALSE(parse_rule_file("(version 1) (rule mixed (constraint length (min 2mm) (max 4ps)))", kLayers).errors.empty());
@@ -2053,7 +2054,8 @@ TEST_CASE("skew: parsing, options, and fail-closed time limits", "[dru][skew]") 
     CHECK(file.rules[2].applied());
     CHECK_FALSE(file.rules[3].applied());
     CHECK_FALSE(file.rules[4].applied());
-    CHECK_FALSE(file.rules[5].applied());
+    CHECK(file.rules[5].applied());
+    CHECK(file.rules[5].constraints.front().max == 2147483647);
     CHECK(file.rules[6].applied());
     CHECK(file.rules[7].applied());
     CHECK_FALSE(parse_rule_file("(version 1) (rule m (constraint skew (min 1mm) (max 5ps)))", kLayers).errors.empty());

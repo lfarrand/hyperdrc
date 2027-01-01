@@ -23,6 +23,95 @@
         "isolated_copper/warning": 7
       }
     },
+    "dangling_arc_radius": {
+      "why": "Seed 2027045308. KiCad truncates the radius before it tests the track ends. The short arc on N1 connects at both ends. Moving its start 1 nm to the left on N2 leaves that end open.",
+      "kicad": {
+        "track_dangling/warning": 3,
+        "via_dangling/warning": 2
+      }
+    },
+    "annular_front_ratio": {
+      "why": "Seed 104097207. Only P1 has a ring below 0.13 mm. Its F.Cu entry sets a corner ratio of 0.0144. P2 has a square corner and P3 uses 0.25.",
+      "kicad": {
+        "annular_width/error": 1,
+        "padstack/warning": 3
+      }
+    },
+    "thermal_pad_union": {
+      "why": "Seed 104099124. One spoke crosses the outline at the end of the custom pad arc. The zone requires four.",
+      "kicad": {
+        "starved_thermal/error": 1
+      }
+    },
+    "tie_arc_centre": {
+      "why": "Seed 104099818. The marker lies 37 nm outside the rotated arc stroke. KiCad names both pads and no graphic.",
+      "kicad": {
+        "shorting_items/error": 1
+      }
+    },
+    "pad_ring_paste": {
+      "why": "Seed 2027046725. After rotation the ring is 1.300002 mm high. The paste margins leave 2 nm on P1, 1 nm on P2 and no paste on P3.",
+      "kicad": {
+        "padstack/warning": 1
+      }
+    },
+    "pad_crossing_fills": {
+      "why": "Seeds 2027038988 and 2027039023. KiCad joins the primitives before it adds the anchor. Only P1 has two outlines.",
+      "kicad": {
+        "padstack_invalid/error": 1,
+        "copper_sliver/warning": 2
+      }
+    },
+    "connection_bridge": {
+      "why": "Seed 2027039364. KiCad cuts the hole at the top of its vertical side. The three necks measure 0.1100, 0.1335 and 0.1457 mm.",
+      "kicad": {
+        "connection_width/warning": 3
+      }
+    },
+    "outline_dimension": {
+      "why": "Seed 2027039409. The aligned dimension sets the board bounds. The missing outline marker is at (76.5, 35.275875) mm.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "text_on_edge_cuts/error": 1
+      }
+    },
+    "arc_pad_stroke": {
+      "why": "Seed 2027039558. The last arc candidate leaves 0.0708 mm of clearance to the turned pad. The nearest candidate would give a short.",
+      "kicad": {
+        "clearance/error": 1
+      }
+    },
+    "creep_bored_pad": {
+      "why": "Seed 2027039990. A backdrill removes the copper of B1. Its box still permits a 0.5137 mm path from the via to G1.",
+      "kicad": {
+        "creepage/error": 1,
+        "track_dangling/warning": 1,
+        "via_dangling/warning": 1
+      }
+    },
+    "connection_scanline": {
+      "why": "Seed 2027036206. A distant arc adds scan lines on F.Cu. KiCad reports the 0.2000 mm neck only on the identical tracks on B.Cu.",
+      "kicad": {
+        "track_dangling/warning": 5,
+        "connection_width/warning": 1,
+        "unconnected_items/error": 2
+      }
+    },
+    "connection_via_span": {
+      "why": "Seed 2027019612. The microvia starts on disabled In17.Cu. KiCad includes its B.Cu pad in the 0.0398 mm neck but names only the through via.",
+      "kicad": {
+        "item_on_disabled_layer/error": 1,
+        "connection_width/warning": 1,
+        "via_dangling/warning": 2,
+        "unconnected_items/error": 1
+      }
+    },
+    "connection_rect_order": {
+      "why": "Seed 2027017397. KiCad orders the corners of the pad rectangle before it joins the strokes. At 290 degrees the widest of the four narrow connections measures 0.1813 mm.",
+      "kicad": {
+        "connection_width/warning": 4
+      }
+    },
     "connection_polygon_arc": {
       "why": "The custom pad has a semicircular end and a narrow link. KiCad measures the width after it joins the pad primitives.",
       "kicad": {
@@ -41,6 +130,12 @@
     "connection_silent": {
       "why": "Three items meet at a neck. The board minimum is smaller than the neck and the graphic rule is ignored.",
       "kicad": {}
+    },
+    "annular_disabled": {
+      "why": "Seed 2027029756. The inner rule matches both the disabled In7.Cu and the enabled In1.Cu padstack entries. Both rings measure 0.0699 mm. The rule for In7.Cu alone has no enabled layer. Neither rule applies to B.Cu.",
+      "kicad": {
+        "annular_width/error": 2
+      }
     },
     "annular_max": {
       "why": "A maximum alone checks the annular width of separate and overlapping offset pads with the same number. Compare a single pad, different numbers, a shared drill and rules with both limits. Check the minimum and equality for centred pads, mixed shapes, slots, both offset directions and a 1 nm change in drill diameter.",
@@ -85,6 +180,12 @@
         "clearance/error": 1,
         "shorting_items/error": 2,
         "track_dangling/warning": 4
+      }
+    },
+    "arc_circle_ends": {
+      "why": "Seed 2027026818. Both round pads have the same gap to a drawn arc. KiCad rejects the end point at P1 when the sum of the start angle and sweep rounds down. It accepts the start point at P2 and reports a clearance of 0.1047 mm.",
+      "kicad": {
+        "clearance/error": 1
       }
     },
     "arc_rect_limits": {
@@ -949,6 +1050,12 @@
         "nonmirrored_text_on_back_layer/warning": 1
       }
     },
+    "from_to_cap": {
+      "why": "Nine parallel tracks exceed the search limit. All paths meet the length and skew limits. Only the separate 10 mm route exceeds its 9 mm limit. A missing route selects nothing.",
+      "kicad": {
+        "length_out_of_range/error": 1
+      }
+    },
     "from_to_missing": {
       "why": "The fromTo call has only one argument. KiCad rejects the rule file and skips the independent width rule.",
       "kicad": {
@@ -1609,6 +1716,13 @@
         "track_dangling/warning": 3
       }
     },
+    "text_box_rotation": {
+      "why": "The height and disallow rules select text boxes with a board angle of 90 degrees. KiCad adds the footprint rotation to the local angle. T1 and T2 each give one warning and one error. The reference and project variables resolve. The rotations of T3 add to 360 degrees. T4 has no rotation. The quoted custom_property in the board caption is plain text.",
+      "kicad": {
+        "items_not_allowed/error": 2,
+        "text_height/warning": 2
+      }
+    },
     "text_dims": {
       "why": "KiCad checks empty visible text, hidden board text, knockout text, boxes and dimensions. It skips hidden fields. A later hide no makes the Value field visible. The board sets silkscreen minima. Custom rules set limits on boxes, fabrication and mask layers. The pen uses width for automatic bold and normal strokes and clips large pens. Check both mirror directions and a 1 nm difference. Five board text boxes have saved outline glyphs. KiCad reports a collapsed stroke, a change of more than 10% in area and a collapsed frame. The two wider strokes pass. The first saved exclusion is at the box anchor. Moving the next marker 1 nm and reversing the last pair of IDs leaves both findings active.",
       "kicad": {
@@ -1700,7 +1814,7 @@
       }
     },
     "tuning": {
-      "why": "The warning profile sets a minimum and maximum width and gap. The gap also reduces clearance. Check a missing profile on a used and an unused class. Check different profiles on the two nets of a pair.",
+      "why": "The warning profile sets a minimum and maximum width and gap. The gap also reduces clearance. Check a missing profile on a used and an unused class. Check different profiles on the two nets of a pair. Negative and large uncoupled limits must leave the profile gap findings in place.",
       "kicad": {
         "clearance/warning": 3,
         "missing_tuning_profile/warning": 2,
@@ -1811,10 +1925,11 @@
       }
     },
     "via_count_limits": {
-      "why": "Division by zero must not suppress the length or width rules. The limits -2 / 0 and -99999999999 both give -2147483648. The minimum 2147483648 becomes 2147483647. After repeated division, NaN is neither positive nor negative, so the maximum on NAN is zero.",
+      "why": "Division by zero must not suppress the length or width rules. The limits -2 / 0 and -99999999999 both give -2147483648. The minimum 2147483648 becomes 2147483647. After repeated division, NaN is neither positive nor negative, so the maximum on NAN is zero. Infinite and NaN length and skew limits give -2147483648 nm. A 3000 mm minimum gives 2147483647 nm.",
       "kicad": {
         "too_many_vias/error": 4,
-        "length_out_of_range/error": 1,
+        "length_out_of_range/error": 4,
+        "skew_out_of_range/error": 1,
         "track_width/error": 1,
         "via_dangling/warning": 4,
         "track_dangling/warning": 1
@@ -2353,6 +2468,12 @@
         "via_dangling/warning": 1
       }
     },
+    "pad_arc_paste": {
+      "why": "Seed 2027029362. The extra 1 nm around the arc makes the custom pad 650001 nm high. A negative paste margin of 650000 nm leaves paste. Margins of 650001 and 650002 nm give warnings.",
+      "kicad": {
+        "padstack/warning": 2
+      }
+    },
     "pad_chords": {
       "why": "The odd slot at S1 leaves no copper (104086718). The track starts outside the rounded corner at C1 (104088922). The large arc at P1 tests both chords against the turned pads and their drills at P1 and P2. P3 is outside the search boxes (104087252).",
       "kicad": {
@@ -2540,6 +2661,35 @@
       "kicad": {
         "creepage/error": 1,
         "track_dangling/warning": 3
+      }
+    },
+    "creep_bare_drill": {
+      "why": "Seed 2027019516. On In1.Cu the plated pad has only its round drill. KiCad treats the drill as a segment of zero length and measures zero creepage to the overlapping track.",
+      "kicad": {
+        "shorting_items/error": 1,
+        "hole_clearance/error": 1,
+        "creepage/error": 1,
+        "track_dangling/warning": 1
+      }
+    },
+    "creep_bored_via": {
+      "why": "Seed 2027015716. A via with all copper drilled away extends the box of net zero. KiCad finds a 0.45 mm path from the unplated hole to A and no path from the via to B.",
+      "kicad": {
+        "clearance/error": 1,
+        "creepage/error": 1,
+        "track_dangling/warning": 3
+      }
+    },
+    "creep_groove_custom": {
+      "why": "Seeds 2027015198 and 2027015249. With a groove rule, the generator uses a filled circle and a line on custom pads. KiCad measures 0.9 mm between them beside a round cutout.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_groove_slots": {
+      "why": "The path between the custom pads crosses 22 slots in the order that triggers the heap sort in order_crossings. KiCad pairs the sides of each 0.02 mm slot and measures 2.9 mm.",
+      "kicad": {
+        "creepage/error": 1
       }
     },
     "creep_groove_crossings": {
@@ -2833,7 +2983,7 @@
       }
     },
     "rule_file_units": {
-      "why": "Invalid units and limits reject the file. The 0.25 mm board minimum still catches one track. The valid 0.4 mm rule would have caught both.",
+      "why": "Invalid units reject the file. The 3000 mm uncoupled length is valid. The 0.25 mm board minimum still catches one track. The valid 0.4 mm rule would have caught both.",
       "kicad": {
         "track_dangling/warning": 2,
         "track_width/error": 1
@@ -2997,6 +3147,17 @@
       "why": "The project variable inserts an incomplete rule. KiCad rejects the file. The width rule does not apply to the dangling track.",
       "kicad": {
         "track_dangling/warning": 1
+      }
+    },
+    "pad_fill_edges": {
+      "why": "The 1 nm stroke adds no width to the filled triangle. The filled rectangle shares one edge with the anchor. Both plated pads have one outline.",
+      "kicad": {}
+    },
+    "outline_dimension_above": {
+      "why": "The dimension above its witnesses reads 3 (mm). Its label puts the missing outline marker at (76.5, 33.275875) mm.",
+      "kicad": {
+        "invalid_outline/error": 1,
+        "text_on_edge_cuts/error": 1
       }
     }
   }

@@ -197,6 +197,24 @@ TEST_CASE("kicad_int: arcs accept equality against a segment but exclude it agai
     CHECK_FALSE(arc_collision(end, end, 0, 0));
 }
 
+TEST_CASE("kicad_int: a round pad beyond an arc end can lose the nearest point", "[kicad_int]") {
+    // arc_circle_ends. The start angle plus the sweep rounds below the end angle.
+    auto arc = stroke({-400000, -1600000}, {-400000, 100000}, 45000);
+    arc.curved = hd::make_kicad_arc(arc.a, {-290000, -1000000}, arc.b, arc.arc);
+    REQUIRE(arc.curved);
+    auto pad = stroke({166989, 338530}, {166989, 338530}, 465414);
+    pad.circle = true;
+    const auto end = arc_collision(arc, pad, 104706, 199500);
+    REQUIRE(end);
+    CHECK_FALSE(end->hit);
+    CHECK(end->actual == 1509333);
+    pad.a.y = pad.b.y = -1838530;
+    const auto start = arc_collision(pad, arc, 104706, 199500);
+    REQUIRE(start);
+    CHECK(start->hit);
+    CHECK(start->actual == 104706);
+}
+
 TEST_CASE("kicad_int: one track end faces the arc at the exact clearance limit", "[kicad_int]") {
     auto arc = semicircle(0, 10000, 100);
     auto line = stroke({0, 10400}, {0, 11000}, 200);
@@ -270,7 +288,10 @@ TEST_CASE("kicad_int: the corner radius closes the arc for a round rectangle", "
     pad.rect = true;
     pad.r = 190515;
     const double gap = hd::closest_cores(arc, pad).dist - arc.r - pad.r;
-    CHECK_FALSE(collision(arc, pad, gap, 64148));  // Use the ordinary gap.
+    const auto open = collision(arc, pad, gap, 64148);
+    REQUIRE(open);
+    CHECK(open->hit);
+    CHECK(open->actual == 27936);  // The ordinary gap rounds to 27937 nm.
     const auto inside = collision(arc, pad, gap, 64149);
     REQUIRE(inside);
     CHECK_FALSE(inside->hit);  // Both ends of every side are too far inside the disc.

@@ -2808,7 +2808,7 @@ class RunTests(unittest.TestCase):
                 ("text_visibility", True, 0, {"items_not_allowed": 3}),
                 ("text_slash", True, 0, {"items_not_allowed": 1}),
                 ("rule_file_selectors", False, 5, {"track_dangling": 1}),
-                ("rule_file_units", False, 6, {"track_dangling": 2, "track_width": 1}),
+                ("rule_file_units", False, 5, {"track_dangling": 2, "track_width": 1}),
                 ("text_indirect", True, 0, {"unresolved_variable": 3}),
                 ("text_pad_fields", True, 0, {"unresolved_variable": 2}),
                 ("physical_drawings", True, 0, {"clearance": 3, "items_not_allowed": 1, "via_dangling": 1})):
@@ -2827,6 +2827,10 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(len(custom["errors"]), errors)
                 if errors:
                     self.assertTrue(all(rule["status"] == "not applied" for rule in custom["rules"]))
+                if name == "rule_file_units":
+                    # KiCad limits the 3000 mm value to the largest signed 32-bit distance.
+                    self.assertEqual([e.split(":")[0] for e in custom["errors"]],
+                                     ["line 3", "line 4", "line 5", "line 7", "line 8"])
                 if name == "drawing_context":
                     self.assertEqual([rule["status"] for rule in custom["rules"]],
                                      ["applied", "applied", "not applied"])
@@ -3005,24 +3009,32 @@ class RunTests(unittest.TestCase):
     def test_zone_connections_fail_closed(self):
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tests", "kicad")] + sys.path):
             import make_boards as m
-        for item in ("custom pad", "unknown fill", "line"):
+        for item in ("custom pad", "rounded primitive", "unknown fill", "line"):
             b = m.Board("unchecked_zone")
             b.outline(-5, -5, 8, 5)
-            if item != "custom pad":
+            if item in ("unknown fill", "line"):
                 m.smd_pad(b, "P", 0, 0, 1, 1, "GND")
                 if item == "line":
                     b.raw('(gr_line (start 1 0) (end 3 0) (stroke (width 0.2) (type solid)) (layer "F.Cu"))')
                 else:
                     b.raw('(gr_rect (start 1 0) (end 3 1) (fill) (stroke (width 0.2) (type solid)) (layer "F.Cu"))')
             else:
+                # A line joins the anchor. A rounded rectangle still lacks an exact outline.
+                primitive = ("(gr_line (start 0 0) (end 1 0) (width 0.2))" if item == "custom pad" else
+                             "(gr_rect (start 0 0) (end 1 1) (radius 0.1) (width 0) (fill yes))")
                 m.smd_pad(b, "P", 0, 0, 1, 1, "GND", shape="custom",
                           extra=" (options (clearance outline) (anchor circle))"
-                                " (primitives (gr_line (start 0 0) (end 1 0) (width 0.2)))")
+                                f" (primitives {primitive})")
             b.raw(m.filled_zone(b, "GND", "F.Cu", [(-2, -2, 2, 2)]).replace("connect_pads yes", "connect_pads"))
             b.write(self.tmp)
             result = subprocess.run([os.environ["HD_BIN"], "--input", os.path.join(self.tmp, b.name + ".kicad_pcb"),
                                      "--report", "-", "-q"], capture_output=True, text=True)
             report = json.loads(result.stdout)
+            if item == "custom pad":
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(report["complete"], report["notes"])
+                self.assertEqual(report["counts"], {})
+                continue
             if item == "line":
                 # The board line has no net. It overlaps the GND fill.
                 self.assertEqual(result.returncode, 2, result.stderr)

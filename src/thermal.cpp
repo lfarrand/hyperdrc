@@ -7,6 +7,7 @@
 #include <numbers>
 
 #include "kicad_int.hpp"
+#include "padstack.hpp"
 
 namespace hd {
 namespace {
@@ -107,55 +108,10 @@ std::vector<Vec> corners(const PadCopper& c, double x, double y, double inflate)
     return points;
 }
 
-// PAD::MergePrimitivesAsPolygon. If one convex polygon contains the rest,
-// it is the union. Other custom pads need a polygon union and fracture.
 Polygon custom_outline(const Pad& p, const PadCopper& c, double inflate, double error) {
-    std::vector<std::vector<Vec>> contours;
-    for (const auto& part : c.parts) {
-        if (part.poly >= 0 && !part.radius) {
-            contours.push_back(c.polys[part.poly].rings().front());
-        } else if (contours.empty() && !part.curved && part.radius > 0) {
-            auto& circle = contours.emplace_back();
-            const int n = (segments(part.radius, error, 8) + 7) / 8 * 8;
-            const double r = part.radius + extension(part.radius, n);
-            for (int i = n - 1; i >= 0; --i)
-                circle.push_back(part.a + kicad_rotate(kicad_rotate({r, 0}, (i + 0.5) * 360 / n), p.angle));
-        } else return {};
-    }
-    if (contours.empty()) return {};
-    auto& path = contours.back();
-    if (path.size() < 3) return {};
-    double area = 0;
-    Vec prev = path.back();
-    for (auto v : path) {
-        area += cross(prev, v);
-        prev = v;
-    }
-    if (area < 0) std::reverse(path.begin(), path.end());
-    // ClipperOffset::DoRound. KiCad adds the full polygon error to the
-    // half-gap before it offsets the merged shape.
-    const double distance = inflate + kError;
-    const int n = segments(distance, kError, 8);
-    const double step = 2 * kPi / n;
-    std::vector<Vec> points;
-    Vec in = path.front() - path.back();
-    for (std::size_t i = 0; i < path.size(); ++i) {
-        const Vec v = path[i], out = path[(i + 1) % path.size()] - v;
-        if (!length(in) || cross(in, out) < 0) return {};
-        for (std::size_t k = 0; k + 1 < contours.size(); ++k)
-            for (Vec q : contours[k])
-                if (cross(out, q - v) < 0) return {};
-        const double turn = std::atan2(cross(in, out), dot(in, out));
-        Vec offset = normal(in) * (-distance / length(in));
-        for (int j = 0; j * step < turn; ++j) {
-            points.push_back(rounded(v + offset));
-            offset = offset * std::cos(step) + normal(offset) * std::sin(step);
-        }
-        if (!length(out)) return {};
-        points.push_back(rounded(v - normal(out) * (distance / length(out))));
-        in = out;
-    }
-    return Polygon({std::move(points)});
+    auto rings = custom_pad_rings(p, *c.custom, error, static_cast<std::int32_t>(inflate));
+    if (!rings || rings->empty()) return {};
+    return Polygon({std::move(rings->front().pts)});
 }
 
 Polygon pad_outline(const Pad& p, const PadCopper& c, double inflate) {
@@ -223,7 +179,8 @@ Spokes count_spokes(const Board& b, const CopperGraph& graph, std::size_t pad, c
     const auto& copper = p.copper_on(layer);
     Spokes result;
     result.pos = p.at;
-    if (!(gap >= 0 && gap <= 1e9) || copper.size.x > 1e9 || copper.size.y > 1e9) {
+    if (!(gap >= 0 && gap <= 1e9) || copper.size.x > 1e9 || copper.size.y > 1e9 ||
+        (copper.kind == PadShapeKind::Custom && !copper.custom)) {
         result.unchecked = true;
         return result;
     }

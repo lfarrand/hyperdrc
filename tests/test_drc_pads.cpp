@@ -705,6 +705,30 @@ TEST_CASE("pad annular rings: KiCad's polygons, and layers that the board does n
     CHECK(width(in7, "(layer \"F.Cu\") (constraint annular_width (min 2mm))") == Approx(250000));
 }
 
+TEST_CASE("an inner annular rule checks a disabled padstack layer on a four-layer board", "[drc][pads][holes]") {
+    const std::string pad = R"((pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu")
+        (padstack (mode custom) (layer "In7.Cu" (shape circle) (size 0.6 0.6) (offset 0.01 0)))))";
+    for (int inner : {0, 2}) {
+        const Board b = read_board(Pcb(true, inner).raw(fp("A", 0, 0, pad)).str());
+        const int layer = b.layer_index("In7.Cu");
+        REQUIRE(b.disabled(layer));
+        CHECK(b.pads.at(0).copper_on(layer).size.x == 600000);
+        Rules r = rules0();
+        r.min_annular = 0;
+        r.custom = std::make_shared<RuleFile>(parse_rule_file(
+            R"((version 1) (rule ring (layer inner) (constraint annular_width (min 0.1mm)))
+               (rule unused (layer "In7.Cu") (constraint annular_width (min 0.2mm))))", names(b), b.disabled_layers));
+        int count = 0;
+        for (const auto& v : check(b, r).violations) {
+            if (v.type != std::string(vt::kAnnular)) continue;
+            ++count;
+            CHECK(v.required == 100000);
+            CHECK(v.actual == Approx(37400).margin(50));
+        }
+        CHECK(count == (inner ? 1 : 0));
+    }
+}
+
 TEST_CASE("a filled circle's stroke is part of the annular ring", "[drc][pads][holes]") {
     // A custom pad's filled circle with a stroke is a disc and a ring. KiCad 10.0.9 measures the
     // ring's outer edge: 0.6966 mm for a 0.2 mm stroke on a 1 mm circle with a 0.8 mm hole.
@@ -1164,6 +1188,27 @@ TEST_CASE("net-tie cache uses the integer ring distance to a rectangle", "[drc][
     REQUIRE(count(result, vt::kClearance) == 1);
     for (const auto& v : result.violations)
         if (v.type == vt::kClearance) CHECK(v.actual == 48847);
+}
+
+TEST_CASE("a self-crossing fill joins the other primitives before the anchor", "[drc][pads]") {
+    const auto b = load_board(std::filesystem::path(HD_TEST_KICAD) / "pad_crossing_fills.kicad_pcb");
+    REQUIRE(b.pads.size() == 2);
+    const auto first = check_pad(b.pads[0], 5000);
+    const auto second = check_pad(b.pads[1], 5000);
+    REQUIRE(first.complete);
+    REQUIRE(second.complete);
+    REQUIRE(first.found.size() == 1);
+    CHECK(std::string_view(first.found.front().type) == vt::kPadstackInvalid);
+    CHECK(second.found.empty());
+}
+
+TEST_CASE("a turned pad side uses the last colliding arc candidate", "[drc][pads]") {
+    const auto b = load_board(std::filesystem::path(HD_TEST_KICAD) / "arc_pad_stroke.kicad_pcb");
+    const auto result = check(b, rules0());
+    CHECK(count(result, vt::kShorting) == 0);
+    REQUIRE(count(result, vt::kClearance) == 1);
+    for (const auto& v : result.violations)
+        if (v.type == vt::kClearance) CHECK(v.actual == 70799);
 }
 
 TEST_CASE("a net-tie exclusion can use the lower UUID pad's net code zero", "[drc][pads]") {

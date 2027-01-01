@@ -1126,9 +1126,76 @@ bool split(PolySet& input, std::size_t index, Outlines& outlines) {
     return true;
 }
 
-using ScanLines = std::vector<std::int32_t>;
+// Keep the original heights even if a plane later absorbs a shape.
+// Only sort them if Clipper needs heights outside its own input.
+struct ScanLines final : Clipper2Lib::ScanlineSource {
+    std::vector<std::int32_t> heights, matches;
+    std::vector<std::size_t> heads;
+    std::unique_ptr<std::size_t[]> next;
+    std::size_t visited = 0;
+    bool sorted = false;
+    bool sparse = false;
 
-PolySet combine_impl(Op op, const PolySet& a, const PolySet& b, TreeImport mode, const ScanLines* lines = nullptr) {
+    // The local scan lines come from 32-bit vertices. Use 4096 strips
+    // of 2^20 nm across that range.
+    static std::size_t bin(std::int64_t y) {
+        return static_cast<std::size_t>((y - INT32_MIN) >> 20);
+    }
+
+    const std::vector<std::int32_t>& Between(std::int64_t bottom, std::int64_t top) override {
+        if (sorted) return heights;
+        // A plane can have thousands of holes but only a few possible
+        // edge crossings. Index heights in strips and sort only the hits.
+        // Switch to the full sort if the searches revisit too many strips.
+        if (sparse && visited < heights.size()) {
+            if (heads.empty()) {
+                heads.assign(4096, SIZE_MAX);
+                next = std::make_unique_for_overwrite<std::size_t[]>(heights.size());
+                for (std::size_t i = 0; i < heights.size(); ++i) {
+                    auto& head = heads[bin(heights[i])];
+                    next[i] = head;
+                    head = i;
+                }
+            }
+            matches.clear();
+            for (auto b = bin(top + 1); b <= bin(bottom - 1); ++b) {
+                for (auto i = heads[b]; i != SIZE_MAX; i = next[i]) {
+                    ++visited;
+                    if (heights[i] > top && heights[i] < bottom) matches.push_back(heights[i]);
+                }
+            }
+            std::sort(matches.begin(), matches.end());
+            matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
+            return matches;
+        }
+        if (heights.size() < 1024) {
+            std::sort(heights.begin(), heights.end());
+        } else {
+            // Count all three radix digits together. The high digit
+            // flips the sign bit to order negative coordinates first.
+            std::size_t low[2048]{}, mid[2048]{}, high[1024]{};
+            for (std::uint32_t y : heights) {
+                ++low[y & 2047];
+                ++mid[(y >> 11) & 2047];
+                ++high[(y >> 22) ^ 512];
+            }
+            auto pass = [](const auto& src, auto& dst, auto& counts, auto key) {
+                std::exclusive_scan(std::begin(counts), std::end(counts), std::begin(counts), std::size_t{});
+                for (auto y : src) dst[counts[key(y)]++] = y;
+            };
+            std::vector<std::int32_t> tmp(heights.size());
+            pass(heights, tmp, low, [](std::uint32_t y) { return y & 2047; });
+            pass(tmp, heights, mid, [](std::uint32_t y) { return (y >> 11) & 2047; });
+            pass(heights, tmp, high, [](std::uint32_t y) { return (y >> 22) ^ 512; });
+            heights.swap(tmp);
+        }
+        heights.erase(std::unique(heights.begin(), heights.end()), heights.end());
+        sorted = true;
+        return heights;
+    }
+};
+
+PolySet combine_impl(Op op, const PolySet& a, const PolySet& b, TreeImport mode, ScanLines* lines = nullptr) {
     using Clipper2Lib::ClipType;
     const ClipType type = op == Op::Union ? ClipType::Union : op == Op::Intersection ? ClipType::Intersection : ClipType::Difference;
     Clipper2Lib::Clipper64 c;
@@ -1141,10 +1208,15 @@ PolySet combine_impl(Op op, const PolySet& a, const PolySet& b, TreeImport mode,
     return from_tree(tree, mode);
 }
 
-PolySet simplify_raw(PolySet input, std::size_t skip_split_prefix = 0, const ScanLines* lines = nullptr) {
+PolySet simplify_raw(PolySet input, std::size_t skip_split_prefix = 0, ScanLines* lines = nullptr,
+                     bool complete = false) {
+    const auto original_size = input.size();
     Outlines outlines(input);
     for (std::size_t i = skip_split_prefix; i < input.size(); ++i)
         while (split(input, i, outlines)) {}
+    // One intact group already schedules all its own heights. A split
+    // can leave a degenerate path, so retain the original heights then.
+    if (complete && input.size() == original_size) lines = nullptr;
     return combine_impl(Op::Union, input, {}, TreeImport::Repair, lines);
 }
 
@@ -1381,7 +1453,15 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
             }
             shifts[j] = (best + 1) % m;
         } else {
-            shifts[j] = (static_cast<std::size_t>(hole_orders[j].right_pos_old) + 1) % m;
+            const auto start = static_cast<std::size_t>(hole_orders[j].right_pos_old);
+            const auto next = (start + 1) % m;
+            // At the top of a vertical left side the hole can turn back
+            // below the bridge on both sides. Clipper can start the hole
+            // before that side. Let it decide which end gets the next cut.
+            if (neg[j][next].x == neg[j][start].x && neg[j][next].y > neg[j][start].y &&
+                neg[j][(start + m - 1) % m].y > neg[j][start].y)
+                return false;
+            shifts[j] = next;
         }
         std::rotate(neg[j].begin(), neg[j].begin() + static_cast<std::ptrdiff_t>(shifts[j]), neg[j].end());
     }
@@ -1446,8 +1526,8 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     const std::uint64_t y_span = static_cast<std::uint64_t>(static_cast<std::int64_t>(o_box.y1) - o_box.y0 + 1);
     const std::uint64_t y_scale = ((static_cast<std::uint64_t>(num_bins) << 32) - 1) / y_span;
     auto bin_of = [&](std::int32_t y) -> std::size_t {
-        const std::uint64_t dy = static_cast<std::uint64_t>(
-            static_cast<std::int64_t>(std::clamp(y, o_box.y0, o_box.y1)) - o_box.y0);
+        // The outline bounds all holes and bridge endpoints.
+        const auto dy = static_cast<std::uint64_t>(static_cast<std::int64_t>(y) - o_box.y0);
         return static_cast<std::size_t>((dy * y_scale) >> 32);
     };
     auto ring_of = [&](std::uint32_t rid) -> const Ring& { return rid == 0 ? outline : neg[rid - 1]; };
@@ -1455,11 +1535,11 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     std::vector<std::uint32_t> bin_off(num_bins + 1, 0);
     std::size_t tall_count = 0;
     auto count_ring = [&](const Ring& rg) {
-        const std::size_t m = rg.size();
-        for (std::size_t i = 0; i < m; ++i) {
-            const Point a = rg[i], c = rg[i + 1 == m ? 0 : i + 1];
-            const std::size_t b0 = bin_of(std::min(a.y, c.y));
-            const std::size_t b1 = bin_of(std::max(a.y, c.y));
+        auto prior = bin_of(rg.back().y);
+        for (Point p : rg) {
+            const auto current = bin_of(p.y);
+            const auto b0 = std::min(prior, current), b1 = std::max(prior, current);
+            prior = current;
             if (b1 - b0 > 4) ++tall_count;
             else
                 for (std::size_t k = b0; k <= b1; ++k) ++bin_off[k + 1];
@@ -1469,17 +1549,20 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     for (const Ring& h : neg) count_ring(h);
     for (std::size_t k = 0; k < num_bins; ++k) bin_off[k + 1] += bin_off[k];
 
-    std::vector<Seg> pool(bin_off[num_bins]);
+    auto pool = std::make_unique_for_overwrite<Seg[]>(bin_off[num_bins]);
     std::vector<std::uint32_t> cursor(bin_off.begin(), bin_off.begin() + static_cast<std::ptrdiff_t>(num_bins));
     std::vector<Seg> tall;
     tall.reserve(tall_count);
     auto scatter_ring = [&](std::uint32_t rid, const Ring& rg) {
         const std::size_t m = rg.size();
+        auto prior = bin_of(rg[0].y);
         for (std::size_t i = 0; i < m; ++i) {
             const Point a = rg[i], c = rg[i + 1 == m ? 0 : i + 1];
             const std::int32_t x0 = std::min(a.x, c.x), x1 = std::max(a.x, c.x);
             const std::int32_t y0 = std::min(a.y, c.y), y1 = std::max(a.y, c.y);
-            const std::size_t b0 = bin_of(y0), b1 = bin_of(y1);
+            const auto current = bin_of(c.y);
+            const auto b0 = std::min(prior, current), b1 = std::max(prior, current);
+            prior = current;
             const Seg s{x0, y0, x1, y1, 0, rid, static_cast<std::uint32_t>(i), static_cast<std::uint16_t>(b0)};
             if (b1 - b0 > 4) tall.push_back(s);
             else
@@ -1513,7 +1596,7 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     for (std::size_t k = 0; k < num_bins; ++k) {
         const std::uint32_t start = bin_off[k], stop = bin_off[k + 1];
         if (start == stop) continue;
-        finish_range(pool.data() + start, pool.data() + stop);
+        finish_range(pool.get() + start, pool.get() + stop);
         for (std::uint32_t p = start; p < stop; ++p) {
             const Seg& e = pool[p];
             for (std::uint32_t q = p + 1; q < stop && pool[q].x0 <= e.x1; ++q) {
@@ -1535,8 +1618,8 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
             }
             const std::size_t b0 = bin_of(tp.y0), b1 = bin_of(tp.y1);
             for (std::size_t k = b0; k <= b1; ++k) {
-                const Seg* begin = pool.data() + bin_off[k];
-                const Seg* end = pool.data() + bin_off[k + 1];
+                const Seg* begin = pool.get() + bin_off[k];
+                const Seg* end = pool.get() + bin_off[k + 1];
                 const Seg* it = std::upper_bound(begin, end, tp.x1,
                                                  [](std::int32_t x, const Seg& s) { return x < s.x0; });
                 while (it != begin) {
@@ -1574,7 +1657,7 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     };
     for (const Bridge& br : bridges) {
         const std::size_t bk = bin_of(br.y);
-        if (scan_bridge(br, pool.data() + bin_off[bk], pool.data() + bin_off[bk + 1]) ||
+        if (scan_bridge(br, pool.get() + bin_off[bk], pool.get() + bin_off[bk + 1]) ||
             scan_bridge(br, tall.data(), tall.data() + tall.size()))
             return false;
     }
@@ -1717,14 +1800,14 @@ static PolySet simplify_impl(PolySet input, TreeImport mode) {
 
 // Collect the scan lines before removing interior items or separating
 // components. A cached plane can stand in for an empty placeholder.
-static ScanLines layer_scanlines(const PolySet& input, const auto& cached_plane) {
+static std::vector<std::int32_t> layer_scanlines(const PolySet& input, const auto& cached_plane) {
     std::size_t vertices = 0;
     for (std::size_t i = 0; i < input.size(); ++i) {
         const auto plane = cached_plane(i);
         vertices += plane ? plane->original.size() : input[i].outline.size();
         for (const Ring& h : input[i].holes) vertices += h.size();
     }
-    ScanLines heights(vertices);
+    std::vector<std::int32_t> heights(vertices);
     auto out = heights.begin();
     auto collect = [&](const Ring& r) {
         // Clipper skips closed paths with fewer than three successive
@@ -1743,25 +1826,10 @@ static ScanLines layer_scanlines(const PolySet& input, const auto& cached_plane)
         for (const Ring& h : input[i].holes) collect(h);
     }
     heights.erase(out, heights.end());
-    if (heights.size() < 1024) {
-        std::sort(heights.begin(), heights.end());
-    } else {
-        // Sort signed coordinates in three stable passes.
-        ScanLines tmp(heights.size());
-        for (unsigned shift : {0u, 11u, 22u}) {
-            std::size_t counts[2048]{};
-            const auto key = [shift](std::int32_t y) { return ((static_cast<std::uint32_t>(y) ^ 0x80000000u) >> shift) & 2047u; };
-            for (auto y : heights) ++counts[key(y)];
-            std::exclusive_scan(std::begin(counts), std::end(counts), std::begin(counts), std::size_t{});
-            for (auto y : heights) tmp[counts[key(y)]++] = y;
-            heights.swap(tmp);
-        }
-    }
-    heights.erase(std::unique(heights.begin(), heights.end()), heights.end());
     return heights;
 }
 
-static PolySet simplify_groups(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids, bool layer) {
+PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids) {
     if (input.empty()) return {};
     auto cached_plane = [&](std::size_t i) -> std::shared_ptr<const VerifiedPlane> {
         if (!cache || i >= cache_ids.size()) return {};
@@ -1797,8 +1865,9 @@ static PolySet simplify_groups(PolySet input, PlaneCache* cache, const std::vect
         if (input[0].outline.size() < 64) return simplify_raw(std::move(input));
     }
 
-    const ScanLines heights = layer ? layer_scanlines(input, cached_plane) : ScanLines{};
-    const ScanLines* lines = heights.empty() ? nullptr : &heights;
+    ScanLines scan;
+    scan.heights = layer_scanlines(input, cached_plane);
+    ScanLines* lines = scan.heights.empty() ? nullptr : &scan;
 
     // Phase A: separate verified un-fractured planes from ordinary items.
     struct Item {
@@ -2202,6 +2271,8 @@ static PolySet simplify_groups(PolySet input, PlaneCache* cache, const std::vect
         return true;
     };
 
+    scan.sparse = !planes.empty() && supers.size() == 1 && scan.heights.size() >= 4096;
+
     // Phase E: simplify each independent super-component.
     PolySet result;
     std::vector<std::uint32_t> cand_holes;
@@ -2224,7 +2295,8 @@ static PolySet simplify_groups(PolySet input, PlaneCache* cache, const std::vect
             PolySet sub;
             sub.reserve(members.size());
             for (std::uint32_t idx : members) sub.push_back(std::move(items[idx].region));
-            for (Region& g : simplify_raw(std::move(sub), 0, lines)) result.push_back(std::move(g));
+            const bool complete = planes.empty() && comps.size() == 1;
+            for (Region& g : simplify_raw(std::move(sub), 0, lines, complete)) result.push_back(std::move(g));
             continue;
         }
         if (sc.plane_ids.size() == 1 && sc.comp_ids.empty()) {
@@ -2478,10 +2550,6 @@ static PolySet simplify_groups(PolySet input, PlaneCache* cache, const std::vect
     return result;
 }
 
-PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids) {
-    return simplify_groups(std::move(input), cache, cache_ids, true);
-}
-
 PolySet simplify(PolySet input) {
     // A distant contour can add a scan line between two nearly coincident
     // edges. Clipper rounds their positions there and can add a vertex.
@@ -2551,7 +2619,7 @@ std::vector<Ring> fracture_cached(PolySet input, PlaneCache* cache, const std::v
         Point low;
     };
     std::vector<Ring> result;
-    for (Region& region : simplify_groups(std::move(input), cache, cache_ids, false)) {
+    for (Region& region : simplify_cached(std::move(input), cache, cache_ids)) {
         if (region.holes.empty()) {
             result.push_back(std::move(region.outline));
             continue;

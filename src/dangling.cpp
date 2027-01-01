@@ -96,19 +96,30 @@ private:
             case CopperKind::Track: {
                 const Track& o = b_.tracks.at(i);
                 if (o.curved) {
-                    // SHAPE_ARC::Collide: a distance in whole nanometres, touching included.
+                    // TestTrackEndpointDangling calls Collide(point) on the other arc.
+                    // Its integer circle can put both ends within reach (seed 2027045308).
+                    if (!o.geom.line && !kicad_large_circle(o.geom.r)) {
+                        const kicad_arc::ArcShape arc(o.a, o.mid, o.b, o.width);
+                        return {arc.within(t.a, reach), arc.within(t.b, reach)};
+                    }
                     const double r = reach + std::floor(o.width / 2);
                     return {std::round(closest_point_arc(t.a, o.geom).dist) <= r, std::round(closest_point_arc(t.b, o.geom).dist) <= r};
                 }
-                shapes_.push_back(track_shape(o));
-                shapes_[0].r = std::floor((o.width + 1) / 2);  // SHAPE_SEGMENT::Collide
-                break;
+                CoreShape segment = track_shape(o);
+                segment.r = std::floor((o.width + 1) / 2);  // SHAPE_SEGMENT::Collide
+                auto hit = [&](const CoreShape& tip) {
+                    // A shared endpoint has zero distance, even for a zero-width track.
+                    const Vec p = tip.a;
+                    if ((p.x == o.a.x && p.y == o.a.y) || (p.x == o.b.x && p.y == o.b.y)) return true;
+                    return overlap(segment, tip);
+                };
+                return {hit(start), hit(end)};
             }
             // A via or a plated pad without its pad on this layer is its bare hole.
             case CopperKind::Via: {
                 const Via& v = b_.vias.at(i);
-                shapes_.push_back(v.bores.on(t.layer) ? bore_core(v) : via_shape(v, !(c_.via[i] >> t.layer & 1u), t.layer));
-                break;
+                const CoreShape via = v.bores.on(t.layer) ? bore_core(v) : via_shape(v, !(c_.via[i] >> t.layer & 1u), t.layer);
+                return {overlap(via, start), overlap(via, end)};
             }
             case CopperKind::Pad: {
                 const Pad& p = b_.pads.at(i);

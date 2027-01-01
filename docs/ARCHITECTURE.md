@@ -87,7 +87,14 @@ and reuse verified zone fills. It keeps the scan lines of the full layer.
 If two edges can change order between two local scan lines, the check also
 tests the intervening scan lines from other groups. The order of the
 contours can change. The connection width check uses `fracture_cached`
-or `fracture` on each net. It uses local scan lines. See the
+or `fracture` on each net. It keeps the scan lines of all copper on that
+net and layer. If all the shapes reach Clipper in one group and no
+outline splits, the local scan lines already include every height.
+Otherwise the first possible crossing starts the search for extra heights.
+For a single group with a verified plane and at least 4096 vertices, the
+checker sorts only the heights in the open interval. It uses the full
+sorted list once the searches have visited as many entries as the list
+contains. See the
 [comparison of the two methods](research/polygon-union/README.md#scan-lines).
 `offset` sends each region to Clipper2 as a group. The wrapper throws an
 exception if a result point is outside the coordinate range. The annular width check
@@ -122,7 +129,11 @@ provider that builds it.
   until the last step. `stroke_bezier` returns an oval for each segment.
 
 For custom pads, `PAD::MergePrimitivesAsPolygon` uses the project error for
-the anchor and primitives. The sliver and single-pad annular width checks
+the anchor and primitives. For a filled polygon, the padstack check uses
+the same merge in pad coordinates. It simplifies all primitives before
+it adds the anchor. Rounding at a crossing can change the number of
+outlines in either direction (see `pad_crossing_fills`).
+The sliver and single-pad annular width checks
 share `custom_pad_polygon`. If KiCad exchanges an arc's ends, it calculates
 a new midpoint. It joins the primitives to the anchor and cuts each hole
 to the outer edge before rotation. The cut splits the edge. Keep both
@@ -219,30 +230,30 @@ the plain one.
 
 ## Item kinds
 
-`src/item_kinds.cpp` has a list of each keyword that KiCad 10.0.9 accepts directly in
+`src/item_kinds.cpp` has a list of the keywords that KiCad 10.0.9 and 11.0.0-rc1 accept directly in
 `(kicad_pcb ...)` and directly in `(footprint ...)`. The source is `parseBOARD_unchecked`,
-`parseHeader` and `parseFOOTPRINT_unchecked` in `pcb_io_kicad_sexpr_parser.cpp` at the tag.
+`parseHeader` and `parseFOOTPRINT_unchecked` in `pcb_io_kicad_sexpr_parser.cpp` at those tags.
 Each kind has one status:
 
 - **Read:** HyperDRC reads what the checks need.
 - **Not copper:** the item never has copper of its own. The reader skips it.
 - **Noted:** HyperDRC reports missing copper geometry for these items on copper layers.
-  It still checks text size and mirroring.
+  It still checks text size and mirroring. A net chain or custom property gives a note on any layer.
 
 <!-- item-kinds:begin (tests/python/test_docs.py compares this table with src/item_kinds.cpp) -->
 
 | Status | On the board | In a footprint |
 |---|---|---|
 | Read | `segment`, `gr_line`, `gr_circle`, `gr_arc`, `gr_poly`, `gr_rect`, `gr_curve`, `via`, `arc`, `net`, `footprint`, `zone`, `version`, `general`, `layers`, `group`, `generated`, `module`, `setup`, `title_block`, `property` | `pad`, `fp_line`, `fp_circle`, `fp_arc`, `fp_poly`, `fp_rect`, `fp_curve`, `layer`, `uuid`, `at`, `attr`, `descr`, `solder_paste_margin`, `solder_paste_margin_ratio`, `locked`, `solder_paste_ratio`, `tags`, `zone`, `zone_connect`, `clearance`, `net_tie_pad_groups`, `group`, `sheetname`, `component_classes`, `stackup`, `tstamp`, `transform` |
-| Noted | `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
-| Not copper | `image`, `point`, `generator`, `generator_version`, `paper`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
+| Noted | `gr_ellipse`, `gr_ellipse_arc`, `net_chains`, `drill_chart`, `stackup_table`, `gr_text`, `gr_text_box`, `dimension`, `table`, `barcode`, `target` | `fp_ellipse`, `fp_ellipse_arc`, `custom_property`, `property`, `fp_text`, `fp_text_box`, `dimension`, `table`, `barcode` |
+| Not copper | `constraint`, `grid_item`, `drill_map`, `image`, `point`, `generator`, `generator_version`, `paper`, `variants`, `embedded_fonts`, `embedded_files`, `net_class`, `page`, `host` | `height`, `constraint`, `embedded_fonts`, `path`, `sheetfile`, `model`, `image`, `point`, `duplicate_pad_numbers_are_jumpers`, `jumper_pad_groups`, `units`, `embedded_files`, `solder_mask_margin`, `placed`, `private_layers`, `variant`, `version`, `generator`, `generator_version`, `tedit`, `autoplace_cost90`, `autoplace_cost180`, `thermal_width`, `thermal_gap` |
 
 <!-- item-kinds:end -->
 
 - `module`, `net_class`, `page`, `host`, `tstamp`, `tedit`, the two `autoplace_cost` kinds,
   `solder_paste_ratio`, `thermal_width` and `thermal_gap` are only in older files. KiCad 10
   reads them and does not write them. `transform` is only in files newer than KiCad 10.
-- The outline graphics (`gr_*` and `fp_*` on `Edge.Cuts`) and the courtyard graphics are read.
+- The reader checks outline and courtyard graphics. It reports unsupported KiCad 11 geometry.
 - `group` and `generated` have no copper of their own: their members are items of their own in
   the file. HyperDRC reads them, and `sheetname`, for the membership functions of custom rules.
 - The `stackup` of a footprint stays in the tree for the pad checks (item 58). No check uses it yet.
@@ -266,7 +277,7 @@ for an item in a finding.
 
 A kind that is not in the list gives the note "unknown item kind" with its name, on each
 layer, because its meaning is not known. `Board::items_not_checked` counts the unknown items,
-each noted item on a copper layer, and the scaled footprints. When it is not 0, a run without a
+each noted item on copper, scaled footprints and unchecked KiCad 11 fields. When it is not 0, a run without a
 finding ends with exit code 3. Item 12 of [PLAN.md](PLAN.md) covers copper text geometry.
 The list has only the direct children of
 the board and of a footprint. It does not have the fields in a pad, a via or a zone.
@@ -279,7 +290,14 @@ footprint fields. The reader keeps hidden fields for drawing rules and text vari
 The last visibility setting has priority.
 Without an effects block, a new user field takes the initial layer style.
 A built-in field keeps its original style. A dimension uses its nested text UUID if present. The position is the first dimension
-point. KiCad visits cells of board tables only. Text uses the copper layer indices
+point. For the missing outline marker, a horizontal aligned dimension with
+outward arrows and outside text can set the board limits. The reader places
+the label over the crossbar and measures the extension lines and arrows.
+It calculates the metric value from the endpoints because the saved text
+can be stale. The Edge.Cuts report uses the same dimension label, including
+the unit format and the suppression of trailing zeroes (see
+`outline_dimension` and `outline_dimension_above`).
+KiCad visits cells of board tables only. Text uses the copper layer indices
 followed by the other layers. This keeps the copper masks unchanged.
 
 The first font size is the height. For a pen of 0 or 1 nm, KiCad divides the width by
@@ -347,10 +365,87 @@ With `-DHD_OUTLINE_FONTS=ON`, `src/outline_font.cpp` renders outline fonts as Ki
   and cubic Bezier curves with KiCad's error limit of 2.0, places, mirrors and rotates each
   contour point with integer truncation, and assigns holes by KiCad's `PointInside` ray
   test. Board text boxes and table cells run `LinebreakText` before checking whether a
-  saved `render_cache` still matches. The check stays incomplete for dimension text and text with unresolved variables.
+  saved `render_cache` still matches. The renderer skips dimensions, leaders and
+  text containing variable expressions. The separate variable check can resolve
+  a reference or project variable even when glyph thickness stays unchecked.
 - **Determinism.** Without font options, both builds use only verified saved glyphs. With font options, each `OutlineFontRenderer`
   owns its FreeType and Fontconfig handles and produces byte-identical reports at any
   thread count.
+
+## KiCad 11 board fields
+
+The reader uses the parser and writer at tag `11.0.0-rc1` (format `20261031`).
+KiCad 10.0.9 is still the reference for the checks. The item table lists the
+board and footprint keywords. This table gives the fields inside those items.
+
+| Item or field | Reader action |
+|---|---|
+| Footprint placement | Apply `at` and `transform` in file order. An `at` without an angle keeps the current rotation. A `transform` starts at zero and takes the last `translate` and `rotate`. A missing scale or `(scale 1 1)` keeps the size. Report any other scale, repeated scale or repeated transform and skip that footprint's geometry. From `20260616`, place footprint zones in the footprint frame. |
+| Footprint `fp_text_box` | Add the footprint rotation to the local angle and normalize the result to [0, 360) degrees. Custom rules and outline glyphs use that same board angle. The angle of `fp_text` is already in board coordinates. |
+| `net_chains` | Count each `net_chain` once, including its `members` and `terminal_pad` fields. An empty list has no effect. |
+| `generated` | Read membership and use the last `type`. Report `via_stack`, `via_stitch` (a guard zone with a nonempty `guarded_net_name`) and unknown types. The generator owns its settings, `templates` and `excluded_grid_cells`. Template vias do not enter the board's via list. |
+| Zone `fill` | Report `(mode thieving)` or the `thieving` settings once per zone. Read its saved polygons. |
+| Ellipses, elliptical arcs and `start_shape` or `end_shape` other than `none` | Report missing geometry on copper, Edge.Cuts, Margin, footprint courtyards and custom pads, including padstack primitives. Track missing shapes for drawing and physical rules. |
+| `drill_chart` and `stackup_table` | RC1 requires a documentation layer. Report a table once if it or a cell names copper (enabled or disabled) or `Edge.Cuts`. A missing table layer defaults to `F.Cu`. |
+| Bold stroke text | From `20260826`, multiply an explicit base thickness by 1.6 before applying the size limit. |
+| `non_component` pad | Read the pad as SMD and report the unsupported type. |
+| `custom_property` | Report each property, including properties on documentation items. |
+| Project `net_settings` | Report assignments in `net_chain_netclasses` and `net_chain_classes`. Set `Rules::incomplete` when reading the project. The CLI uses this flag to mark the report incomplete. |
+| Editor and simulation settings | Skip sketch constraints, snapping grids, drill maps, `drill_symbol_profile`, stackup `dielectric_model` and `spec_frequency`, image opacity and rotation, plot `pngantialias` and `pngdpi`, the generator history `last_tuning_length`, the zone placement `link`, `sim_electrical_type`, `exclude_from_sim`, footprint height and extruded models. These fields add no copper to the saved board. |
+
+A selected check still reports these unsupported fields. The reader uses raw
+text to select skipped lists for inspection. It counts parsed fields only.
+Before parsing, it looks for the suffix `m_property` once in the board text.
+If that suffix is absent, no item can contain a `custom_property` keyword.
+This test also works on input without a version header.
+
+### Reader coverage with KiCad 10.0.9
+
+The `text_box_rotation` fixture checks the board angle of four footprint
+text boxes with height and disallow rules. Two boxes face 90 degrees and
+each triggers both rules. The other two face zero degrees. The boxes use
+footprint references and project text variables on separate lines. The board caption contains
+`(custom_property X Y)` in quotes, so it must not count as a field.
+
+On 2026-12-31, GCC 13.4.0 counted 2,687 of 33,999 lines in `src` that
+the 382 compared boards did not run on `72b5ff0a`. With item 87 and the
+new fixture, 383 boards left 2,783 of 34,179 lines unrun. Both Debug
+builds included the test-only rule evaluator. The increase of 96 lines
+comprised 83 more in `board.cpp`, 14 more in `project.cpp` and one fewer
+in `dru.cpp`. The measured count sets the new limit, 41 above the previous
+limit of 2,742.
+
+The comparison did not run 100 changed lines in `board.cpp` and 14 in
+`project.cpp`. KiCad 10.0.9 rejected test inputs with `transform`, net
+chains, via stacks, via stitching, thieving fills, non-component pads,
+custom properties, ellipses, elliptical arcs, line endings and generated
+tables. It accepted the tuning pattern control. It cannot check KiCad 11
+net chain assignments in a project. Unknown items and generators also
+prevent a comparison. The comparison uses full boards, so it cannot test
+the code that inspects skipped footprints with `--only`. The reader,
+project and CLI tests cover these paths.
+
+### List names added by the RC1 upgrade
+
+The [local inventory](PLAN.md#87-read-the-boards-that-kicad-11-writes-done-2026-12-31)
+compares the list names in each input set with those in its saved copies.
+The 253 fixtures gained 43 names. Both demo sets gained the same seven names,
+all in the fixture list. A new name in this comparison can also be a KiCad 10
+default that a short fixture omitted.
+
+| Context | Names added in the fixtures |
+|---|---|
+| Placement | `transform`, `translate`, `rotate`, `scale` |
+| Stackup | `copper_finish`, `dielectric_constraints`, `dielectric_model`, `epsilon_r`, `loss_tangent`, `material`, `spec_frequency` |
+| Plot | `pngantialias`, `pngdpi` |
+| Zone fill | `hatch_border_algorithm`, `hatch_orientation` |
+| Dimension and property | `arrow_direction`, `keep_text_aligned`, `unlocked` |
+| Tuning pattern settings and history | `corner_radius_percent`, `initial_side`, `is_time_domain`, `last_diff_pair_gap`, `last_netname`, `last_status`, `last_track_width`, `last_tuning_length`, `max_amplitude`, `min_amplitude`, `min_spacing`, `origin`, `override_custom_rules`, `rounded`, `single_sided`, `target_delay`, `target_delay_max`, `target_delay_min`, `target_length`, `target_length_max`, `target_length_min`, `target_skew`, `target_skew_max`, `target_skew_min`, `tuning_mode` |
+
+The reader applies placement as shown above. The other names add no separate
+copper item. The checks use the saved tracks and zone fills. The reader test
+loads all 43 names from [the inventory board](../fuzz/corpus/kicad11_inventory.kicad_pcb)
+and checks the board again with each metadata field removed in turn.
 
 ## Connectivity
 
@@ -400,8 +495,11 @@ each node. One net can have several clusters. The rules for zones are KiCad's:
 - An SMD pad is known only on its first copper layer. A plated pad is known from front to back.
 
 **Dangling items.** `find_dangling` reads the graph. A track end is connected when a zone, pad,
-via, board graphic or another track is within half the track's width of it. A track
-or graphic that reaches both ends counts once. KiCad selects the nearer end by
+via, board graphic or another track is within half the track's width of it.
+For a point on the sweep of another arc, KiCad truncates the radius to
+whole nanometres before it rounds the radial gap. A gap equal to the
+sum of the two half widths counts as contact (see `dangling_arc_radius`).
+A track or graphic that reaches both ends counts once. KiCad selects the nearer end by
 the distance to the graphic's position or to the other track's nearer end. A tie
 selects the end of the track instead of its start. A via is connected when its
 neighbours start on two different layers. `src/dangling.cpp` gives the details, with the names
@@ -440,8 +538,10 @@ For `min_resolved_spokes`, KiCad requires one unquoted number. It reads
 the signed decimal integer before a point or exponent. HyperDRC uses the
 same 64-bit conversion as Linux KiCad 10.0.9, then takes the low 32 bits
 as a signed integer. In `thermals`, both `+4.5e+0` and `4294967300` set a minimum of four.
-The checker can offset a convex custom pad when one polygon contains the other
-parts. It reports other custom outlines as incomplete.
+For a custom pad, KiCad joins the anchor and primitives at the project
+tolerance before rotation. The thermal check expands the placed copper by
+half the gap plus 20 µm, cuts any holes open and tests the first outline
+(`thermal_pad_union`). A failed conversion leaves this check incomplete.
 
 ## The checker
 
@@ -494,6 +594,10 @@ Near a tie the integer collision test decides. A segment against an arc can coll
 at the limit. A full circle can use a different test even far from a tie. For a
 radius of at least `INT_MAX / 2.0` nm the segment test uses the two chords that meet
 at the midpoint. For a circle they form the diameter through the specified end.
+
+Each stroked side of a pad uses the arc and segment test even inside the
+clearance limit. The last candidate that hits can leave a gap where the
+nearest candidate gives a short (see `arc_pad_stroke`).
 
 An axis-aligned round rectangle has an inner rectangle and four strokes.
 For each stroke, KiCad adds the corner radius to the effective clearance.
@@ -566,11 +670,22 @@ arc point by half the stroke width and measures the distance again.
 If the point goes past the side, the distance can be positive. See
 `arc_rect_overlap`.
 
+For a round pad or via, KiCad checks that each candidate point lies
+within the arc sweep. The sum of the start angle and the sweep can round
+below the angle of the end point. KiCad then rejects that point, even
+if it is the closest one. HyperDRC applies this test to gaps inside
+the clearance limit as well as at the limit. In `arc_circle_ends`, only
+the pad near the start of the arc gives a clearance finding.
+
 **Net-tie pad groups.** `check_net_tie` follows KiCad's `FOOTPRINT::CheckNetTies`. In a net-tie
 footprint, the footprint's graphics that touch are one piece, and all pads that one piece joins
 must be in one group. If not, the finding is a `shorting_items`. This check looks on the front,
 the first inner and the back layer only. It includes `In1.Cu` even on two-layer boards,
 where a through-hole pad can still have its inner annulus for this check.
+KiCad names a graphic only if it hits the marker within 1 nm. For an arc,
+the test uses the centre and ordered ends rotated with the footprint.
+Fitting a circle through the three placed points can move the stroke
+across the marker (`tie_arc_centre`).
 The reader decodes quoted strings before it splits pad groups. KiCad accepts up to
 two hexadecimal or three octal digits for one byte. Both readers reject a string
 that is invalid UTF-8, from raw bytes or from numeric escapes: KiCad reads such a name as an
@@ -683,12 +798,21 @@ The checker draws the stroke with error outside for the copper union and
 inside for the pad hit test. It joins the primitives in pad coordinates
 before rotating the outline. A polygon primitive with an arc uses KiCad's chain of
 points. See `connection_width_custom` and `connection_polygon_arc`.
+For a custom pad rectangle, KiCad orders the two corners along each axis
+before it draws the strokes. The order affects which vertices remain
+after the union (`connection_rect_order`).
 On each layer the checker saves the clipped outline of a straight track before
 rotation and translation. It uses the rounded length and radius as the key.
 It also saves the circle of a via by radius. It checks the coordinates again
 after it puts each outline in position.
 `polyset::fracture` simplifies the copper and joins each hole to the nearest edge on
 the left. It tests the edges in insertion order, including the edges of earlier holes.
+A distant arc can change the rounded positions of two edges at a track
+joint. In `connection_scanline` the arc on F.Cu removes a 0.2000 mm neck.
+The same tracks on B.Cu still have the neck.
+If both neighbours of the bridge vertex lie below it and the next edge
+is vertical, the checker lets Clipper choose the start of the hole.
+The choice can change the cut and expose a third neck (`connection_bridge`).
 
 `src/connection_width.cpp` tests the corners in outline order. A grid limits the search to
 nearby corners. For equal distances the checker uses KiCad's Morton order. It searches
@@ -778,7 +902,8 @@ HyperDRC also checks the length of each track and arc when a
 
 **Matched length, skew and via count** (`DRC_TEST_PROVIDER_MATCHED_LENGTH`, `Checker::length_checks`).
 Every track, arc, via and pad on copper is evaluated against `length`, `skew` and `via_count`
-rules. Each item enters the union set for the last matching parent rule of each constraint type,
+rules. The checker caches the result by constraint, rule item key and layer.
+Each item enters the union set for the last matching parent rule of each constraint type,
 grouped by propagated net. For `via_count`, each selected via counts as one only when
 `use_height_for_length_calcs` is enabled in the project. For `length` and `skew`, `measure_length`
 (`src/length.cpp`) merges collinear tracks, clips tracks inside pads and vias, adds stackup via
@@ -786,6 +911,10 @@ heights and pad-to-die lengths, and checks min/max bounds (`length_out_of_range`
 `skew_out_of_range` for groups or `within_diff_pairs`). Unsupported geometry increments
 `DrcResult::net_lengths_unchecked` and marks the run incomplete; time-domain (`ps`/`fs`) length
 and skew rules are marked not applied.
+For these three constraints and both differential pair constraints, the
+parser uses KiCad 10.0.9's Linux x86-64 conversion. It converts nonfinite
+values and values outside the signed 64-bit range to the signed 32-bit
+minimum. It limits other results to the signed 32-bit range.
 
 **Differential pairs and tuning profiles** (`DRC_TEST_PROVIDER_DIFF_PAIR_COUPLING`,
 `Checker::diff_pair_checks`). Tracks, arcs and vias of differential pairs (`+`/`-`, `P`/`N`,
@@ -813,36 +942,48 @@ HyperDRC visits neighbours in graph order. KiCad 10.0.9 visits them in memory
 address order. For each call, the checker compares the union of the selected
 items across pad pairs. All islands of a zone count as one item.
 The checker also tries reverse order. Only neighbours that enter the queue
-together can compete for a position. If at most four distinct nodes compete
-in a connected component, the checker tries all their orders. All visits
+together and can still add nodes can affect the search. All visits
 and pad pairs in that component share one order. The components include
 zone islands and contacts between different nets. Disconnected components
 can use independent orders. A zone always selected by one component stays
 selected even if a path in another component changes.
-If a search finds a new competing node, the
-checker starts the comparison again with the larger set. The limit of four
-bounds the final set to 24 orders. With more nodes, the two initial orders
-still apply.
+Each trial orders up to eight competing nodes. The search records which
+siblings must come first and tries other choices in up to 24 trials per
+component. If either limit stops the search, all reachable items in that
+component are uncertain except the endpoints and zones that another
+component always selects. A partial trial cannot prove a change.
 
 The checker combines the items that differ from graph order across all
-the orders that it tests. It records each item once, with the calls that
-change their answer for that item. It keeps these items separate in the
-rule cache. A rule must evaluate such a call on that item before HyperDRC
-marks the report incomplete. For example, a track width check does not
-read a via. A hole size check does not read a pad without a drill.
+the orders that it tests. Items with the same list of changed or uncertain
+calls share a flag. They can share a rule cache entry if their selected
+paths and the other properties that rules read also match. On these items,
+the checker bypasses cached expressions that contain `fromTo()` to see
+which calls run. A rule condition or assertion must evaluate a changed
+or uncertain call on that item before HyperDRC marks the report incomplete.
+For example, a track width check does not read a via. A hole size check
+does not read a pad without a drill.
 Preparing the cache, checking possible margins and skipping a branch of
 a condition do not count. If another path could select the item, the
 margin includes the rule distance. This keeps the pair available for the
-full check. The findings still use graph order. Larger sets can have other
-paths that the comparison misses.
+full check. An evaluated call on a changed or uncertain item gives
+`ambiguous_paths: true` and exit code 3. The findings still use graph order.
 
-Physical clearance rules can cause an area query that affects a keepout.
-The path check applies when that query evaluates the call. It does not
-add a check of the physical distance.
+The physical clearance checks can evaluate a path condition when they
+measure a gap or query an area for a keepout. Either use can make the
+report incomplete.
 
 On `vme-wren`, this can change which items the length rule selects
 on `/DDR4-PS.DM1`. The [length test](../tests/length/check.py) fixes the items on
 each of three paths to test the length calculation separately from path selection.
+Graph order reproduces the 34 printed lengths of one KiCad 10.0.9 run
+and reverse order the 35 of another. A live run can mix these choices.
+Even within one path on `/DDR4-PS.A13`, two bends on In9.Cu each offer
+a 55 µm segment and an arc. Moving just one arc ahead of its segment
+in a temporary board gives 17.6196 or 17.6197 mm. The test fixes each
+selection for KiCad's exact limit check and requires exit 3 with the
+original path condition. It checks each live length by rule, net and
+bound against the printed values for that path. Only the test probe
+can force reverse order.
 
 **Copper slivers.** KiCad 10.0.9 uses a 20 µm chord error with the error inside the
 copper. For custom pads, it first joins the primitives and anchor in the pad frame
@@ -891,9 +1032,11 @@ a footprint. In the other checks:
 - Tracks and vias on disabled layers still have ratsnest anchors. A board zone
   fill on a disabled layer is outside the graph. KiCad reports each island as
   isolated copper.
-- A via with such an end has pads on the layers between its ends only. Its layer set
-  (`Via::layers`) can be larger, because KiCad counts layers from the first end. Hole tests and
-  rules use that set.
+- A via with such an end has pads on the layers between its ends only. KiCad counts
+  layers from the first end, so its layer set (`Via::layers`) can extend past the
+  second end or stop short of it. Hole tests and rules use that set. Connection
+  width asks `FlashLayer` on every enabled layer. A pad outside the set can form
+  a neck even when the copper index omits the via (`connection_via_span`).
 - A board zone loses its disabled layers if it has an enabled one. A footprint zone keeps them.
 - `(layer inner)` and name patterns include these layers. A rule that names no enabled layer does
   nothing. A keepout that names none bars the tracks on its layers and nothing else.
@@ -1004,6 +1147,18 @@ limit, the checker counts the pad as unchecked. KiCad skips `CheckPads` entirely
 both `padstack` and `through_hole_pad_without_hole` are ignored. Its project settings
 omit `padstack_invalid`, `assertion_failure`, `via_diameter`, `generic_error` and
 `generic_warning` from the list of editable severities.
+
+For the paste check, KiCad takes the bounding box of the whole custom pad.
+The box of a stroked arc extends 1 nm past the rounded half width on each
+side (`pad_arc_paste`). For a circular stroke, KiCad rotates and rounds both
+ends of the diameter before it calculates the centre and radius. In
+`pad_ring_paste` the radius rounds to 600000 nm. Rotating the centre
+directly gives 599999 nm and loses the last 2 nm of paste on P1.
+
+For annular width, KiCad checks each padstack entry,
+including entries on disabled inner layers. A rule must match at least one
+enabled layer to apply. On a four-layer board, an `inner` rule can thus check
+an entry on In7.Cu. A rule for In7.Cu alone cannot (`annular_disabled`).
 
 The checker joins the copper graphics of a net tie to find shorts across ungrouped pads.
 It truncates the intersections of sloping sides to whole nm before it projects the midpoint
@@ -1566,6 +1721,10 @@ Which pairs are searched differs by model. In KiCad's, other copper is passed by
 whose nets' boxes are further apart than the largest creepage is dropped. KiCad uses
 connectivity to get these boxes before it selects a layer. Board graphics, pads, tracks
 and vias on disabled copper layers can extend a box. They add no path on those layers.
+A via still extends its net's box when two bores remove all its copper.
+KiCad then skips the via when it adds path endpoints (`creep_bored_via`).
+A pad with a ring before backdrilling also extends the box, even when
+the bore removes the entire ring (`creep_bored_pad`).
 An unplated hole without a ring can supply a path endpoint but does not extend its net's
 box (see `creep_disabled`). KiCad tests every distinct padstack shape for the ring.
 Even a circle on an unused layer can exclude the pad from the box when its diameter
@@ -1598,7 +1757,9 @@ crossings with the edge are sorted from the largest y to the smallest, and each 
 them must be narrow enough. KiCad also sorts by x, but its test for that is never true, and the port
 keeps this. Above 16 crossings, equal heights can change partners in the Linux build of
 KiCad 10.0.9. `order_crossings` reproduces that partition order on every platform
-(`creep_groove_crossings`). The square of the width is a 32-bit `int` that overflows. KiCad for Linux and KiCad for
+(`creep_groove_crossings`). When the partition depth reaches its limit, heap sort
+pairs the crossings (`creep_groove_slots`, 22 slots between custom pads).
+The square of the width is a 32-bit `int` that overflows. KiCad for Linux and KiCad for
 macOS extend it to 64 bits in different ways (`GrooveSquare`). When the two values are different,
 the search runs once for each.
 
@@ -1680,6 +1841,10 @@ bore removes the pad, the report is incomplete. The physical model marks
 creepage incomplete when nearby copper could give a path down a bore to
 the remaining plating.
 
+On an inner layer where a plated pad has only its drill, KiCad represents
+a round drill as a segment of zero length. A track that overlaps it can
+give a path of length zero (`creep_bare_drill`). A backdrill uses a circle.
+
 Copper graphics and visible copper text can change a path. The reader counts the
 items it cannot read in `Board::unread_copper`. The path search also omits the
 graphics in `Board::graphics`. If a positive minimum applies and any of these items
@@ -1730,6 +1895,10 @@ gives a note, and the board is not fully checked (exit 3):
   of a rotated footprint rectangle with zero height (seed 104084135).
   For footprint rectangles with zero width or height, the generator keeps
   the copper test and omits the additional physical rule.
+- When a groove rule adds a creepage check, the generator draws custom pad
+  primitives with the same limits as for other creepage rules. It uses a filled
+  circle with no stroke for a ring and a line between the endpoints of an arc
+  (`creep_groove_custom`). This keeps the test within the curved wall limits.
 - Randomised parity: `tools/parity_fuzz.py` generates small boards with geometry at the rules'
   thresholds and compares both checkers' findings, 200 fixed seeds and the previous failures in
   `tools/parity_seeds.json` on every pull request and 5,000 new ones nightly ([PLAN.md](PLAN.md), item 3). What it found is in the checker:
@@ -1741,6 +1910,9 @@ gives a note, and the board is not fully checked (exit 3):
   (`kicad_rotated_distance`). For the annular ring, KiCad rounds half the size
   of a rectangle or trapezoid before rotation. This includes rounded and chamfered
   corners. It truncates half the size of a circle or oval. See `annular_odd`.
+  The pad and its F.Cu padstack entry set the same corner ratio in file order.
+  For a chamfered pad, the other corners keep a radius of one quarter of
+  the short side unless the file gives a ratio, including zero (`annular_front_ratio`).
   Ties within a nanometre on turned geometry depend on KiCad's
   integer arithmetic: turned points are rounded to whole nm as `RotatePoint` rounds them
   (`rotate_board`), and between straight shapes (tracks, vias, round and oval pads, holes) the

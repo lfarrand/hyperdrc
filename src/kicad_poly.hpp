@@ -13,6 +13,7 @@
 
 #include "hd/geometry.hpp"
 #include "hd/pad.hpp"
+#include "kicad_arc.hpp"
 
 namespace hd::kicad_poly {
 
@@ -57,7 +58,7 @@ bool shape_arc(Vec start, Vec& mid, Vec end);
 
 // The same arc as KiCad's bounding box and hit test have it: from its ends and its centre, without
 // the middle point (which shape_arc can leave a little outside of the arc).
-Arc ends_arc(Vec start, Vec mid, Vec end);
+Arc ends_arc(const DrawnArc& arc);
 
 // SHAPE_LINE_CHAIN::Append( SHAPE_ARC ): the corners KiCad gives to an arc in a polygon's
 // outline, its ends included. (Here the middle point can be anywhere on the arc.)

@@ -30,8 +30,8 @@ struct PlaneCache {
 // planes. Use simplify() if the order of contours also matters.
 PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids);
 
-// The connection width check uses local scan lines for each component
-// and reuses PlaneCache entries where available.
+// Connection width shares scan lines across all components of one net
+// on one layer. A distant edge can change the rounding at a neck.
 std::vector<Ring> fracture_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids);
 
 }  // namespace hd::polyset

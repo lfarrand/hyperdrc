@@ -468,7 +468,7 @@ TEST_CASE("kicad_poly: an arc from its ends and centre", "[kicad_poly]") {
     for (double side : {1.0, -1.0}) {
         CAPTURE(side);
         const Vec mid{h, side * h};
-        const Arc a = ends_arc({1000000, 0}, mid, {-1000000, 0});
+        const Arc a = ends_arc(drawn_arc({1000000, 0}, mid, {-1000000, 0}));
         CHECK(length(a.c) < 3);
         CHECK(a.r == Approx(1000000).margin(3));
         CHECK(std::abs(a.sweep) == Approx(std::numbers::pi).margin(1e-5));

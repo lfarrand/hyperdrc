@@ -12,6 +12,7 @@
 
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
+#include "kicad_poly.hpp"
 
 namespace hd {
 
@@ -32,6 +33,11 @@ HoleShape effective_pad_hole(const Pad& pad);
 
 // `max_error`: how far KiCad's polygons may be from a round shape (Rules::max_error), nm.
 PadFaults check_pad(const Pad& pad, double max_error);
+
+// The annulus uses the inside outline. For thermal spokes KiCad draws
+// outside the copper and expands the result by half the thermal gap.
+std::optional<kicad_poly::Rings> custom_pad_rings(const Pad& pad, const PadGeom& g, double max_error,
+                                                 std::optional<std::int32_t> half_gap = std::nullopt);
 
 // KiCad's annular width around the hole of a pad with the shape `g` (kicad_poly::annulus): 0 when
 // the pad's position isn't in the copper. Nothing when the shape can't be drawn as KiCad does.

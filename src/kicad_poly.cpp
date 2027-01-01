@@ -322,8 +322,7 @@ bool shape_arc(Vec start, Vec& mid, Vec end) {
     return true;
 }
 
-Arc ends_arc(Vec start, Vec mid, Vec end) {
-    const DrawnArc d = drawn_arc(start, mid, end);
+Arc ends_arc(const DrawnArc& d) {
     Arc a;
     a.c = d.centre;
     a.s = d.start;

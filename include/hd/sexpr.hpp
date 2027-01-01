@@ -56,8 +56,11 @@ struct SNode {
 
 // Parse exactly one top-level list. Throws ParseError on malformed input.
 SNode parse_sexpr(std::string_view text);
+struct ParseFilter;
 // Keep the file line numbers in nodes and errors when reading a saved list.
 SNode parse_sexpr_at(std::string_view text, int line);
+// As parse_sexpr_at, applying `filter`'s nested rules to children of the top-level list.
+SNode parse_sexpr_at(std::string_view text, const ParseFilter& filter, int line);
 
 // As parse_sexpr, but children of the top-level list whose keyword `keep` rejects are only
 // scanned for balance, not built: they come back as skipped lists holding just their keyword.

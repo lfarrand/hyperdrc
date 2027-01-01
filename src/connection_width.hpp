@@ -35,7 +35,8 @@ polyset::Ring track_outline(const Track& t, OutlineCache* cache = nullptr);
 polyset::Ring via_outline(const Via& v, int layer = -1, OutlineCache* cache = nullptr);
 inline polyset::Ring via_outline(const Via& v, OutlineCache* cache) { return via_outline(v, -1, cache); }
 std::vector<polyset::Ring> pad_outlines(const Pad& pad, int layer, double error);
-std::vector<polyset::Ring> custom_outlines(const PadCopper& c, Vec at, double angle, double error, bool outside);
+std::vector<polyset::Ring> custom_outlines(const PadGeom& g, Vec at, double angle, double error, bool outside,
+                                           std::int32_t clearance = 0, std::int32_t offset_error = 5000);
 polyset::Ring copper_ring(const std::vector<Vec>& points);
 
 }  // namespace hd

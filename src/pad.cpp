@@ -25,7 +25,7 @@ public:
     Vec place(Vec p) const { return rotate_board(p, angle_) + centre_; }
 
     // An arc given in the pad's frame, which KiCad turns into a SHAPE_ARC there and then places.
-    void arc(Vec s, Vec m, Vec e, double r) {
+    void primitive_arc(Vec s, Vec m, Vec e, double r) {
         const ArcPoints q = shape_arc_points(drawn_arc(s, m, e));
         const Vec a = place(q.start), b = place(q.end);
         const Vec mid = place(q.mid);
@@ -160,7 +160,7 @@ void primitive(Builder& out, const PadPrimitive& p) {
             out.segment(out.place(p.a), out.place(p.b), hw);
             return;
         case PadPrimitive::Kind::Arc:
-            out.arc(p.a, p.mid, p.b, hw);
+            out.primitive_arc(p.a, p.mid, p.b, hw);
             return;
         case PadPrimitive::Kind::Circle: {
             const double radius = length(p.b - p.a);
@@ -168,7 +168,10 @@ void primitive(Builder& out, const PadPrimitive& p) {
             // stroke is a ring that KiCad measures from its centre line.
             if (p.filled) out.point(out.place(p.a), radius);
             if (hw > 0 || !p.filled) {
-                out.full_circle_ring(out.place(p.a), out.place(p.b), hw);
+                // SHAPE_ARC::Rotate turns the two ends of the diameter separately.
+                // Rebuild the ring after rounding them, as SHAPE_ARC::Move does.
+                const Vec start = out.place(p.b);
+                out.arc(start, out.place(p.a * 2 - p.b), start, hw);
             }
             return;
         }

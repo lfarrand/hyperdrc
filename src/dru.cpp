@@ -331,6 +331,7 @@ struct Slot {
     std::size_t end = 0;
     int side = 0;
     enum Key { Item, Net, Layer, Area } key = Item;
+    bool has_from_to = false;
     std::vector<double> values;
     std::vector<std::uint64_t> masks;
 
@@ -343,7 +344,7 @@ struct Slot {
         if (key != Layer) {
             if (!it || (key == Net && !it->connected)) return {};
             // A cached expression cannot tell us if a branch reached fromTo().
-            if (key == Item && it->path_changes) return {};
+            if (key == Item && has_from_to && it->path_changes) return {};
             i = static_cast<std::size_t>(key == Net ? it->net : it->cache_index);
         }
         if (i >= values.size()) return {};
@@ -2309,6 +2310,12 @@ void bind_values(Slot& slot, const RuleWorld& w, const Program& p, std::size_t i
     const auto& ins = p.code[i];
     slot.end = i + 1;
     slot.side = (ins.inputs & kB) != 0;
+    for (std::size_t pc = ins.begin; pc <= i; ++pc) {
+        if (p.code[pc].op == Op::Call && p.code[pc].fn == Fn::FromToPath) {
+            slot.has_from_to = true;
+            break;
+        }
+    }
     if (ins.op == Op::Call && ins.fn == Fn::Area) return bind_area(slot, w, ins, items);
     slot.values.reserve(count);
     if (ins.inputs == kLayer) slot.key = Slot::Layer;
@@ -2466,6 +2473,7 @@ bool may_hold(const Condition& cond, const RuleWorld& w, const RuleItem& x, int 
 Tri holds(const Condition& cond, const RuleWorld& w, const RuleItem& a, int layer, Constraint constraint) {
     if (!cond.root || cond.root->code.empty()) return cond.error.empty() ? Tri::True : Tri::Unknown;
     Ctx c{w, {&a, nullptr}, layer, constraint};
+    c.matching = true;
     c.three_valued = true;
     const Value v = execute(c, *cond.root, cond.root->code.size() - 1);
     if (v.k == VK::Unknown) return Tri::Unknown;
@@ -2985,10 +2993,7 @@ private:
                 // host result for NaN, infinity or a number outside that range.
                 if (!std::isfinite(result) || result >= 0x1p63 || result < -0x1p63)
                     result = double(std::numeric_limits<long long>::min());
-                const bool outside = result < std::numeric_limits<int>::min() || result > std::numeric_limits<int>::max();
-                if (k.type == Constraint::DiffPairUncoupled && outside)
-                    throw SyntaxError{"uncoupled length outside the signed 32-bit range", false};
-                if ((k.type == Constraint::Length || k.type == Constraint::Skew) && (value.domain == Domain::Degrees || outside))
+                if ((k.type == Constraint::Length || k.type == Constraint::Skew) && value.domain == Domain::Degrees)
                     r.not_applied.push_back(k.name + " limit outside the supported range");
                 (h == "min" ? k.min : h == "max" ? k.max : k.opt) =
                     std::clamp(result, double(std::numeric_limits<int>::min()), double(std::numeric_limits<int>::max()));

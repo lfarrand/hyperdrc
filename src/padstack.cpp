@@ -13,6 +13,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "connection_width.hpp"
 #include "core_shape.hpp"
 #include "hd/polyset.hpp"
 #include "kicad_arc.hpp"
@@ -136,8 +137,20 @@ private:
             const HoleShape h = build_pad_hole(p_.drill, p_.oblong, p_.at, p_.angle);
             b = segment_box(h.a, h.b, h.radius);
         }
-        for (const PadCopper& c : p_.copper)
-            b = {std::min(b.minx, c.box.minx), std::min(b.miny, c.box.miny), std::max(b.maxx, c.box.maxx), std::max(b.maxy, c.box.maxy)};
+        auto merge = [&](const BBox& box) {
+            b = {std::min(b.minx, box.minx), std::min(b.miny, box.miny), std::max(b.maxx, box.maxx), std::max(b.maxy, box.maxy)};
+        };
+        for (const PadCopper& c : p_.copper) {
+            merge(c.box);
+            // SHAPE_ARC::BBox rounds the radius and adds 1 nm beyond the
+            // rounded half width of a stroke. This can leave paste at a tie.
+            for (const PadPart& part : c.parts) {
+                if (!part.curved || part.radius == 0) continue;
+                Arc arc = part.geom;
+                arc.r = std::round(arc.r);
+                merge(arc_box(arc, std::round(part.radius) + 1));
+            }
+        }
         return {std::round(b.maxx - b.minx), std::round(b.maxy - b.miny)};
     }
 
@@ -220,6 +233,22 @@ private:
                 out_.complete = false;
                 return;
             }
+            // A filled polygon can cross itself. KiCad simplifies the primitives
+            // before adding the anchor. Rounding at a crossing can join or split
+            // outlines that a single sweep of all the edges counts differently.
+            if (std::any_of(g.primitives.begin(), g.primitives.end(), [](const auto& x) {
+                    return !x.proxy && x.kind == PadPrimitive::Kind::Poly && x.filled;
+                })) {
+                try {
+                    if (merge_pad_primitives(g, max_error_).size() > 1)
+                        invalid("(custom pad shape must resolve to a single polygon)");
+                } catch (const std::invalid_argument&) {
+                    out_.complete = false;
+                } catch (const std::runtime_error&) {
+                    out_.complete = false;
+                }
+                return;
+            }
             PadGeom own = g;  // MergePrimitivesAsPolygon works in the pad's own frame
             own.offset = {};
             const Region merged(kicad_poly::pad(own, {}, 0, max_error_));
@@ -285,14 +314,20 @@ bool collide_edge(Vec p, const std::vector<Vec>& pts, double reach, bool filled)
 
 // EDA_SHAPE::hitTest with an accuracy of 1 nm. The point is on the edge of one layer's copper, and
 // the shape can be on another layer (KiCad does not look at the layer), so it can be inside.
-bool hit(const PadPrimitive& g, Vec p) {
+bool hit(const Board& board, const NetTieCopper& item, Vec p) {
+    const PadPrimitive& g = item.shape;
     const double reach = 1 + g.width / 2;
     auto in = [&](const std::vector<Vec>& pts) { return kicad_poly::contains({{pts, false, 0}}, p); };
     switch (g.kind) {
         case PadPrimitive::Kind::Line: return segment_hit(p, g.a, g.b, reach);
         case PadPrimitive::Kind::Arc: {
             if (length(p - g.a) <= reach || length(p - g.b) <= reach) return true;
-            const Arc a = kicad_poly::ends_arc(g.a, g.mid, g.b);
+            // EDA_SHAPE::rotate turns the original centre and both ends.
+            // A new fit through the placed points can move the stroke.
+            const auto& geom = board.graphics.at(static_cast<std::size_t>(item.graphic)).geom;
+            DrawnArc arc{geom.arc_centre.value(), g.a, g.b};
+            if (geom.arc_reversed) std::swap(arc.start, arc.end);
+            const Arc a = kicad_poly::ends_arc(arc);
             return std::abs(length(p - a.c) - a.r) <= reach && angle_in(a, p);
         }
         case PadPrimitive::Kind::Circle: {
@@ -356,21 +391,39 @@ HoleShape effective_pad_hole(const Pad& pad) {
 
 PadFaults check_pad(const Pad& pad, double max_error) { return PadChecker(pad, max_error).run(); }
 
+std::optional<Rings> custom_pad_rings(const Pad& pad, const PadGeom& g, double max_error,
+                                      std::optional<std::int32_t> half_gap) {
+    Rings rings;
+    auto append = [&](const polyset::Ring& outline) {
+        auto& pts = rings.emplace_back().pts;
+        pts.reserve(outline.size());
+        for (auto v : outline) pts.push_back({double(v.x), double(v.y)});
+    };
+    try {
+        if (half_gap) {
+            // TransformShapeToPolygon uses the project tolerance for the
+            // primitives and ARC_LOW_DEF for the final thermal offset.
+            constexpr std::int32_t low_def = 20000;
+            const auto outlines = custom_outlines(g, pad.at, pad.angle, max_error, true, *half_gap, low_def);
+            if (!outlines.empty()) append(outlines.front());  // KiCad tests Outline(0)
+        } else {
+            for (const auto& region : custom_pad_polygon(g, pad, max_error)) append(region.outline);
+        }
+        return rings;
+    } catch (const std::invalid_argument&) {
+        return std::nullopt;
+    } catch (const std::runtime_error&) {
+        return std::nullopt;
+    }
+}
+
 std::optional<double> pad_annulus(const Pad& pad, const PadGeom& g, double max_error) {
     if (!pad.has_hole() || !can_draw(pad, g)) return std::nullopt;
     Rings board_rings;
     if (g.shape == PadShapeKind::Custom) {
-        try {
-            for (const auto& region : custom_pad_polygon(g, pad, max_error)) {
-                auto& pts = board_rings.emplace_back().pts;
-                pts.reserve(region.outline.size());
-                for (auto v : region.outline) pts.push_back({double(v.x), double(v.y)});
-            }
-        } catch (const std::invalid_argument&) {
-            return std::nullopt;
-        } catch (const std::runtime_error&) {
-            return std::nullopt;
-        }
+        auto rings = custom_pad_rings(pad, g, max_error);
+        if (!rings) return std::nullopt;
+        board_rings = std::move(*rings);
     } else {
         board_rings = kicad_poly::pad(g, pad.at, pad.angle, max_error);
     }
@@ -396,7 +449,10 @@ TieShorts check_net_tie(const Board& board, const Footprint& f, const std::vecto
     // The hit test can select a graphic on any layer. Check all of them before
     // taking integer distances to the midpoint of two pads.
     for (int i = f.first_tie_copper; i < f.first_tie_copper + f.tie_copper_count; ++i)
-        if (!fits(board.net_tie_copper[static_cast<std::size_t>(i)].shape)) {
+        if (const auto& tie = board.net_tie_copper[static_cast<std::size_t>(i)];
+            !fits(tie.shape) || (tie.shape.kind == PadPrimitive::Kind::Arc &&
+                (static_cast<std::size_t>(tie.graphic) >= board.graphics.size() ||
+                 !board.graphics[static_cast<std::size_t>(tie.graphic)].geom.arc_centre))) {
             out.complete = false;
             return out;
         }
@@ -453,7 +509,7 @@ TieShorts check_net_tie(const Board& board, const Footprint& f, const std::vecto
                 s.pos = kicad_poly::nearest_on_outline(outline, {std::round(mid.x), std::round(mid.y)});
                 for (const ItemRef& r : items) {
                     const auto k = static_cast<std::size_t>(r.index);
-                    if (r.kind == ItemKind::Zone ? hit(board.zones[k], s.pos) : hit(board.net_tie_copper[k].shape, s.pos)) {
+                    if (r.kind == ItemKind::Zone ? hit(board.zones[k], s.pos) : hit(board, board.net_tie_copper[k], s.pos)) {
                         s.copper = r;
                         break;
                     }

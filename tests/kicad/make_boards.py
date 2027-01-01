@@ -1657,6 +1657,20 @@ def annular_sides():
     return b
 
 
+def annular_disabled():
+    """Seed 2027029756. An inner rule applies to In7.Cu when the board has other inner layers."""
+    b = Board("annular_disabled", inner=2, dru="""(version 1)
+(rule ring (layer inner) (constraint annular_width (min 0.35mm)))
+(rule unused (layer "In7.Cu") (constraint annular_width (min 0.5mm)))
+""").outline(0, 0, 30, 15)
+    for i, layer in enumerate(("In7.Cu", "In1.Cu", "B.Cu")):
+        body = ('(size 1.22 1.278574) (drill 1.194476) (layers "*.Cu" "*.Mask") '
+                f'(padstack (mode custom) (layer "{layer}" (shape trapezoid) '
+                '(size 0.334897 1.1) (rect_delta 0.099195 0)))')
+        b.footprint(f"J{i + 1}", 5 + 10 * i, 8, 0, [("1", "thru_hole", "rect", (0, 0), 90, body)])
+    return b
+
+
 def annular_odd():
     """The first column exceeds the maximum by 1 nm. The second is at the limit."""
     b = Board("annular_odd", dru="""(version 1)
@@ -2191,6 +2205,17 @@ def arc_rect_overlap():
         body = f'(size 1 1) (layers "F.Cu") (net {b.net("A")} "A")'
         b.footprint(f"C{i}", 5 + 8 * i, 8, 90 if i % 2 else 0,
                     [("1", "smd", "rect", (0.7 + gap, 0), 0, body)], extra=drawing)
+    return b
+
+
+def arc_circle_ends():
+    """Seed 2027026818. Place a round pad at the same gap past each end of a drawn arc."""
+    b = Board("arc_circle_ends").outline(0, 0, 30, 15)
+    for x, y, ref in [(8, 0.33853, "P1"), (22, -1.83853, "P2")]:
+        arc = ('(fp_arc (start -0.4 0.1) (mid -0.29 -1) (end -0.4 -1.6) '
+               f'(stroke (width 0.09) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+        body = f'(size 0.930828 0.930828) (layers "F.Cu") (net {b.net(ref)} "{ref}")'
+        b.footprint(ref, x, 8, 0, [("1", "smd", "circle", (0.166989, y), 0, body)], extra=arc)
     return b
 
 
@@ -2784,6 +2809,17 @@ def net_zero_ties():
         extra='(net_tie_pad_groups "1" "2")')
     b.exclusions.append(["hole_clearance|35500000|10000000|e6ab6300-fb79-58f2-928c-b2124f45171d|"
                          "8a7f9588-fca3-5ac8-a144-841bf9d041c7", "T4 drill clearance"])
+    return b
+
+
+def pad_arc_paste():
+    """Seed 2027029362. A stroked arc adds 1 nm to the height above the anchor."""
+    b = Board("pad_arc_paste").outline(0, 0, 30, 15)
+    for i, margin in enumerate(("0.65", "0.650001", "0.650002")):
+        body = ('(size 0.4 0.4) (layers "F.Cu" "F.Paste" "F.Mask") '
+                f'(solder_paste_margin -{margin}) (options (clearance outline) (anchor circle)) '
+                '(primitives (gr_arc (start 0 0) (mid 0.4 0.4) (end 0.8 0) (width 0.1)))')
+        b.footprint(f"P{i + 1}", 5 + 10 * i, 8, 0, [("1", "smd", "custom", (0, 0), 0, body)])
     return b
 
 
@@ -4679,6 +4715,10 @@ def via_count_limits():
 (rule overflow (condition "A.NetName == 'NEG'") (constraint via_count (opt 2 / 0 / 0) (max -99999999999)))
 (rule width (constraint track_width (min 0.3mm)))
 (rule route (condition "A.NetName == 'LINE'") (constraint length (max 3mm)))
+(rule nanlen (condition "A.NetName == 'LOW'") (constraint length (max 0mm / 0 / 0)))
+(rule inflen (condition "A.NetName == 'HIGH'") (constraint length (max 2mm / 0)))
+(rule hugelen (condition "A.NetName == 'NAN'") (constraint length (min 3000mm)))
+(rule infty (condition "A.NetName == 'NEG'") (constraint skew (max 1mm / 0)))
 """)
     b.outline(0, 0, 28, 10)
     b.via(4, 5, 0.6, 0.3, "LOW").via(8, 5, 0.6, 0.3, "HIGH")
@@ -4716,6 +4756,11 @@ def tuning(severity="warning", fast=False):
         b.profiles.append(dict(profile_name=n, type=kind, target_impedance=90 if kind else 50,
                                enable_time_domain_tuning=True, via_prop_delay=7500000, via_overrides=[], layer_entries=[layer]))
     if mixed:
+        b.dru = """(version 1)
+(rule inactive (condition "A.inDiffPair('USB1')") (constraint diff_pair_gap (min 1mm / 0) (max 3000mm)))
+(rule tails (condition "A.inDiffPair('USB0')") (constraint diff_pair_uncoupled (max 0mm / 0)))
+(rule bounds (condition "A.inDiffPair('USB2')") (constraint diff_pair_uncoupled (max 3000mm)))
+"""
         # The last class in name order sets the clearance for both pairs.
         # Only the first pair fails the initial gap test on its positive track.
         b.profiles.append(dict(b.profiles[-1], profile_name="Wide", layer_entries=[dict(layer, diff_pair_gap=220000)]))
@@ -5699,6 +5744,25 @@ def glyph_stroke():
               '(effects (font (face "FreeMono") (size 1 1) (thickness 0.2))) '
               f'(render_cache "H" 0 (polygon (pts {pts}))))')
     return b
+
+
+def text_box_rotation():
+    """The board angle of a footprint text box includes the footprint rotation."""
+    b = Board("text_box_rotation", dru="""(version 1)
+(rule "turned" (condition "A.Type == 'Text Box' && A.Orientation == 90deg") (constraint text_height (min 2mm)))
+(rule "block" (condition "A.Type == 'Text Box' && A.Orientation == 90deg") (constraint disallow text))
+""").outline(0, 0, 60, 40)
+    b.text_variables = {"LABEL": "Box"}
+    # The reader must not count a quoted example as an unsupported field.
+    b.raw('\t(property "caption" "(custom_property X Y)")')
+    # Put the two variables on separate lines without relying on font-dependent wrapping.
+    for i, (rotation, angle) in enumerate([(90, 0), (0, 90), (90, 270), (0, 0)]):
+        b.footprint("T%d" % (i + 1), 10 + 12 * i, 20, rotation, [], extra=(
+            f'(fp_text_box "${{REFERENCE}}\\n${{LABEL}}" (start 0 0) (end 6 4) (angle {angle}) (layer "F.SilkS") (uuid "{b.uuid()}") '
+            '(effects (font (size 1 1) (thickness 0.1))))'))
+    return b
+
+
 def text_dims():
     """The first size is the height. Check visible text even when its string is empty."""
     b = Board("text_dims", rules={"min_text_height": 0.75, "min_text_thickness": 0.09},
@@ -6259,6 +6323,63 @@ def creep_groove_padstack():
     return b
 
 
+def creep_bored_via():
+    """Seed 2027015716. The via extends net zero's box but supplies no path endpoint."""
+    b = creep_board("creep_bored_via", "(rule gap (constraint creepage (min 1mm)))\n",
+                    rules={"min_groove_width": 0.5})
+    b.track(5, 5, 6, 5, 0.2, "B.Cu", "")
+    b.via(35, 25, 0.6, 0.3, "", machining='(backdrill (size 0.6) (layers "B.Cu" "B.Cu")) '
+                                        '(tertiary_drill (size 0.6) (layers "F.Cu" "F.Cu"))')
+    body = '(size 0.5 0.5) (drill 0.5) (layers "*.Cu" "*.Mask")'
+    b.footprint("H1", 20, 15, 0, [("", "np_thru_hole", "circle", (0, 0), 0, body)])
+    b.track(20.8, 14, 20.8, 16, 0.2, "B.Cu", "A")
+    b.track(35.5, 24, 35.5, 26, 0.2, "B.Cu", "B")
+    return b
+
+
+def creep_bare_drill():
+    """Seed 2027019516. A track overlaps the drill on an inner layer without a pad."""
+    b = creep_board("creep_bare_drill", "(rule gap (constraint creepage (min 1mm)))\n",
+                    inner=2, rules={"min_groove_width": 0.5})
+    body = ('(size 0.5 0.5) (drill 0.4) (layers "*.Cu" "*.Mask") '
+            '(remove_unused_layers yes) (keep_end_layers yes)')
+    b.footprint("P1", 20, 15, 0, [("1", "thru_hole", "circle", (0, 0), 0, body)])
+    b.track(19, 15.21, 21, 15.21, 0.2, "In1.Cu", "A")
+    return b
+
+
+def creep_groove_custom():
+    """Seeds 2027015198 and 2027015249. A filled circle and a line by a round cutout."""
+    b = creep_board("creep_groove_custom", "(rule gap (constraint creepage (min 1.5mm)))\n",
+                    rules={"min_groove_width": 0.1})
+    edge_circle(b, 11.5, 11, 0.25)
+    for ref, x, net, primitive in [
+        ("P1", 10, "A", "(gr_circle (center 0.5 0) (end 1 0) (width 0) (fill yes))"),
+        ("P2", 13, "B", "(gr_line (start 0 0) (end -1 0) (width 0.2))"),
+    ]:
+        body = f' (options (clearance outline) (anchor circle)) (primitives {primitive})'
+        smd_pad(b, ref, x, 10, 0.4, 0.4, net, shape="custom", extra=body)
+    return b
+
+
+def creep_groove_slots():
+    """The same custom pad shapes across 22 slots, each narrower than the groove width."""
+    b = creep_board("creep_groove_slots", "(rule gap (constraint creepage (min 3mm)))\n",
+                    rules={"min_groove_width": 0.03})
+    # Keep the drawing order. It exhausts the partition depth in order_crossings
+    # and makes the heap sort pair the two edges of each slot.
+    for i in (1, 13, 8, 14, 18, 9, 11, 21, 6, 16, 12, 17, 15, 10, 20, 19, 7, 3, 4, 5, 2, 0):
+        y = 12.99 + 0.1 * i
+        b.outline(10, y, 30, y + 0.02)
+    for ref, y, net, primitive in [
+        ("P1", 11.5, "A", "(gr_circle (center 0 0.5) (end 0 1) (width 0) (fill yes))"),
+        ("P2", 16.5, "B", "(gr_line (start 0 0) (end 0 -1) (width 0.2))"),
+    ]:
+        body = f' (options (clearance outline) (anchor circle)) (primitives {primitive})'
+        smd_pad(b, ref, 20, y, 0.4, 0.4, net, shape="custom", extra=body)
+    return b
+
+
 def creep_groove_arcs():
     b = creep_board("creep_groove_arcs", "(rule gap (constraint creepage (min 5mm)))\n",
                     rules={"min_groove_width": 0.2})
@@ -6577,6 +6698,186 @@ def zone_detail():
     return b
 
 
+def pad_crossing_fills():
+    """Seeds 2027038988 and 2027039023. The filled polygons cross themselves."""
+    b = Board("pad_crossing_fills").outline(0, 0, 30, 20)
+    for ref, x, size, parts in [
+        ("P1", 5, "1.4 1.3",
+         '(gr_poly (pts (xy 0.6 0.2) (xy 1.4 -1.35) (xy 1 0.3) (xy -0.4 0)) (width 0.2) (fill no)) '
+         '(gr_poly (pts (xy 1.3 -0.7) (xy 0.3 0.708076) (xy -1.48 0) (xy -1.25 1.15)) (width 0) (fill yes)) '
+         '(gr_line (start 0.45 -0.772878) (end -0.65 -0.4) (width 0.2))'),
+        ("P2", 15, "0.764362 0.957274",
+         '(gr_circle (center -1.01 1.43) (end -0.362711 1.43) (width 0) (fill yes)) '
+         '(gr_poly (pts (xy -1.131892 1.2) (xy -0.37 -0.75) (xy -0.522667 1.34) (xy 0.880031 -0.55)) (width 0) (fill yes))'),
+    ]:
+        body = (f'(size {size}) (layers "F.Cu") (options (clearance outline) (anchor circle)) '
+                f'(primitives {parts})')
+        b.footprint(ref, x, 10, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+    return b
+
+
+def connection_bridge():
+    """Seed 2027039364. A cut to the top of a vertical edge leaves three necks."""
+    b = Board("connection_bridge", rules={"min_connection": 0.162001}).outline(0, 0, 20, 20)
+    body = ('(size 1.2 0.26) (layers "F.Cu") (options (clearance outline) (anchor circle)) '
+            '(primitives (gr_rect (start 0.535797 0.3) (end -0.236176 1.4) (width 0.1) (fill no)))')
+    b.footprint("P1", 10, 10, 0, [("1", "smd", "custom", (0, 0), 0, body)])
+    return b
+
+
+def pad_fill_edges():
+    """A one-nanometre stroke and a shared edge at the rectangular anchor."""
+    b = Board("pad_fill_edges").outline(0, 0, 30, 20)
+    for i, part in enumerate([
+        '(gr_poly (pts (xy 0 0) (xy 1.5 -1) (xy 1.5 1)) (width 0.000001) (fill yes))',
+        '(gr_rect (start 0.5 -0.4) (end 1.5 0.4) (width 0) (fill yes))',
+    ]):
+        body = ('(size 1 1) (drill 0.3) (layers "*.Cu" "*.Mask") (options (clearance outline) (anchor rect)) '
+                f'(primitives {part})')
+        b.footprint(f"P{i+1}", 5 + 10*i, 10, 0, [("1", "thru_hole", "custom", (0, 0), 0, body)])
+    return b
+
+
+def horizontal_dimension(name, height, fmt):
+    b = Board(name)
+    b.raw(f'\t(dimension (type aligned) (layer "Edge.Cuts") (uuid "{b.uuid()}") '
+          f'(pts (xy 75 35) (xy 78 35)) (height {height}) (format {fmt}) '
+          '(style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5) '
+          '(extension_offset 0.5) (keep_text_aligned yes)) '
+          f'(gr_text "d" (at 75 34 0) (layer "Edge.Cuts") (uuid "{b.uuid()}") '
+          '(effects (font (size 1 1) (thickness 0.15)))))')
+    return b
+
+
+def outline_dimension():
+    """Seed 2027039409. The dimension sets all four limits of the board."""
+    return horizontal_dimension("outline_dimension", 1, "(units 3) (units_format 1) (precision 4)")
+
+
+def outline_dimension_above():
+    """A negative height puts the label above the witnesses. Drop the trailing zeroes."""
+    return horizontal_dimension("outline_dimension_above", -1, "(units 2) (units_format 2) (precision 4) (suppress_zeroes yes)")
+
+
+def dangling_arc_radius():
+    """Seed 2027045308. The start on N1 touches the other arc. On N2 it is 1 nm farther left."""
+    b = Board("dangling_arc_radius").outline(0, 0, 60, 45)
+    # Board.arc and Board.via use six significant digits. Keep whole nanometres here.
+    for name, dy, x in (("N1", 0, "46.637888"), ("N2", 10, "46.637887")):
+        net = b.net(name)
+        b.raw(f'\t(via (at 43.903145 {26+dy}.879492) (size 0.8) (drill 0.2) (layers "F.Cu" "B.Cu") '
+              f'(net {net}) (uuid "{b.uuid()}"))')
+        b.raw(f'\t(arc (start {x} {26+dy}.830872) (mid 45.252196 {27+dy}.443597) (end 43.77057 {27+dy}.126799) '
+              f'(width 0.12) (layer "F.Cu") (net {net}) (uuid "{b.uuid()}"))')
+        b.raw(f'\t(arc (start 42.388528 {24+dy}.836627) (mid 43.938904 {27+dy}.391767) (end 46.873663 {26+dy}.826435) '
+              f'(width 0.2) (layer "F.Cu") (net {net}) (uuid "{b.uuid()}"))')
+    return b
+
+
+def annular_front_ratio():
+    """Seed 104097207. A padstack sets the radius of the corner without a chamfer."""
+    b = Board("annular_front_ratio", rules={"min_via_annular_width": 0.13}).outline(0, 0, 40, 20)
+    for i, ratio in enumerate(("0.0144", "0", "0.25"), 1):
+        body = ('(size 0.7 0.7) (drill 1.2) (layers "*.Cu" "*.Mask") '
+                '(padstack (mode custom) (layer "F.Cu" (shape roundrect) (size 0.7 0.7) '
+                f'(roundrect_rratio {ratio}) (chamfer_ratio 0.4515) (chamfer top_right bottom_right bottom_left)))')
+        b.footprint(f"P{i}", i * 10, 10, 45, [("1", "thru_hole", "circle", (0, 0), 0, body)])
+    return b
+
+
+def thermal_pad_union():
+    """Seed 104099124. One stored spoke crosses the expanded union of the pad and its arc."""
+    b = Board("thermal_pad_union", rules={"min_resolved_spokes": 4}).outline(0, 0, 20, 20)
+    custom = (' (options (clearance outline) (anchor circle))'
+              ' (primitives (gr_poly (pts (xy 0.5 0.4) (xy -0.5 0.4)'
+              ' (arc (start -0.5 -0.3) (mid 0 -0.6) (end 0.5 -0.3))) (width 0) (fill yes))'
+              ' (gr_arc (start 1.2 0.4) (mid 0.8 0.7) (end 0.3 0.3) (width 0.15)))')
+    smd_pad(b, "P1", 10, 10, 0.4, 0.4, "N1", shape="custom", angle=45, extra=custom)
+    b.raw(filled_zone(b, "N1", "F.Cu", [(11.1, 9.5, 13, 9.7)], (6, 6, 14, 14))
+          .replace("connect_pads yes", "connect_pads"))
+    return b
+
+
+def tie_arc_centre():
+    """Seed 104099818. The placed arc misses the marker on its polygonal outline."""
+    b = Board("tie_arc_centre").outline(65, 5, 85, 25)
+    arc = ('(fp_arc (start -1.8 -0.369097) (mid -0.088257 0.1) (end -0.75 -1.35) '
+           f'(stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    line = ('(fp_line (start 0.8 -0.874406) (end -1.85 -0.339204) '
+            f'(stroke (width 0.1) (type solid)) (layer "F.Cu") (uuid "{b.uuid()}"))')
+    pads = [("1", "smd", "circle", (-1.65923, 0.356028), 0, '(size 0.574873 0.574873) (layers "F.Cu" "F.Mask")'),
+            ("2", "smd", "circle", (0.00301, -0.377344), 0, '(size 0.959094 0.959094) (layers "F.Cu" "F.Mask")')]
+    b.footprint("T1", 75, 15, 242, pads, extra='(net_tie_pad_groups "1" "2") ' + arc + " " + line)
+    return b
+
+
+def pad_ring_paste():
+    """Seed 2027046725. Only P3 loses all paste when KiCad rotates the diameter."""
+    b = Board("pad_ring_paste").outline(0, 0, 40, 20)
+    b.paste = True
+    for i, margin in enumerate(("1.3", "1.300001", "1.300002"), 1):
+        body = ('(size 0.8 0.15) (layers "F.Cu" "F.Mask" "F.Paste") '
+                f'(solder_paste_margin -{margin}) (options (clearance outline) (anchor rect)) '
+                '(primitives (gr_line (start 0 0) (end -0.608907 -1.4) (width 0.1)) '
+                '(gr_circle (center -0.608907 -1.4) (end -0.008907 -1.4) (width 0.1) (fill no)))')
+        b.footprint(f"P{i}", i * 10, 10, 246.3, [("1", "smd", "custom", (0, 0), 0, body)], extra="(attr smd)")
+    return b
+
+
+def arc_pad_stroke():
+    """Seed 2027039558. The last arc candidate leaves a gap beside the turned pad."""
+    b = Board("arc_pad_stroke").outline(0, 0, 30, 20)
+    arc = ('(fp_arc (start -1.55 0.1) (mid 1.7 0.6) (end -1.15 -1.1) '
+           '(stroke (width 0.1) (type solid)) (layer "B.Cu") (uuid "4be85ee0-6e91-547a-936c-bdd27c8f0321"))')
+    pad = ('(pad "3" thru_hole roundrect (at -1.584699 -0.329799 30) (size 0.869254 0.773119) '
+           f'(drill 0.250001) (layers "*.Cu" "*.Mask") (roundrect_rratio 0.25) (net {b.net("N1")} "N1") (uuid "d3b9e603-7e44-5c3e-9cd0-6d96385391e8"))')
+    b.footprint("T1", 15, 10, 30, [], extra=arc + " " + pad)
+    return b
+
+
+def creep_bored_pad():
+    """Seed 2027039990. The bored pad extends the bounds of the unassigned net."""
+    b = creep_board("creep_bored_pad", "(rule groove (constraint creepage (min 0.8mm)))\n",
+                    rules={"min_groove_width": 0.04634})
+    b.footprint("G1", 5, 15, 0, [("", "np_thru_hole", "oval", (0, 0), 0,
+                '(size 1 1.6) (drill oval 1 1.6) (layers "*.Cu" "*.Mask")')])
+    b.footprint("B1", 25, 15.8995, 0, [("", "np_thru_hole", "circle", (0, 0), 0,
+                '(size 0.6 0.6) (drill 0.3) (backdrill (size 0.7) (layers "B.Cu" "F.Cu")) (layers "*.Cu" "*.Mask")')])
+    b.track(4.475, 26.5, 4.475, 23.5, 0.3, "B.Cu", "")
+    b.via(6.175, 15, 0.45, 0.2, "HV2")
+    return b
+
+
+def connection_scanline():
+    """Seed 2027036206. Only the front layer has the distant arc."""
+    b = Board("connection_scanline", rules={"min_connection": 0.212}).outline(0, 0, 50, 40)
+    net = b.net("A")
+    # Keep the coordinates in whole nm. Board.track and Board.arc use six significant digits.
+    for layer in ("F.Cu", "B.Cu"):
+        for start, end in (("14.90533 35.16456", "13.504018 37.600392"), ("16.495982 32.399608", "14.90533 35.16456")):
+            b.raw(f'\t(segment (start {start}) (end {end}) (width 0.2) (layer "{layer}") (net {net}) (uuid "{b.uuid()}"))')
+    b.raw('\t(arc (start 43.928298 35.696082) (mid 44.567636 35.728862) (end 44.944033 35.211026) '
+          f'(width 0.12) (layer "F.Cu") (net {net}) (uuid "{b.uuid()}"))')
+    return b
+
+
+def connection_via_span():
+    """Seed 2027019612. The microvia flashes on B.Cu despite its disabled start layer."""
+    b = Board("connection_via_span", inner=4, rules={"min_connection": 0.111999}).outline(0, 0, 20, 20)
+    b.via(4.675, 15, 0.45, 0.4, "A")
+    b.via(5, 15, 0.2, 0.12, "A", ("In17.Cu", "B.Cu"), extra=" micro")
+    return b
+
+
+def connection_rect_order():
+    """Seed 2027017397. The rectangle starts at its upper right corner."""
+    b = Board("connection_rect_order", rules={"min_connection": 0.222}).outline(0, 0, 40, 60)
+    body = ('(size 0.7 0.7) (layers "F.Cu") (options (clearance outline) (anchor circle)) '
+            '(primitives (gr_rect (start 0.35 -0.77) (end -0.4 0.321922) (width 0.1) (fill no)))')
+    b.footprint("P1", 25, 45, 290, [("1", "smd", "custom", (0, 0), 0, body)])
+    return b
+
+
 def connection_polygon_arc():
     """A custom pad has a semicircle at the end of a neck. The anchor sits on the left."""
     b = Board("connection_polygon_arc", rules={"min_connection": 0.2}).outline(0, 0, 14, 10)
@@ -6761,7 +7062,8 @@ REVIEW_CREEPAGE_BOARDS = [creep_nested_panel, creep_floating_npth,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
                           creep_groove, creep_groove_crossings, creep_groove_vee, creep_groove_limit,
-                          creep_groove_padstack, creep_groove_arcs, creep_groove_walls,
+                          creep_groove_padstack, creep_bored_pad, creep_bored_via, creep_bare_drill, creep_groove_custom,
+                          creep_groove_slots, creep_groove_arcs, creep_groove_walls,
                           creep_groove_guard, creep_groove_open, creep_groove_round,
                           creep_arc_hole, creep_outline_overlap, creep_panel_outside, creep_copper_text,
                           creep_overlap_cutouts,
@@ -7257,11 +7559,14 @@ def bore_routes():
         b.arc((10, 10), (30, 10.1), (50, 10), 0.2, layer, "A")
         b.track(9.35, 9, 9.35, 11, 0.2, layer, "B")
     terminal("U2", 10, 20, "L")
-    bored_pad(b, "J2", 14, 20, "L", "")
+    bored_pad(b, "J2", 14, 21, "L", "")
     b.arc((10, 20), (12, 18), (14, 20), 0.2, "In2.Cu", "L")
     b.via(10, 30, 0.6, 0.3, "V", machining=BD % 1)
     bored_pad(b, "J3", 50, 30, "V", "")
     b.arc((10, 30), (30, 30.1), (50, 30), 0.2, "In2.Cu", "V")
+    # Only U2 clips the arc. If both pads clip it, KiCad rounds the
+    # length differently depending on which pad it visits first.
+    b.track(14, 20, 14, 21, 0.3, "In2.Cu", "L")
     return b
 
 
@@ -7560,6 +7865,24 @@ def from_to_missing():
 """)
     b.outline(0, 0, 40, 30)
     b.track(5, 5, 12, 5, 0.2, "F.Cu", "N")
+    return b
+
+
+def from_to_cap():
+    """Nine routes exceed the search limit. The independent route has a fixed length."""
+    b = Board("from_to_cap", dru="""(version 1)
+(rule paths (condition "A.fromTo('J?-1', 'U?-1')") (constraint length (max 25mm)) (constraint skew (max 25mm)))
+(rule absent (condition "A.fromTo('X', 'Y') && A.fromTo('J1', 'U1')") (constraint length (max 0mm)))
+(rule fixed (condition "A.fromTo('J2-1', 'U2-1')") (constraint length (max 9mm)))
+""")
+    b.outline(-5, -12, 25, 20)
+    for ref, x in [("U1", 0), ("J1", 20)]:
+        smd_pad(b, ref, x, 0, 1, 20, "FORK")
+    for y in range(-8, 9, 2):
+        b.track(0, y, 20, y, 0.2, "F.Cu", "FORK")
+    for ref, x in [("U2", 0), ("J2", 10)]:
+        smd_pad(b, ref, x, 15, 1, 1, "FIXED")
+    b.track(0, 15, 10, 15, 0.2, "F.Cu", "FIXED")
     return b
 
 
@@ -8335,21 +8658,25 @@ def physical_inner():
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge, flex_edges,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
-    sliver_drawings, sliver_odd, zone_detail, connection_polygon_arc, copper_alias, connection_silent,
+    sliver_drawings, sliver_odd, zone_detail, connection_scanline, connection_bridge, connection_via_span,
+    dangling_arc_radius, pad_ring_paste, annular_front_ratio, thermal_pad_union, tie_arc_centre,
+    connection_rect_order, connection_polygon_arc, pad_crossing_fills, pad_fill_edges, arc_pad_stroke,
+    outline_dimension, outline_dimension_above,
+    copper_alias, connection_silent,
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,
     graphic_chain_limits, npth_via_clearance,
-    zone_ties, zone_vertex, lengths, skews, from_to, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
+    zone_ties, zone_vertex, lengths, skews, from_to, from_to_cap, from_to_missing, kicad_limits, netclass_patterns, netclass_regex_flavor,
     netclass_priority_schema4, netclass_priority_schema3, long_net_patterns, via_over_via, arc_touch, colocated, custom_rules, pad_shapes,
-    padstacks, footprint_faults, pad_rules, pad_holes, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
+    padstacks, footprint_faults, pad_rules, pad_holes, annular_disabled, annular_max, annular_odd, annular_ovals, annular_sides, via_types, uvia_default_unset,
     uvia_no_classes, zone_query_assertion, zone_query_track, zone_query_both, zone_query_twopours, zone_query_holes, zone_query_providers, zone_query_mixed,
     zone_query_paths, zone_query_tracks, codex_pins, cw_arcs, touching, short_severity, short_ignored, layer_severity, crossing_no_shorts,
     crossing_no_holes, fuzz_found, no_hole_to_hole, hole_spacing_limit, hole_ties, filled_edge_cuts, bus_clearances, rule_rect_properties, zone_islands,
-    straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_centres, turned_pads, pad_circles, net_of_group,
+    straight_graphics, literal_classes, numeric_pad_net, rule_stack, arc_rect_overlap, arc_circle_ends, arc_centres, turned_pads, pad_circles, net_of_group,
     track_shape, track_collinear, track_directed, track_precision, track_half_turn, rule_members, group_number, group_property, group_literal,
     rule_operators, rule_functions, class_pairs, class_priorities, circle_in_rect, edge_npth_and_multi, no_project_defaults, noncopper_keepout,
     corpus_parity_1, graphic_members, escaped_layers, fill_layers, fill_points, tie_compounds, drawn_net_ties, graphic_tie_edges, ring_pad_search, net_zero_ties,
-    pad_chords, graphic_tie_positions, graphic_routes,
+    pad_arc_paste, pad_chords, graphic_tie_positions, graphic_routes,
     schematic_parity, schematic_parity_old, outline_faults, outline_cross, outline_none, outline_old, margin_edges, graphic_negative_width, outline_variables, edge_areas, dangling, unconnected, isolated,
     thermal_properties, thermals, large_arc_links, via_counts, via_count_limits, via_counts_no_height, diff_pairs, diff_uncoupled,
     diff_uncoupled_no_gap, diff_uncoupled_min_clr, long_net_classes, tuning, tuning_error, tuning_ignore, tuning_fast, tuning_inherit,
@@ -9415,13 +9742,14 @@ def disabled_layer():
         off, b.uuid()))
     b.raw('\t(gr_text_box "TB" (start 11 51) (end 15 54) (layer "%s") (uuid "%s") %s (border yes) (stroke (width 0.1) (type solid)))' % (
         off, b.uuid(), font))
-    dimension = ('(dimension (type aligned) (layer "%s") (uuid "%s") (pts (xy %g 52) (xy %g 52)) (height 2)%s'
+    dimension = ('(dimension (type %s) (layer "%s") (uuid "%s") (pts (xy %g 52) (xy %g 52)) (height 2)%s'
                  ' (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))'
                  ' (style (thickness 0.1) (arrow_length 1.27) (text_position_mode 0) (extension_height 0.58)'
                  ' (extension_offset 0.5) keep_text_aligned))')
-    for x, own, text in ((20, off, off), (30, "F.Fab", off), (40, off, "F.Fab")):   # the text's layer decides
+    # The text's layer decides. Check the label on both kinds of dimension.
+    for kind, x, own, text in (("orthogonal", 20, off, off), ("aligned", 30, "F.Fab", off), ("aligned", 40, off, "F.Fab")):
         uid = b.uuid()
-        b.raw("\t" + dimension % (own, uid, x, x + 5, ' (gr_text "5" (at %g 53 0) (layer "%s") (uuid "%s") %s)' % (
+        b.raw("\t" + dimension % (kind, own, uid, x, x + 5, ' (gr_text "5" (at %g 53 0) (layer "%s") (uuid "%s") %s)' % (
             x + 2, text, b.uuid(), font)))
     b.raw('\t(target plus (at 50 52) (size 3) (width 0.1) (layer "%s") (uuid "%s"))' % (off, b.uuid()))
     b.raw('\t(barcode (at 60 52 0) (layer "%s") (size 5 5) (text "abc") (text_height 1) (type qr) (ecc_level L) (uuid "%s"))' % (
@@ -9448,7 +9776,7 @@ def disabled_layer():
                        ("fp_poly", "(pts (xy -5 4) (xy -4 5) (xy -5 5)) %s (fill yes)"),
                        ("fp_curve", "(pts (xy -5 6) (xy -4 7) (xy -3 5) (xy -2 6)) %s")):
         parts.append('(%s %s (layer "%s") (uuid "%s"))' % (head, body % line, off, u()))
-    parts.append(dimension % (off, u(), 80, 85, ""))
+    parts.append(dimension % ("aligned", off, u(), 80, 85, ""))
     parts.append('(barcode (at 3 8 0) (layer "%s") (size 3 3) (text "abc") (text_height 1) (type qr) (ecc_level L) (uuid "%s"))' % (off, u()))
     parts.append(table % (u(), off, cells(0, off)))
     parts.append('(zone (net 0) (net_name "") (layers "*.Cu") (uuid "%s") (name "fp") (hatch edge 0.5) (connect_pads (clearance 0))'
@@ -10534,7 +10862,8 @@ def netclass_braces():
     return b
 
 
-BOARDS += [class_assertions, arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces]
+BOARDS += [class_assertions, arc_chord_shorts, creep_round_board, creep_wall_paths, glyph_triangle, netclass_braces,
+           text_box_rotation]
 
 
 def main():

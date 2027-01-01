@@ -9,9 +9,9 @@ namespace {
 using enum KindStatus;
 
 // From parseBOARD_unchecked, parseHeader and parseFOOTPRINT_unchecked in
-// pcb_io_kicad_sexpr_parser.cpp at the tag 10.0.9. The lookup is a linear scan, so the kinds
-// that are most frequent in KiCad's demo boards come first. docs/ARCHITECTURE.md has the same
-// lists, and tests/python/test_docs.py compares them.
+// pcb_io_kicad_sexpr_parser.cpp at tags 10.0.9 and 11.0.0-rc1. The lookup is a linear scan, so
+// the kinds that are most frequent in KiCad's demo boards come first. docs/ARCHITECTURE.md has
+// the same lists, and tests/python/test_docs.py compares them.
 constexpr FileItemKind kBoard[] = {
     {"segment", Read},
     {"via", Read},
@@ -22,18 +22,26 @@ constexpr FileItemKind kBoard[] = {
     {"gr_text", Noted},
     {"zone", Read},
     {"gr_circle", Read},
-    {"generated", Read},  // a group; its members are items of their own in the file
+    {"generated", Read},  // a group; KiCad 11 via_stitch and via_stack generators are noted
     {"gr_arc", Read},
     {"gr_poly", Read},
     {"gr_rect", Read},
     {"gr_curve", Read},
+    {"gr_ellipse", Noted},
+    {"gr_ellipse_arc", Noted},
     {"gr_text_box", Noted},
     {"dimension", Noted},
     {"table", Noted},
+    {"drill_chart", Noted},    // KiCad 11 generated table (PCB_TABLE subclass)
+    {"stackup_table", Noted},  // KiCad 11 generated table (PCB_TABLE subclass)
     {"barcode", Noted},
-    {"target", Noted},     // KiCad tests one on a copper layer against zones
-    {"image", NotCopper},  // KiCad's DRC ignores a reference image on each layer
-    {"point", NotCopper},  // KiCad: "they have no physical presence"
+    {"target", Noted},          // KiCad tests one on a copper layer against zones
+    {"net_chains", Noted},      // KiCad 11 net chain definitions (not checked yet)
+    {"drill_map", NotCopper},   // KiCad 11 enforces documentation layers only
+    {"grid_item", NotCopper},   // KiCad 11 local snapping grid
+    {"constraint", NotCopper},  // KiCad 11 geometric sketch constraint
+    {"image", NotCopper},       // KiCad's DRC ignores a reference image on each layer
+    {"point", NotCopper},       // KiCad: "they have no physical presence"
     {"group", Read},
     {"version", Read},
     {"general", Read},
@@ -75,6 +83,8 @@ constexpr FileItemKind kFootprint[] = {
     {"tags", Read},
     {"fp_poly", Read},
     {"fp_curve", Read},
+    {"fp_ellipse", Noted},
+    {"fp_ellipse_arc", Noted},
     {"fp_text_box", Noted},
     {"dimension", Noted},
     {"table", Noted},
@@ -110,8 +120,11 @@ constexpr FileItemKind kFootprint[] = {
     {"solder_paste_ratio", Read},
     {"thermal_width", NotCopper},
     {"thermal_gap", NotCopper},
-    // Only in files newer than KiCad 10.
+    // KiCad 11 footprint tokens.
     {"transform", Read},
+    {"height", NotCopper},
+    {"constraint", NotCopper},
+    {"custom_property", Noted},
 };
 
 const FileItemKind* find_kind(std::span<const FileItemKind> kinds, std::string_view keyword) {

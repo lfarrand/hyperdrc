@@ -1845,7 +1845,7 @@ class Gen:
                                   "footprint": "error" if self.c.seed % 2 else "warning"})
         self.m_odd_pads(r)
         untyped_assertion = any("constraint assertion" in d and '(condition "A.Type ==' not in d for d in self.c.dru)
-        if not self.creepage and self.groove_rng() is None and not untyped_assertion:
+        if not self.creepage and not untyped_assertion:
             for _ in range(r.randint(1, 2)):
                 self.m_net_tie(r)
 
@@ -2619,6 +2619,9 @@ class Gen:
             self.assertion_rules()
         self.disabled_layers()
         if self.extended:
+            # Grooves add a creepage rule. Tell odd_graphic before it draws
+            # arcs or stroked circles on a pad or one of its padstack layers.
+            self.creepage = self.creepage or self.groove_rng() is not None
             self.pad_checks()
             self.grooves()
         # Keep earlier geometry stable. Creepage cannot use copper graphics yet.
@@ -2654,7 +2657,6 @@ class Gen:
         if r is None:
             return
         self.r = r      # the helpers draw from it: nothing else is generated after this
-        self.creepage = True
         # hyperdrc says that creepage is not fully checked where a copper arc is near a round wall:
         # a board has the one or the other.
         self.round_grooves = r.random() < 0.7
@@ -3190,8 +3192,8 @@ def check_board(board, hyperdrc, cli, refill, runner=subprocess.run):
     scope = bench.checked_uuids(board_text)
     cmp = bench.compare_reports(kicad, ours, scope, board_text=board_text, given=given)
     out = {"compare": cmp, "signature": [list(s) for s in signature(cmp)], "exit": p.returncode}
-    # Not fully checked: exit 3 says so only when nothing was found (with findings hyperdrc exits
-    # 2), so the report's own fields decide too.
+    # An ambiguous path gives exit 3 even with findings. Other incomplete checks
+    # can give exit 2 with findings, so check the report fields too.
     stats = ours.get("stats") or {}
     unchecked = any(stats.get(key, 0) for key in ("zones_not_checked", "items_not_checked", "parity_unchecked",
                                                   "net_lengths_unchecked", "pair_gaps_unchecked", "pair_lengths_unchecked",

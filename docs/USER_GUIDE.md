@@ -240,6 +240,8 @@ By default, active findings give exit code 2, even if the check is incomplete.
 With no active findings, a complete check returns 0 and an incomplete one returns 3.
 Use `-v` to see why. Common causes include unfilled zones, omitted checks, unsupported
 custom rules and items HyperDRC cannot fully read. See [What it doesn't check yet](#what-it-doesnt-check-yet).
+An ambiguous `fromTo()` call gives exit code 3 even with findings and even
+with `--exit-code-violations`. Look for `"ambiguous_paths": true` in the JSON report.
 
 HyperDRC accepts one `(scale 1 1)` inside a single footprint transform. It skips the
 footprint pads and graphics if the scale is different, repeated or outside the transform.
@@ -802,8 +804,9 @@ project. HyperDRC ignores them too, and says so in a note.
   heights and pad-to-die lengths; time-domain limits (`ps`, `fs`) are marked not applied.
   `too_many_vias` counts selected vias per net when `use_height_for_length_calcs` is enabled
   (zero when disabled). Use finite, unitless count limits. For `via_count`,
-  KiCad 10.0.9 accepts division by zero. HyperDRC uses the Linux x86-64 result
-  of −2147483648. KiCad on macOS arm64 gives 2147483647 for `2 / 0` and zero
+  `length`, `skew`, `diff_pair_gap` and `diff_pair_uncoupled`, KiCad 10.0.9
+  accepts division by zero. HyperDRC uses the Linux x86-64 result of
+  −2147483648 counts or nm. KiCad on macOS arm64 gives 2147483647 for `2 / 0` and zero
   for `0 / 0`. The other rules still apply.
 - `fromTo()` selects items on paths between matching pads. You can use it in a rule
   condition or an assertion.
@@ -812,9 +815,10 @@ project. HyperDRC ignores them too, and says so in a note.
   on successive runs. HyperDRC uses a fixed order. It marks the report
   incomplete if changing the neighbour order changes the answer to a
   `fromTo()` call that a rule evaluates. A skipped branch does not cause
-  this warning. HyperDRC tries the reverse order
-  and all orders of up to four competing nodes in each connected component.
-  It can miss other paths in larger sets.
+  this warning. HyperDRC tries the reverse order and up to 24 trials per
+  connected component. Each trial can order up to eight competing items.
+  If a limit stops the search, a call on an item whose membership is still
+  uncertain also gives this warning and exit code 3.
   On `vme-wren`, HyperDRC can miss
   a [length finding on `/DDR4-PS.DM1`](BENCHMARKS.md#path-selection-on-vme-wren).
 - Mixed `intersectsArea()` and `intersectsKeepout()` rules on the same area can
@@ -853,7 +857,8 @@ project. HyperDRC ignores them too, and says so in a note.
 - If the minimum thickness is positive, HyperDRC needs a resolved font or
   verified saved glyphs. Otherwise the check is incomplete. The check is also
   incomplete for outline text on dimensions and leaders with a positive minimum.
-  The saved text can differ from the formatted text.
+  The saved text can differ from the formatted text. The renderer skips outline
+  text containing variables even when the variable check can resolve them.
 - HyperDRC expands board, project, sheet and footprint field variables. It reports
   `unresolved_variable` if a variable has no value. Each `${DRC_WARNING ...}`
   marker gives a `generic_warning`. Each `${DRC_ERROR ...}` marker gives a
@@ -930,8 +935,9 @@ project. HyperDRC ignores them too, and says so in a note.
   The pad can override the connection type and thermal gap. Otherwise pad rules
   take precedence over footprint rules, then local footprint and zone settings.
   Width affects the fill. Refill the board in KiCad after you change it.
-  If the pad needs a polygon union or the geometry exceeds the integer range
-  of the test, the report marks the check incomplete.
+  For a custom pad, the checker joins the anchor and primitives before it
+  counts spokes. The report marks the check incomplete if the outline cannot
+  be built or the geometry exceeds the integer range of the test.
 
 ### Copper necks, slivers and zone intersections
 
@@ -993,7 +999,7 @@ project. HyperDRC ignores them too, and says so in a note.
 - For copper clearance to Edge.Cuts, KiCad and HyperDRC use the full area of
   solid rectangles and polygons. They use the full disc for solid and hatched
   circles. The fill does not change the creepage path.
-- Boards in the formats of KiCad 6 to 10 are read. In a file older than KiCad 6, HyperDRC does not
+- The reader accepts KiCad 6 to 10 and KiCad 11.0.0-rc1 files. In a file older than KiCad 6, HyperDRC does not
   read some arcs, zone fills, layer names and the rules in the board file. The notes give each, and
   `complete` is false. Make a copy, upgrade it with `kicad-cli pcb upgrade` and check the copy.
 - Copper keeps its edge clearance from the lines of a graphic on `Edge.Cuts`, and from the
@@ -1457,8 +1463,12 @@ with this option. Only HyperDRC JSON accepts `--timing`.
 
 Read these limits before you use one of these reports as a sign-off:
 
+- **Text box descriptions.** HyperDRC expands variables and preserves explicit
+  line breaks. KiCad can also insert line breaks to fit the box, so the same
+  finding can show different spacing in its item description.
 - **An incomplete check.** KiCad's formats have no field for it. HyperDRC gives a warning on
-  stderr, and the exit code is 3 if there are no findings. Read the exit code and stderr, or use
+  stderr. The exit code is 3 if there are no findings or if a `fromTo()` call is ambiguous.
+  Read the exit code and stderr, or use
   HyperDRC's own format, which has the `complete` field.
 - **Checks that HyperDRC does not have.** `ignored_checks` lists the checks that the project
   ignores, as KiCad does. It also lists each KiCad check that HyperDRC does not do, with
@@ -1498,6 +1508,13 @@ Read these limits before you use one of these reports as a sign-off:
 - **A track near a ring** (the stroke of a circle on a copper layer): HyperDRC gives KiCad's
   answer, and KiCad does not subtract half of the ring's line width from the distance. Make the
   ring from two arcs if you must have the exact clearance.
+- **KiCad 11 fields.** The reader reports net chains, custom properties, microvia stacks,
+  via stitching, guard zones, copper thieving and non-component pads. It also reports
+  missing geometry such as an ellipse on copper or Margin, or a line ending in a courtyard.
+  A drill chart or stackup table makes the check incomplete if the table or a cell
+  names a copper layer (even a disabled one) or `Edge.Cuts`.
+  These notes also apply with `--only`. See the
+  [field list](ARCHITECTURE.md#kicad-11-board-fields).
 - **Scaled footprints.** A note says so, and the exit code is 3 when there is no violation.
 - **Items of an unknown kind.** A newer KiCad can write item kinds that HyperDRC does not
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
@@ -1505,7 +1522,7 @@ Read these limits before you use one of these reports as a sign-off:
 - Silkscreen overlap and clearance and solder mask bridges.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
-footprints and the items of an unknown kind. Of these, `copper_graphics_not_checked`
+footprints, items of an unknown kind and unchecked KiCad 11 board fields. Of these, `copper_graphics_not_checked`
 counts individual board and footprint graphics the reader skipped on copper layers.
 It excludes copper text and graphics read for other checks but omitted from creepage.
 Use a run with all checks selected, since a filtered run may skip reading graphics.

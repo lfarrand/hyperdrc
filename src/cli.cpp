@@ -72,10 +72,11 @@ set physical clearances or disallow text and graphics on selected layers.
 Checks the board outline for gaps, crossings and text, and checks footprint types and net-tie
 pad groups (enable footprint_type_mismatch in the project to check footprint types).
 The report marks the check incomplete for unread copper, missing glyphs when a positive
-minimum applies, unfilled zones, unknown items, scaled footprints, copper text or unsupported
-graphics on a sliver layer, unsupported custom pad curves or ambiguous rules at a connection
-neck, and zone pairs where a detail of 50 nm or less or a 1 nm shift at a self-crossing
-can change the result. Creepage omits graphics and text on copper layers and marks the
+minimum applies, unfilled zones, unknown items, scaled footprints, unchecked KiCad 11
+features, copper text or unsupported graphics on a sliver layer, unsupported custom pad
+curves or ambiguous rules at a connection neck, and zone pairs where a detail of 50 nm or
+less or a 1 nm shift at a self-crossing can change the result.
+Creepage omits graphics and text on copper layers and marks the
 check incomplete. Length and skew rules check each selected net or path in distance units.
 HyperDRC lists time limits as rules it cannot apply. The report also marks a check incomplete
 when changing the search order changes the answer to a fromTo() call that a rule evaluates,
@@ -206,6 +207,7 @@ Other options:
 Exit codes (exclusions count only if requested, and with --baseline only new findings count):
 0 no violations, 2 violations found, 3 no violations but incomplete checks, 5 violations found
 with --exit-code-violations, 1 error, 64 bad command line.
+An ambiguous fromTo() call gives 3 even when the report contains violations.
 )";
 
 // The names of the checks, in lines of at most 90 characters.
@@ -806,7 +808,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             rules.custom_source = dru.filename().string();
         }
         read_rules.stop();
-        if (b.incomplete_geometry || b.unread_rules) incomplete = true;
+        if (b.incomplete_geometry || b.unread_rules || rules.incomplete) incomplete = true;
         bool regex_limit = false;
         bool regex_syntax = false;
         bool unsupported_bus = rules.bus_patterns_unchecked;
@@ -881,7 +883,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         DrcResult r = run_drc(b, rules, dopt);
         if (r.ambiguous_paths) {
             incomplete = true;
-            b.notes.push_back("fromTo() selected different items in another search order. "
+            b.notes.push_back("fromTo() selected different items in another search order or reached the search limit. "
                               "KiCad can select a different path. HyperDRC used graph order.");
         }
         if (r.parity_unchecked) {
@@ -1167,6 +1169,8 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 out << "\n";
             }
         }
+        // A different path can change the verdict. Keep all graph-order findings.
+        if (r.ambiguous_paths) return kExitIncomplete;
         if (fresh) return o.exit_code_violations ? kExitKicadViolations : kExitViolations;
         return incomplete ? kExitIncomplete : kExitClean;
     } catch (const ParseError& e) {

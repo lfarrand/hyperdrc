@@ -5,17 +5,25 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 #include "hd/length.hpp"
 #include "hd/project.hpp"
 
 int main(int argc, char** argv) try {
-    if (argc != 2) return 64;
+    const bool reverse = argc == 3 && std::string_view(argv[2]) == "--reverse";
+    if (argc != 2 && !reverse) return 64;
     const auto board = hd::load_board(argv[1]);
     hd::Rules rules;
     std::vector<std::string> notes;
     hd::load_project(hd::project_for(argv[1]), rules, notes);
-    const auto c = hd::compute_connectivity(board);
+    auto c = hd::compute_connectivity(board);
+    if (reverse) {
+        // Use one order for all pad pairs, including the later rule.
+        auto& graph = c.graph;
+        for (std::size_t i = 0; i < graph.nodes.size(); ++i)
+            std::reverse(graph.links.begin() + graph.start[i], graph.links.begin() + graph.start[i + 1]);
+    }
     const auto& g = c.graph;
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -28,7 +36,9 @@ int main(int argc, char** argv) try {
         auto pad = [&](const std::string& ref) {
             std::optional<std::size_t> index;
             for (std::size_t i = 0; i < board.pads.size(); ++i) {
-                if (g.nodes[g.pad(i)].net != net || board.footprints[board.pads[i].footprint].reference != ref) continue;
+                const int fp = board.pads[i].footprint;
+                if (g.nodes[g.pad(i)].net != net || fp < 0 || board.footprints.at(static_cast<std::size_t>(fp)).reference != ref)
+                    continue;
                 if (index) throw std::runtime_error("Multiple pads on " + ref + " for " + name);
                 index = i;
             }

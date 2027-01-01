@@ -113,8 +113,8 @@ struct Via {
     // end, this is every layer from the first to the last. With one, KiCad counts as many layers
     // as the board has from the first one and goes on past the last inner layer to B.Cu.
     std::uint64_t layers = 0;
-    // The layers from its first to its last one (PCB_VIA::IsOnLayer). The via has a pad and
-    // connects on those of `layers` that are here too. Creepage looks at these alone.
+    // The layers from its first to its last one (PCB_VIA::IsOnLayer). FlashLayer and
+    // creepage use this span. Connectivity also requires membership in `layers`.
     std::uint64_t span = 0;
     UnusedLayers unused = UnusedLayers::KeepAll;
     // (zone_layer_connections ...), when the file has it: the layers it lists always have the
@@ -492,8 +492,10 @@ struct Text {
     // parseRenderCache makes a separate outline glyph from each polygon.
     // Empty if KiCad would render the text again or the cache cannot be verified.
     PolySet glyphs;
-    // Exact bounding box for Box/Cell; conservative upper bound for Dimension.
+    // Box/Cell bounds. For dimensions, the line bounds if the label was
+    // placed, otherwise a conservative bound used only to prove containment.
     std::optional<BBox> box;
+    std::optional<Vec> dimension_label;
     // Saved render_cache on a board text box whose text needs font metrics
     // (LinebreakText) to verify whether KiCad keeps it or regenerates it.
     std::optional<RenderCache> unverified_cache;

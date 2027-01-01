@@ -109,8 +109,13 @@ TEST_CASE("net length: the active via span uses selected endpoints and the conne
     REQUIRE(reversed);
     CHECK(reversed->total() == len->total());
     p.raw("(footprint Y (layer B.Cu) (at 5 0) (pad 1 thru_hole circle (size 1 1) (drill 0.4) (layers *.Cu) (net N)))");
-    const Board ambiguous = read_board(p.str());
-    CHECK_FALSE(net_length(ambiguous, compute_connectivity(ambiguous), {}, 1));
+    Board ambiguous = read_board(p.str());
+    const auto both = compute_connectivity(ambiguous);
+    CHECK_FALSE(net_length(ambiguous, both, {}, 1));
+    for (int missing : {-1, static_cast<int>(ambiguous.footprints.size())}) {
+        ambiguous.pads.back().footprint = missing;
+        CHECK_FALSE(measure_length(ambiguous, both, {}, selection));
+    }
 }
 
 TEST_CASE("net length: a pad replaces each terminal bend with a straight path to its centre", "[length]") {
@@ -211,6 +216,9 @@ TEST_CASE("net length: a second path can replace the first one", "[length]") {
     CHECK(length_path(g, 0, 1) == std::vector<std::uint32_t>{0, 2, 1});
     std::swap(g.links[2], g.links[3]);
     CHECK(length_path(g, 0, 1) == std::vector<std::uint32_t>{0, 1});
+    for (auto& node : g.nodes) node.net = -1;
+    CHECK(length_path(g, 0, 1).empty());
+    for (auto& node : g.nodes) node.net = 1;
     g.start = {0, 1, 2, 4};
     g.links = {2, 2, 0, 1};
     CHECK(length_path(g, 0, 1).empty());

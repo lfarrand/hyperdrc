@@ -665,6 +665,29 @@ TEST_CASE("simplify keeps scan lines from distant contours", "[polyset]") {
     CHECK(result == unite(shapes));
 }
 
+TEST_CASE("A plane keeps the scan lines of absorbed copper across zero", "[polyset]") {
+    // Move the crossing above to y = 0, on the boundary between two
+    // strips. The triangles touch the plane. The small rectangles are
+    // entirely inside it and supply the height that changes their union.
+    const auto plane = make_fractured_plane(box(89000000, -500000, 90670000, 500000),
+                                            {ngon(89500000, -300000, 100000, 64, false)});
+    PolySet input{{plane, {}},
+                  {{{91693685, 231591}, {90686569, 44091}, {90666124, -32210}}, {}},
+                  {{{90666125, -32209}, {90686569, 44091}, {90726065, 112500}}, {}}};
+    for (int i = 0; i < 1024; ++i) {
+        const int x = 90000000 + 500 * i;
+        input.push_back({box(x, 0, x + 100, 100), {}});
+    }
+    PlaneCache cache(1);
+    const auto result = simplify_cached(input, &cache, {0});
+    REQUIRE(cache.slots[0].plane);
+    REQUIRE(result.size() == 1);
+    CHECK(std::ranges::find(result.front().outline, Point{90674755, 0}) != result.front().outline.end());
+    CHECK(result == simplify(input));
+    input.front().outline.clear();
+    CHECK(simplify_cached(input, &cache, {0}) == result);
+}
+
 namespace {
 PolySet layer_union(PolySet input) { return simplify_cached(std::move(input), nullptr, {}); }
 }  // namespace

@@ -820,6 +820,11 @@
     "cause": "The clearance plus the corner radius exceeds the gap between the arc ends. KiCad tests a disc against the pad strokes and reports a short. See arc_roundrect_tie."
   },
   {
+    "seed": 104093288,
+    "date": "2026-12-31",
+    "cause": "KiCad 10.0.9 can crash when two zone workers update the same component class. Use one worker to fill the zones."
+  },
+  {
     "seed": 104093687,
     "date": "2026-12-31",
     "cause": "KiCad cuts the holes in the pad outline before it rotates D58 by 332 degrees. No sliver remains. See sliver_pad_holes."
@@ -833,5 +838,255 @@
     "seed": 104090390,
     "date": "2026-12-31",
     "cause": "A DRC_WARNING marker displays empty text. Its pen still contributes to the missing outline marker. See outline_variables."
+  },
+  {
+    "seed": 104097207,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the F.Cu corner ratio of 0.0144 on the chamfered pad. Its annular width is 109952 nm. See annular_front_ratio."
+  },
+  {
+    "seed": 104099124,
+    "date": "2027-01-01",
+    "cause": "KiCad joins the polygon and arc before it expands the custom pad to count thermal spokes. See thermal_pad_union."
+  },
+  {
+    "seed": 104099818,
+    "date": "2027-01-01",
+    "cause": "KiCad rotates the arc centre with the footprint. Only the two pads appear in the short. See tie_arc_centre."
+  },
+  {
+    "seed": 2027015198,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D99 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015249,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D91 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015440,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses filled circles and straight strokes on D77 and D78 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015480,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D94 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015495,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D74 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015606,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D58 and D59 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015716,
+    "date": "2027-01-01",
+    "cause": "Two bores remove all copper from a blind via. The via still extends the box of net zero and admits the 0.5322 mm path to HV1. See creep_bored_via."
+  },
+  {
+    "seed": 2027016130,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D85 and D86 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027016228,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D75 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027016847,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D86 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027016994,
+    "date": "2027-01-01",
+    "cause": "A backdrilled microvia extends the box of net zero. KiCad finds paths from G107 to N3 and N4. See creep_bored_via."
+  },
+  {
+    "seed": 2027017076,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D80 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017397,
+    "date": "2027-01-01",
+    "cause": "KiCad orders the x coordinates of a custom pad rectangle before it joins the strokes. The rotated pad has a 0.1813 mm neck. See connection_rect_order."
+  },
+  {
+    "seed": 2027017443,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D76 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017449,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D78 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017467,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D95 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017581,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D87 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018131,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D96 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018171,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D119 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018200,
+    "date": "2027-01-01",
+    "cause": "KiCad orders the y coordinates of a custom pad rectangle before it joins the primitives. D124 has 0.0723 mm and 0.1102 mm necks. See connection_rect_order."
+  },
+  {
+    "seed": 2027018305,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D70 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018448,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses filled circles and straight strokes on D62 and D64 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018566,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D84 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018725,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D49 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018841,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D70 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019088,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D75 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019129,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D93 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019420,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D82 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019452,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D81 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019516,
+    "date": "2027-01-01",
+    "cause": "KiCad treats an unflashed plated drill as a segment of zero length. A track that overlaps it has zero creepage. See creep_bare_drill."
+  },
+  {
+    "seed": 2027019534,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D104 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019544,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D70 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019612,
+    "date": "2027-01-01",
+    "cause": "A microvia from disabled In17.Cu flashes on B.Cu even though its layer set omits B.Cu. Only the through via names the 0.0398 mm neck. See connection_via_span."
+  },
+  {
+    "seed": 2027019665,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D107 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019786,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D106 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027026818,
+    "date": "2027-01-01",
+    "cause": "KiCad rejects the nearest end of a copper arc when the angle sum rounds down. The geometric gap to the round pad gave an extra clearance finding. See arc_circle_ends."
+  },
+  {
+    "seed": 2027029362,
+    "date": "2027-01-01",
+    "cause": "The bounding box of a stroked arc extends 1 nm past its rounded half width. The smaller box gave an extra solder paste warning. See pad_arc_paste."
+  },
+  {
+    "seed": 2027029756,
+    "date": "2027-01-01",
+    "cause": "The inner annular width rule also checks the padstack entry on disabled In7.Cu. HyperDRC lost the layer identity and missed a 0.0699 mm ring. See annular_disabled."
+  },
+  {
+    "seed": 2027036206,
+    "date": "2027-01-01",
+    "cause": "A distant arc adds scan lines to the copper union of its net on F.Cu. Without them HyperDRC reported an extra 0.2000 mm neck at a track joint. See connection_scanline."
+  },
+  {
+    "seed": 2027038988,
+    "date": "2027-01-01",
+    "cause": "The filled polygon crosses a stroked polygon. KiCad leaves two outlines when it adds the anchor of P1. See pad_crossing_fills."
+  },
+  {
+    "seed": 2027039023,
+    "date": "2027-01-01",
+    "cause": "KiCad simplifies the filled polygon with the circle before adding the anchor of P2. This gives one outline. See pad_crossing_fills."
+  },
+  {
+    "seed": 2027039364,
+    "date": "2027-01-01",
+    "cause": "A vertical side had two leftmost vertices. Reusing the cut at the lower vertex lost a 0.1457 mm neck. See connection_bridge."
+  },
+  {
+    "seed": 2027039409,
+    "date": "2027-01-01",
+    "cause": "The aligned dimension determines the position of the missing outline marker. Its saved label can be stale. See outline_dimension."
+  },
+  {
+    "seed": 2027039558,
+    "date": "2027-01-01",
+    "cause": "The last arc candidate on a rounded pad side leaves 0.0708 mm of clearance. The nearest candidate gave a short. See arc_pad_stroke."
+  },
+  {
+    "seed": 2027039990,
+    "date": "2027-01-01",
+    "cause": "The backdrilled pad extends the bounds of the unassigned net even after it loses all its copper. This permits a 0.5137 mm creepage path. See creep_bored_pad."
+  },
+  {
+    "seed": 2027045308,
+    "date": "2027-01-01",
+    "cause": "KiCad truncates the radius of the other arc before it rounds the gap at each track end. The start touches at 160000 nm. See dangling_arc_radius."
+  },
+  {
+    "seed": 2027046725,
+    "date": "2027-01-01",
+    "cause": "KiCad rotates both ends of the diameter of a custom pad ring before it calculates the centre. The paste margin leaves 2 nm. See pad_ring_paste."
   }
 ]

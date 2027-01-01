@@ -5,3 +5,7 @@
 (rule overflow (condition "A.NetName == 'NEG'") (constraint via_count (opt 2 / 0 / 0) (max -99999999999)))
 (rule width (constraint track_width (min 0.3mm)))
 (rule route (condition "A.NetName == 'LINE'") (constraint length (max 3mm)))
+(rule nanlen (condition "A.NetName == 'LOW'") (constraint length (max 0mm / 0 / 0)))
+(rule inflen (condition "A.NetName == 'HIGH'") (constraint length (max 2mm / 0)))
+(rule hugelen (condition "A.NetName == 'NAN'") (constraint length (min 3000mm)))
+(rule infty (condition "A.NetName == 'NEG'") (constraint skew (max 1mm / 0)))

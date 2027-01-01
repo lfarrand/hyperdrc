@@ -33,6 +33,9 @@ struct ZonePlaneIndex {
 // The line chain KiCad reads for an arc in a polygon. False outside its coordinate range.
 bool append_polygon_arc(std::vector<Vec>& points, Vec start, Vec mid, Vec end);
 
+// PAD::MergePrimitivesAsPolygon in pad coordinates, before placement.
+PolySet merge_pad_primitives(const PadGeom& g, double error);
+
 // PAD::TransformShapeToPolygon with zero clearance and ERROR_INSIDE.
 // Keep the cuts through the copper for the annular width and sliver checks.
 PolySet custom_pad_polygon(const PadGeom& g, const Pad& pad, double error);

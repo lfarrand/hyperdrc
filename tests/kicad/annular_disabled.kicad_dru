@@ -1,0 +1,3 @@
+(version 1)
+(rule ring (layer inner) (constraint annular_width (min 0.35mm)))
+(rule unused (layer "In7.Cu") (constraint annular_width (min 0.5mm)))

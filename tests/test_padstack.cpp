@@ -143,6 +143,17 @@ TEST_CASE("padstack: sizes, margins and corners", "[padstack]") {
     CHECK(found(smd("trapezoid", "(rect_delta 0 -1.1)")) == one(kDelta));
 }
 
+TEST_CASE("padstack: paste on a rotated ring uses both ends of its diameter", "[padstack]") {
+    auto ring = [](const std::string& margin) {
+        return found("(pad \"1\" smd custom (at 0 0 246.3) (size 0.8 0.15) " + kFront +
+                     " (options (clearance outline) (anchor rect)) (primitives (gr_line (start 0 0) (end -0.608907 -1.4) (width 0.1))"
+                     " (gr_circle (center -0.608907 -1.4) (end -0.008907 -1.4) (width 0.1) (fill no))) (solder_paste_margin " + margin + "))");
+    };
+    // The rotated radius rounds to 600000 nm. The box adds 50001 nm on each side.
+    CHECK(ring("-1.300001").empty());
+    CHECK(ring("-1.300002") == one(kPaste));
+}
+
 TEST_CASE("padstack: custom pads", "[padstack]") {
     auto rect = [](const std::string& a, const std::string& b) { return "(gr_rect (start " + a + ") (end " + b + ") (width 0) (fill yes))"; };
     CHECK(found(custom(rect("1 0", "2 1"))) == one(kIslands));
@@ -168,6 +179,10 @@ TEST_CASE("padstack: custom pads", "[padstack]") {
     // A custom pad's size is the box round all its copper, here 1.2 by 0.4 mm.
     CHECK(found(custom("(gr_line (start 0 0) (end 0.9 0) (width 0.2))", "(solder_paste_margin -0.4)")) == one(kPaste));
     CHECK(found(custom("(gr_line (start 0 0) (end 0.9 0) (width 0.2))", "(solder_paste_margin -0.39)")).empty());
+    // The arc box adds 1 nm after rounding the half width. The anchor sets the lower bound.
+    const std::string arc = "(gr_arc (start 0 0) (mid 0.4 0.4) (end 0.8 0) (width 0.100001))";
+    CHECK(found(custom(arc, "(solder_paste_margin -0.650001)")).empty());
+    CHECK(found(custom(arc, "(solder_paste_margin -0.650002)")) == one(kPaste));
     // A plated custom pad: its hole can leave a part of it.
     const std::string body = "(options (clearance outline) (anchor rect)) (primitives (gr_line (start 0 0) (end 2 0) (width 0.2)))";
     CHECK(found(pth("custom", "(drill 1)", body, "0.5 0.5")).empty());
@@ -603,6 +618,20 @@ TEST_CASE("footprints: KiCad checks each distinct group number once, even with s
     CHECK(count(run_drc(scaled, Rules{}), vt::kFootprint) == 0);
 }
 
+TEST_CASE("the front padstack layer can set the radius of a chamfered pad", "[padstack][annular]") {
+    auto read = [](const std::string& ratio) {
+        return board_with(R"((pad "1" thru_hole circle (at 0 0 45) (size 0.7 0.7) (drill 1.2) (layers "*.Cu")
+            (padstack (mode custom) (layer "F.Cu" (shape roundrect) (size 0.7 0.7) )" + ratio +
+            R"( (chamfer_ratio 0.4515) (chamfer top_right bottom_right bottom_left)))))");
+    };
+    const auto b = read("(roundrect_rratio 0.0144)");
+    const auto& p = b.pads.at(0);
+    CHECK(p.corner_ratio == 0.0144);
+    CHECK(pad_annulus(p, p.geoms.at(0), 5000) == 109952);
+    CHECK(read("(roundrect_rratio 0)").pads.at(0).geoms.at(0).rratio == 0);
+    CHECK(read("").pads.at(0).geoms.at(0).rratio == 0.25);
+}
+
 TEST_CASE("pad_annulus: 45-degree rotated trapezoid and custom pads match KiCad integer rounding", "[padstack][annular]") {
     // Seed 104064958: 45-degree trapezoid (1 x 0.7 mm, delta 0 x 0.2 mm, 0.2 mm drill) gives
     // 249,999 nm (1 nm below 0.25 mm) in KiCad 10.0.9's board-coordinate integer polygon.
@@ -698,6 +727,9 @@ TEST_CASE("a pad outside the integer range has no estimated annulus", "[padstack
     CHECK(res.pads_unchecked == 1);
     CHECK(count(res, vt::kAnnular) == 0);
     const auto tie = board_with(tie_pads() + bar(), kApart);
+    Board arc = board_with(tie_pads() + R"((fp_arc (start 0 0) (mid 1 -1) (end 2 0) (width 0.2) (layer "F.Cu")))", kApart);
+    arc.graphics.at(0).geom.arc_centre.reset();
+    CHECK_FALSE(check_net_tie(arc, arc.footprints.at(0), {1, 1}, 5000).complete);
     Board distant = tie;
     distant.pads[1].at.y = -1.1e9;
     CHECK_FALSE(check_net_tie(distant, distant.footprints.at(0), {1, 1}, 5000).complete);
@@ -736,6 +768,14 @@ TEST_CASE("net ties: KiCad's integer witnesses on unfilled copper", "[padstack][
         CHECK_FALSE(shorts.found[0].copper);
         if (second) CHECK(shorts.found[1].copper);
     };
+    // 104099818. The placed centre puts the witness 37 nm outside the arc.
+    check(R"((footprint "T1" (layer "F.Cu") (at 75 15 242)
+        (net_tie_pad_groups "1" "2")
+        (fp_arc (start -1.8 -0.369097) (mid -0.088257 0.1) (end -0.75 -1.35)
+            (stroke (width 0.1)) (layer "F.Cu"))
+        (fp_line (start 0.8 -0.874406) (end -1.85 -0.339204) (stroke (width 0.1)) (layer "F.Cu"))
+        (pad "1" smd circle (at -1.65923 0.356028 242) (size 0.574873 0.574873) (layers "F.Cu"))
+        (pad "2" smd circle (at 0.00301 -0.377344 242) (size 0.959094 0.959094) (layers "F.Cu"))))", {74875985, 14036177});
     // 104060704
     check(R"((footprint "fuzz:T41" (layer "F.Cu") (at 65 25 189.9)
         (net_tie_pad_groups "1" "2" "X,X")
@@ -838,7 +878,7 @@ TEST_CASE("custom pad arc bounding box follows EDA_SHAPE::computeArcBBox without
     // Arc crossing 90 deg and 180 deg with t2 > t1 (height > 0.5 mm -> no warning).
     CHECK_FALSE(has_mask_warning("(gr_arc (start 0.6 0.6) (mid -0.6 0.6) (end -0.6 -0.6) (width 0.05))", -0.5));
     // ends_arc populates mid so arc_box does not pull in (0, 0).
-    const Arc ea = kicad_poly::ends_arc({700000, 52739}, {1150000, 1428236}, {737321, -500000});
+    const Arc ea = kicad_poly::ends_arc(drawn_arc({700000, 52739}, {1150000, 1428236}, {737321, -500000}));
     CHECK(ea.mid.x > 600000);
 }
 

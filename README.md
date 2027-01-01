@@ -38,15 +38,21 @@ first gives tracks, vias and board graphics the net of the pads they touch. It d
 have copper. For a net with separate copper clusters, it reports one missing
 connection for each link needed to join the clusters. Board graphics connect
 tracks, vias, pads and zone fills on the same copper layer.
-A `fromTo()` rule can select different paths in KiCad. If changing the order
-of the neighbours changes the answer to a call that a rule evaluates, HyperDRC marks
-the check incomplete. When two tracks near a pour can query the same area
+A `fromTo()` rule can select different paths in KiCad. When the order of
+connected items can change an evaluated call, or the search limit prevents
+a decision, HyperDRC marks the check incomplete and returns 3. It keeps
+the findings from graph order. When two tracks near a pour can query the same area
 with `intersectsArea()` and `intersectsKeepout()` and a different track
 order changes a reported finding, HyperDRC reports board order and marks
 the check incomplete. See `docs/USER_GUIDE.md` for these limits.
 For each stored zone fill, HyperDRC looks for a path to
 a pad and counts thermal spokes. It marks the check incomplete if a custom pad
 needs a polygon union that it cannot calculate.
+
+The reader accepts KiCad 11.0.0-rc1 boards. It reports unsupported features such
+as net chains, stacked microvias, via stitching, guard zones, copper thieving
+and custom properties. Such a check is incomplete. KiCad 10.0.9 remains the
+reference for DRC results. See [the field list](docs/ARCHITECTURE.md#kicad-11-board-fields).
 
 HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
 silkscreen text. Custom rules can specify limits on other layers. For outline fonts,
@@ -249,7 +255,8 @@ a footprint whose nets can't be compared with the netlist, or an omitted check),
 `1` error (nothing written), `64` bad command line. Exclusions count only with `--severity-exclusions` or `--severity-all`. With
 `--baseline`, only new violations count. With `--exit-code-violations`, the exit code for violations is `5`, not `2`. The other exit codes do
 not change, so `3` still tells you that the check is not complete (`kicad-cli` uses `3` for a
-board that it cannot read).
+board that it cannot read). An ambiguous `fromTo()` call always gives `3`, even
+with findings. The JSON report includes `"ambiguous_paths": true` in this case.
 
 ### In KiCad: the action plugin
 
@@ -312,8 +319,10 @@ of (`tools/kicad_version.py`), and when the boards in `tests/kicad` are not exac
 layers, tracks, arcs both ways, every via type, every pad shape at any rotation, filled pours,
 board and footprint text, rule areas, net classes and custom rules), with geometry placed at
 the rules' thresholds, and
-compares both checkers' findings the same way. KiCad fills the pours and saves the board first;
-then the two checkers read the saved file. `kicad-compare` runs 200 fixed seeds and then the seeds in
+compares both checkers' findings the same way. KiCad fills the pours and saves the board first.
+The fuzzer uses one KiCad worker for this step because concurrent updates to the component
+class cache can crash KiCad 10.0.9. Both checkers then read the saved file.
+`kicad-compare` runs 200 fixed seeds and then the seeds in
 `tools/parity_seeds.json`. It fails if a check is incomplete or a finding or its severity differs. If KiCad gives different
 answers for the same file, one must match the original HyperDRC report. The
 `parity-nightly` workflow runs 5,000 new seeds a night and opens (or

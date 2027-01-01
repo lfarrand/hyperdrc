@@ -39,8 +39,9 @@ public:
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
     }
 
-    SNode read_top(int line = 1) {
+    SNode read_top(int line = 1, int start_depth = 0) {
         line_ = line;
+        depth_ = start_depth;
         skip_space();
         if (pos_ >= text_.size()) throw ParseError("empty input", line_);
         if (text_[pos_] != '(') throw ParseError("expected '('", line_);
@@ -522,6 +523,10 @@ bool parse_number(std::string_view s, double& out) {
 std::size_t leading_atoms(std::string_view list, std::span<SNode> out) { return Reader(list, nullptr).read_leading(out); }
 
 SNode parse_sexpr_at(std::string_view text, int line) { return Reader(text, nullptr).read_top(line); }
+
+SNode parse_sexpr_at(std::string_view text, const ParseFilter& filter, int line) {
+    return Reader(text, filter).read_top(line, 1);
+}
 
 SNode parse_sexpr(std::string_view text) { return parse_sexpr_at(text, 1); }
 

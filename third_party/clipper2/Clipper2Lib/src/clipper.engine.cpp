@@ -1035,10 +1035,6 @@ namespace Clipper2Lib {
       std::stable_sort(minima_list_.begin(), minima_list_.end(), LocMinSorter()); //#594
       minima_list_sorted_ = true;
     }
-    LocalMinimaList::const_reverse_iterator i;
-    for (i = minima_list_.rbegin(); i != minima_list_.rend(); ++i)
-      InsertScanline((*i)->vertex->pt.y);
-
     current_locmin_iter_ = minima_list_.begin();
     actives_ = nullptr;
     sel_ = nullptr;
@@ -1107,7 +1103,19 @@ namespace Clipper2Lib {
 
   bool ClipperBase::PopScanline(int64_t& y)
   {
-    if (scanline_list_.empty()) return false;
+    // HyperDRC: the minima are already sorted by descending y. Merge
+    // their next height with the heap of active edge tops. A tie needs
+    // only one scan line. InsertLocalMinimaIntoAEL consumes all ties.
+    if (current_locmin_iter_ != minima_list_.end())
+    {
+      const int64_t next = (*current_locmin_iter_)->vertex->pt.y;
+      if (scanline_list_.empty() || next > scanline_list_.top())
+      {
+        y = next;
+        return true;
+      }
+    }
+    else if (scanline_list_.empty()) return false;
     y = scanline_list_.top();
     scanline_list_.pop();
     while (!scanline_list_.empty() && y == scanline_list_.top())
@@ -2435,7 +2443,7 @@ namespace Clipper2Lib {
           continue;
         }
         first_top = nullptr;
-        const auto& lines = *extra_lines_;
+        const auto& lines = extra_lines_->Between(bot_y_, y);
         auto it = std::lower_bound(lines.begin(), lines.end(), bot_y_);
         while (it != lines.begin() && *--it > y)
         {

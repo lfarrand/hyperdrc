@@ -145,6 +145,19 @@ TEST_CASE("two islands of one zone join a track's ends", "[dangling]") {
     CHECK(which(p) == Which{1});
 }
 
+TEST_CASE("a track end touches the integer circle of another arc", "[dangling]") {
+    auto arcs = [](const std::string& x) {
+        Pcb p;
+        p.raw("(via (at 43.903145 26.879492) (size 0.8) (drill 0.2) (layers F.Cu B.Cu) (net 1))");
+        p.raw("(arc (start " + x + " 26.830872) (mid 45.252196 27.443597) (end 43.77057 27.126799) (width 0.12) (layer F.Cu) (net 1))");
+        p.raw("(arc (start 42.388528 24.836627) (mid 43.938904 27.391767) (end 46.873663 26.826435) (width 0.2) (layer F.Cu) (net 1))");
+        return which(p);
+    };
+    // The via connects the far end. At the start the two half widths total 160000 nm.
+    CHECK(arcs("46.637888") == Which{1});
+    CHECK(arcs("46.637887") == Which{0, 1});
+}
+
 TEST_CASE("arcs and tracks of no length", "[dangling]") {
     Pcb p;
     p.raw(pad(0, 0)).raw(pad(4, 0));
