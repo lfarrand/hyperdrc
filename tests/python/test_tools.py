@@ -3905,10 +3905,26 @@ class PrivateSummaryTests(unittest.TestCase):
         self.assertIn("if: needs.mps-token.outputs.have == 'yes'", job)
         self.assertEqual(job.count("persist-credentials: false"), 2)
         self.assertIn("if: hashFiles('mps/hyperdrc-defects.json') != ''", job)
-        for mode in ("compare", "creepage", "seeded"):
+        for mode in ("compare", "seeded"):
             command = 'python3 tools/private_summary.py %s >> "$GITHUB_STEP_SUMMARY" 2>/dev/null' % mode
             self.assertEqual(job.count(command), 1)
             self.assertIn("        continue-on-error: true\n        run: " + command + "\n", job)
+        command = 'python3 tools/private_summary.py creepage 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"'
+        self.assertEqual(job.count("tools/private_summary.py creepage"), 1)
+        self.assertIn("        continue-on-error: true\n        shell: bash\n        run: " + command + "\n", job)
+        if sys.platform == "win32":
+            return  # This job runs on Ubuntu.
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp, "job summary")
+            summary.write_text("compare\n", encoding="utf-8")
+            stub = "python3() { echo 'status row'; echo 'private diagnostic' >&2; return 1; }\n"
+            proc = subprocess.run(["bash", "-eo", "pipefail", "-c", stub + command],
+                                  env=dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stderr, "")
+            self.assertEqual(proc.stdout, "status row\n")
+            self.assertEqual(summary.read_text(encoding="utf-8"), "compare\nstatus row\n")
 
     @unittest.skipUnless(os.environ.get("HD_BIN"), "HD_BIN not set")
     def test_physical_slot_end_must_be_a_semicircle_before_rounding(self):
