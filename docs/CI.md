@@ -60,6 +60,9 @@ The example implements the first level. It keeps the check failure when it uploa
 ```yaml
 name: Board checks
 on: [push, pull_request]
+concurrency:
+  group: board-checks-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
   security-events: write

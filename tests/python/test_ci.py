@@ -78,6 +78,14 @@ class HookTests(unittest.TestCase):
         self.assertEqual(repo["hooks"], [{"id": entry["id"]}])
         self.assertIn(repo["rev"], GUIDE.split("```yaml")[0])
         self.assertIn("pre-commit run hyperdrc --all-files", examples("sh")[0])
+        workflow = yaml.safe_load(examples("yaml")[1])
+        self.assertEqual(
+            workflow["concurrency"],
+            {
+                "group": "board-checks-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}",
+                "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+            },
+        )
 
 
 @unittest.skipUnless(HD_BIN, "HD_BIN not set")
