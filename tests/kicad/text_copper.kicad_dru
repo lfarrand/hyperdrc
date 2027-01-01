@@ -1,0 +1,4 @@
+(version 1)
+(rule "No back labels" (layer "B.Cu") (constraint disallow text))
+(rule "Label gap" (layer "F.Cu") (condition "A.Type == 'Text'") (constraint clearance (min 0.38mm)))
+(rule "Label area" (layer "F.Cu") (condition "A.intersectsArea('no labels')") (constraint disallow text))

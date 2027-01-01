@@ -160,6 +160,8 @@ class CompareTests(Base):
         # The piece of outline.
         edge = [finding("copper_edge_clearance", (("edge", "", u, "Edge.Cuts"), ("track", "A", "a", "F.Cu"))) for u in ("b", "a")]
         self.assertTrue(same(*edge))
+        silk = [finding("silk_edge_clearance", (("edge", "", u, "Edge.Cuts"), ("graphic", "", "g", "F.SilkS"))) for u in ("b", "a")]
+        self.assertTrue(same(*silk))
 
     def test_kicad5_item_ids(self):
         def same(one, other, version=20171130):

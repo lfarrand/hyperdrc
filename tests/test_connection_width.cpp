@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Lee Farrand
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -56,6 +57,51 @@ TEST_CASE("A vertical hole edge keeps the cut that exposes the third neck", "[co
     CHECK(hits.back().actual == 145680);
 }
 
+TEST_CASE("Copper text can name a narrow connection between tracks", "[connection_width]") {
+    const auto path = fixture.parent_path() / "neck_copper_text.kicad_pcb";
+    const Board b = load_board(path);
+    const auto rules = widths(b, 212001);
+    const auto hits = necks(b, rules);
+    REQUIRE(hits.size() == 1);
+    REQUIRE(hits.front().items.size() == 3);
+    CHECK(hits.front().items.back().kind == ItemKind::Text);
+
+    DrcOptions only;
+    only.checks = CheckSet::none();
+    only.checks.add(vt::kConnectionWidth);
+    const auto result = run_drc(load_board(path, nullptr, 0, only.checks.reads()), rules, only);
+    REQUIRE(result.violations.size() == 1);
+    REQUIRE(result.violations.front().items.size() == 3);
+    CHECK(result.violations.front().items.back().kind == ItemKind::Text);
+}
+
+TEST_CASE("A disabled via start can leave copper but no witness on the back", "[connection_width]") {
+    Board b = load_board(fixture.parent_path() / "neck_disabled_via.kicad_pcb");
+    const auto rules = widths(b, 212001);
+    REQUIRE(b.vias.size() == 4);
+    for (const auto mode : {UnusedLayers::KeepAll, UnusedLayers::RemoveExceptStartEnd, UnusedLayers::StartEndOnly}) {
+        b.vias[0].unused = mode;
+        const auto hits = necks(b, rules);
+        REQUIRE(hits.size() == 1);
+        CHECK(hits.front().layer == 1);
+        REQUIRE(hits.front().items.size() == 1);
+        CHECK(hits.front().items.front().index == 1);
+    }
+    b.vias[0].unused = UnusedLayers::RemoveAll;
+    CHECK(necks(b, rules).empty());
+}
+
+TEST_CASE("A custom arc can put a neck beyond the nominal pad box", "[connection_width]") {
+    const Board b = load_board(fixture.parent_path() / "neck_custom_arc.kicad_pcb");
+    const auto hits = necks(b, widths(b, 211999));
+    // The arc has 13 hits and one neck outside both search boxes.
+    // The second pad adds a 170 um neck.
+    CHECK(hits.size() == 14);
+    CHECK(std::any_of(hits.begin(), hits.end(), [](const auto& v) { return v.actual == 170000; }));
+    CHECK(std::any_of(hits.begin(), hits.end(), [](const auto& v) { return v.actual == 74701; }));
+    CHECK(std::none_of(hits.begin(), hits.end(), [](const auto& v) { return v.actual == 66161; }));
+}
+
 TEST_CASE("Connection width rounds half the pad height up to a whole nm", "[connection_width]") {
     const Board b = load_board(fixture.parent_path() / "connection_odd_pads.kicad_pcb");
     const auto hits = necks(b, widths(b, 200000));
@@ -77,6 +123,13 @@ TEST_CASE("Custom pad rectangles give the same widths from all four starting cor
         REQUIRE(hits.size() == 4);
         CHECK(hits.back().actual == 181337);
     }
+}
+
+TEST_CASE("A turned custom pad uses normalized rectangle corners", "[connection_width]") {
+    const Board b = load_board(fixture.parent_path() / "connection_rect_rotated.kicad_pcb");
+    const auto hits = necks(b, widths(b, 112001));
+    REQUIRE(hits.size() == 2);
+    for (const auto& v : hits) CHECK(v.actual == 63135);
 }
 
 TEST_CASE("A custom pad polygon can have an arc beyond its narrow connection", "[connection_width]") {
@@ -318,18 +371,13 @@ TEST_CASE("Connection width CLI override and project", "[connection_width]") {
 
 TEST_CASE("A neck can have several contributors from different nets", "[connection_width]") {
     auto b = load_board(fixture);
-    Via via;
-    via.at = {9000000, 5000000};
-    via.size = 300000;
-    via.drill = 150000;
-    via.net = b.net_id("OTHER");
-    via.layer_to = 1;
-    b.vias.push_back(via);
-    test::Pcb pcb;
-    pcb.arc(9, 5, 10, 4, 11, 5, 0.1, "F.Cu", "+5V");
-    auto t = read_board(pcb.str()).tracks.front();
-    t.net = via.net;
-    b.tracks.push_back(t);
+    test::Pcb pcb(false);
+    pcb.via(9, 5, 0.3, 0.15, "OTHER")
+       .arc(9, 5, 10, 4, 11, 5, 0.1, "F.Cu", "OTHER");
+    const auto extra = read_board(pcb.str());
+    b.vias.push_back(extra.vias.front());
+    b.tracks.push_back(extra.tracks.front());
+    b.tracks.back().net = b.vias.back().net = b.net_id("OTHER");
     DrcOptions opt;
     opt.propagate_nets = false;
     auto r = widths(b, 200000);

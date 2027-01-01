@@ -11,7 +11,6 @@
 #define CLIPPER_ENGINE_H
 
 #include "clipper2/clipper.core.h"
-#include <queue>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -99,7 +98,9 @@ namespace Clipper2Lib {
 
 	// HyperDRC: conservative bounds in the same order as the splits.
 	struct SplitList : OutRecList {
+		static constexpr size_t block_size = 16;
 		std::vector<Rect64> subtree_bounds;
+		std::vector<Rect64> block_bounds;
 	};
 
 	//OutRec: contains a path in the clipping solution. Edges in the AEL will
@@ -241,7 +242,8 @@ namespace Clipper2Lib {
 		LocalMinimaList minima_list_;		//pointers in case of memory reallocs
 		LocalMinimaList::iterator current_locmin_iter_;
 		std::vector<Vertex*> vertex_lists_;
-		std::priority_queue<int64_t> scanline_list_;
+		std::vector<int64_t> scanline_list_;
+		bool scanline_heap_ = false;
 		ScanlineSource* extra_lines_ = nullptr;
 		IntersectNodeList intersect_nodes_;
         HorzSegmentList horz_seg_list_;

@@ -1010,7 +1010,8 @@ namespace Clipper2Lib {
   {
     DeleteEdges(actives_);
     DeleteEdges(free_edges_);
-    scanline_list_ = std::priority_queue<int64_t>();
+    scanline_list_.clear();
+    scanline_heap_ = false;
     intersect_nodes_.clear();
     DisposeAllOutRecs();
     horz_seg_list_.clear();
@@ -1097,29 +1098,52 @@ namespace Clipper2Lib {
 
   void ClipperBase::InsertScanline(int64_t y)
   {
-    scanline_list_.push(y);
+    // HyperDRC: most sweeps have few distinct edge tops. Keep one
+    // entry per height and take the largest from the back. Switch to
+    // a heap for the rest of a large sweep to bound insertion cost.
+    if (!scanline_heap_)
+    {
+      auto pos = scanline_list_.end();
+      while (pos != scanline_list_.begin() && pos[-1] > y) --pos;
+      if (pos != scanline_list_.begin() && pos[-1] == y) return;
+      scanline_list_.insert(pos, y);
+      if (scanline_list_.size() <= 64) return;
+      std::make_heap(scanline_list_.begin(), scanline_list_.end());
+      scanline_heap_ = true;
+      return;
+    }
+    scanline_list_.push_back(y);
+    std::push_heap(scanline_list_.begin(), scanline_list_.end());
   }
 
 
   bool ClipperBase::PopScanline(int64_t& y)
   {
-    // HyperDRC: the minima are already sorted by descending y. Merge
-    // their next height with the heap of active edge tops. A tie needs
-    // only one scan line. InsertLocalMinimaIntoAEL consumes all ties.
-    if (current_locmin_iter_ != minima_list_.end())
+    // HyperDRC: merge sorted local minima with the queued edge tops.
+    // InsertLocalMinimaIntoAEL consumes all minima at y on the next
+    // iteration. On a tie, remove the edge tops at this height here.
+    if (scanline_list_.empty())
     {
-      const int64_t next = (*current_locmin_iter_)->vertex->pt.y;
-      if (scanline_list_.empty() || next > scanline_list_.top())
-      {
-        y = next;
-        return true;
-      }
+      if (current_locmin_iter_ == minima_list_.end()) return false;
+      y = (*current_locmin_iter_)->vertex->pt.y;
+      return true;
     }
-    else if (scanline_list_.empty()) return false;
-    y = scanline_list_.top();
-    scanline_list_.pop();
-    while (!scanline_list_.empty() && y == scanline_list_.top())
-      scanline_list_.pop();  // Pop duplicates.
+    y = scanline_heap_ ? scanline_list_.front() : scanline_list_.back();
+    if (current_locmin_iter_ != minima_list_.end() && (*current_locmin_iter_)->vertex->pt.y > y)
+    {
+      y = (*current_locmin_iter_)->vertex->pt.y;
+      return true;
+    }
+    if (!scanline_heap_)
+      scanline_list_.pop_back();
+    else
+    {
+      do
+      {
+        std::pop_heap(scanline_list_.begin(), scanline_list_.end());
+        scanline_list_.pop_back();
+      } while (!scanline_list_.empty() && scanline_list_.front() == y);
+    }
     return true;
   }
 
@@ -3272,6 +3296,15 @@ namespace Clipper2Lib {
     // nb: use indexing (not an iterator) in case 'splits' is modified inside this loop (#1029)
     for (size_t idx = 0; idx < splits->size(); ++idx)
     {
+      // HyperDRC: reject a whole block only if no subtree in it can
+      // contain the ring. Keep the original order within each block.
+      constexpr size_t block = SplitList::block_size;
+      if (idx % block == 0 && idx / block < splits->block_bounds.size() &&
+        !splits->block_bounds[idx / block].Contains(outrec->bounds))
+      {
+        idx += block - 1;
+        continue;
+      }
       if (idx < splits->subtree_bounds.size() &&
         !splits->subtree_bounds[idx].Contains(outrec->bounds)) continue;
       OutRec* split = (*splits)[idx];
@@ -3306,6 +3339,17 @@ namespace Clipper2Lib {
         if (!SplitBounds(candidate, box, remaining))
           box = Rect64(INT64_MIN, INT64_MIN, INT64_MAX, INT64_MAX);
         splits->subtree_bounds.push_back(box);
+      }
+      // Only complete blocks are stable if CheckBounds appends more splits.
+      Rect64 group(false);
+      for (size_t i = 0; i < splits->subtree_bounds.size(); ++i)
+      {
+        group += splits->subtree_bounds[i];
+        if ((i + 1) % SplitList::block_size == 0)
+        {
+          splits->block_bounds.push_back(group);
+          group = Rect64(false);
+        }
       }
     }
     return false;

@@ -1,0 +1,2 @@
+(version 1)
+(rule "turn" (layer "User.1") (condition "A.Shape == 'Polygon' && A.Width == 0mm") (constraint solder_mask_expansion (opt 1mm)))

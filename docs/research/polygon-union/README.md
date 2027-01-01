@@ -210,6 +210,10 @@ Only F.Cu has a distant arc on the same net. KiCad reports a 0.2000 mm
 neck on B.Cu only. The connection width check now keeps the heights of
 all components of each net on each layer before it joins the copper.
 
+In `connection_scanline_via`, a separate via adds
+a height at the joint of two tracks. With local scan lines the reported
+width was 0.1500 mm. With the via it is 0.1529 mm, as in KiCad 10.0.9.
+
 ### Input order
 
 We tried three other orders of the regions. On the top layer, 120 of 1,767 nets

@@ -124,9 +124,9 @@ def witness_count(kind, n):
         return n in (1, 2)
     if kind == "duplicate_footprints":
         return n == 2
-    if kind == "shorting_items":
+    if kind in ("shorting_items", "solder_mask_bridge"):
         return n in (2, 3)
-    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED):
+    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED, "silk_over_copper"):
         return n in (1, 2)
     return n == (2 if kind in bench.PAIR_TYPES else 1)
 
@@ -203,6 +203,7 @@ def unfiltered(report):
 
 # Keys to validate and the only labels allowed in a private failure report.
 UNCHECKED = {
+    "mask_faces_unchecked": "Unchecked mask faces",
     "sliver_layers_unchecked": "Unchecked sliver layers",
     "connection_width_unchecked": "Unchecked connection width",
     "zone_pairs_unchecked": "Unchecked zone pairs",

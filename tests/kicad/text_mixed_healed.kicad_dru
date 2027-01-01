@@ -1,0 +1,6 @@
+(version 1)
+(rule "Box weight" (condition "A.Type == 'Text Box'") (severity warning)
+ (constraint text_thickness (min 0.09mm)))
+(rule "No copper labels" (layer "F.Cu") (constraint disallow text))
+(rule "Label gap" (layer "F.Cu") (condition "B.Type == 'Text Box'") (severity error)
+ (constraint silk_clearance (min 0.2mm)))

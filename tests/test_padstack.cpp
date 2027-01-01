@@ -8,6 +8,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -87,6 +88,19 @@ std::size_t count(const DrcResult& r, const std::string& type) {
 
 }  // namespace
 
+TEST_CASE("A polygon lobe can split off or join a custom pad", "[padstack]") {
+    const auto path = std::filesystem::path(__FILE__).parent_path() / "kicad" / "pad_polygon_lobes.kicad_pcb";
+    const auto b = load_board(path);
+    REQUIRE(b.pads.size() == 2);
+    const auto result = run_drc(b, Rules{});
+    REQUIRE(count_by_type(result).at(vt::kPadstackInvalid) == 1);
+    for (const auto& v : result.violations) {
+        if (v.type != vt::kPadstackInvalid) continue;
+        REQUIRE(v.items.size() == 1);
+        CHECK(b.pads.at(static_cast<std::size_t>(v.items.front().index)).at.x == 5000000);
+    }
+}
+
 TEST_CASE("padstack: a sound pad of each kind has no finding", "[padstack]") {
     CHECK(found(pth("circle", "(drill 0.5)")).empty());
     CHECK(found(pth("rect", "(drill oval 0.7 0.4)")).empty());
@@ -99,6 +113,21 @@ TEST_CASE("padstack: a sound pad of each kind has no finding", "[padstack]") {
     CHECK(found(smd("rect", "(drill 0.5)")).empty());                 // and takes an SMD pad's drill away
     CHECK(found(custom("(gr_line (start 0 0) (end 1 0) (width 0.2))")).empty());
     CHECK(found(custom("")).empty());
+}
+
+TEST_CASE("padstack: the front layer overrides the radius of the uncut corners", "[padstack]") {
+    for (double ratio : {0.0, 0.0725, 0.25}) {
+        CAPTURE(ratio);
+        const std::string field = ratio == 0.25 ? "" : "(roundrect_rratio " + std::to_string(ratio) + ")";
+        const auto board = board_with(pth("rect", "(drill oval 1.2 1.3)",
+            "(padstack (mode front_inner_back) (layer F.Cu (shape roundrect) (size 0.7 1.2) " + field +
+            " (chamfer_ratio 0.2785) (chamfer top_right bottom_left)) (layer Inner (shape rect) (size 2 2))"
+            " (layer B.Cu (shape rect) (size 2 2)))"));
+        const Pad& p = board.pads.at(0);
+        CHECK(p.corner_ratio == ratio);
+        CHECK(p.copper_on(0).rratio == ratio);
+        CHECK(check_pad(p, 5000).found.size() == (ratio == 0.25 ? 1 : 0));
+    }
 }
 
 TEST_CASE("padstack: holes", "[padstack]") {
@@ -517,7 +546,7 @@ TEST_CASE("net ties: the finding, and copper that can't be checked", "[padstack]
     CHECK(unchecked(zone("(filled_areas_thickness no)")) == 0);
     Rules off;
     off.severities[vt::kShorting] = "ignore";
-    const DrcResult none = run_drc(board_with(tie_pads() + bar() + "(fp_text user \"X\" (at 0 0) (layer \"F.Cu\"))", kApart), off);
+    const DrcResult none = run_drc(board_with(tie_pads() + bar() + "(fp_text user \"X\" (at 6 0) (layer \"F.Cu\"))", kApart), off);
     CHECK(none.violations.empty());
     CHECK(none.net_ties_unchecked == 0);
 }

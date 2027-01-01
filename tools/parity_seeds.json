@@ -385,36 +385,6 @@
     "cause": "A pair on several layers has an error on one layer and a warning on a different one."
   },
   {
-    "seed": 104060953,
-    "date": "2026-12-25",
-    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual with the last colliding candidate."
-  },
-  {
-    "seed": 104063047,
-    "date": "2026-12-25",
-    "cause": "DRC_RTREE::QueryColliding drops small unfilled circles at m_DRCMaxClearance."
-  },
-  {
-    "seed": 104063240,
-    "date": "2026-12-25",
-    "cause": "Collide(SHAPE_RECT, SHAPE_CIRCLE) reports edge distance for an interior circle."
-  },
-  {
-    "seed": 104063293,
-    "date": "2026-12-27",
-    "cause": "On PR #49, a clearance rule in the Ubuntu package stores a zone outline hit before the keepout test reads it. The zone_query_track board keeps this case when the generator omits the zone."
-  },
-  {
-    "seed": 104063701,
-    "date": "2026-12-25",
-    "cause": "Board gr_* without explicit net stays on ORPHANED_ITEM and conflicts with no-net pads."
-  },
-  {
-    "seed": 104064827,
-    "date": "2026-12-25",
-    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual on an fp_arc overlapping an oval pad."
-  },
-  {
     "seed": 104060059,
     "date": "2026-12-25",
     "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
@@ -445,9 +415,29 @@
     "cause": "A grazing courtyard offset notch needs a smaller normal step in boundary_of."
   },
   {
+    "seed": 104060567,
+    "date": "2026-12-25",
+    "cause": "On a blind via KiCad reports a short on the inner layers and a clearance error on B.Cu."
+  },
+  {
     "seed": 104060702,
     "date": "2026-12-25",
     "cause": "A copper clearance on one layer does not hide a hole clearance on another layer."
+  },
+  {
+    "seed": 104060704,
+    "date": "2026-12-25",
+    "cause": "KiCad truncates the intersections of the polygon sides before it finds the nearest point on net-tie copper."
+  },
+  {
+    "seed": 104060753,
+    "date": "2026-12-25",
+    "cause": "KiCad can report a self-intersection with no item in the invalid_outline finding."
+  },
+  {
+    "seed": 104060953,
+    "date": "2026-12-25",
+    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual with the last colliding candidate."
   },
   {
     "seed": 104061006,
@@ -465,9 +455,24 @@
     "cause": "A rotated trapezoid pad puts its annular width at a 1 nm integer-polygon tie."
   },
   {
+    "seed": 104061684,
+    "date": "2026-12-25",
+    "cause": "The nearest point misses the front polygon by 1 nm. KiCad names the back polygon in the net-tie short."
+  },
+  {
+    "seed": 104061978,
+    "date": "2026-12-25",
+    "cause": "KiCad reports the first of two nearby arcs of one footprint, even when the other arc is closer."
+  },
+  {
     "seed": 104062042,
     "date": "2026-12-25",
     "cause": "A concave polygon courtyard offset notch needs a smaller normal step in boundary_of."
+  },
+  {
+    "seed": 104062232,
+    "date": "2026-12-25",
+    "cause": "KiCad measures the annular ring of a turned custom pad in board coordinates. The width is 99,999 nm."
   },
   {
     "seed": 104062284,
@@ -475,9 +480,19 @@
     "cause": "KiCad's arc-to-circle connectivity drops a clockwise arc's end near the via edge."
   },
   {
+    "seed": 104062360,
+    "date": "2026-12-25",
+    "cause": "The midpoint of the pads rounds up by half a nanometre. The net-tie short names the two pads."
+  },
+  {
     "seed": 104062447,
     "date": "2026-12-25",
     "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int, tying two endpoints 0.08 nm apart on opposite sides of .5."
+  },
+  {
+    "seed": 104062478,
+    "date": "2026-12-25",
+    "cause": "All vertices of an island lie on the boundary of a hole in a custom pad. KiCad counts one outline."
   },
   {
     "seed": 104062493,
@@ -485,9 +500,19 @@
     "cause": "KiCad tests arc hits at a neck with two signed turns. A turn past 180 degrees reverses the sweep."
   },
   {
+    "seed": 104062543,
+    "date": "2026-12-25",
+    "cause": "Two shorts on one unfilled net-tie polygon have different witnesses. Only one names the polygon."
+  },
+  {
     "seed": 104062562,
     "date": "2026-12-25",
     "cause": "KiCad tests an unflashed NPTH pad's bore against a via's hole."
+  },
+  {
+    "seed": 104062579,
+    "date": "2026-12-25",
+    "cause": "KiCad rounds each vertex of a turned net-tie polygon before it makes the copper outline."
   },
   {
     "seed": 104062741,
@@ -495,9 +520,34 @@
     "cause": "KiCad tests arc hits at a neck with two signed turns. A turn past 180 degrees reverses the sweep."
   },
   {
+    "seed": 104062984,
+    "date": "2026-12-25",
+    "cause": "KiCad projects the rounded midpoint onto a whole side of the net-tie outline."
+  },
+  {
+    "seed": 104063047,
+    "date": "2026-12-25",
+    "cause": "DRC_RTREE::QueryColliding drops small unfilled circles at m_DRCMaxClearance."
+  },
+  {
     "seed": 104063226,
     "date": "2026-12-25",
     "cause": "A layer-specific copper clearance rule does not hide a hole clearance on another layer."
+  },
+  {
+    "seed": 104063240,
+    "date": "2026-12-25",
+    "cause": "Collide(SHAPE_RECT, SHAPE_CIRCLE) reports edge distance for an interior circle."
+  },
+  {
+    "seed": 104063258,
+    "date": "2026-12-25",
+    "cause": "KiCad uses the integer distance to a sloping back-layer polygon when it selects the items in a net-tie short."
+  },
+  {
+    "seed": 104063293,
+    "date": "2026-12-27",
+    "cause": "On PR #49, a clearance rule in the Ubuntu package stores a zone outline hit before the keepout test reads it. The zone_query_track board keeps this case when the generator omits the zone."
   },
   {
     "seed": 104063396,
@@ -510,6 +560,11 @@
     "cause": "KiCad tests the corner arcs of a filled round rectangle against a straight edge. The chords give an extra edge finding at a 1 nm overlap."
   },
   {
+    "seed": 104063701,
+    "date": "2026-12-25",
+    "cause": "Board gr_* without explicit net stays on ORPHANED_ITEM and conflicts with no-net pads."
+  },
+  {
     "seed": 104063746,
     "date": "2026-12-27",
     "cause": "One graphic can reach both ends of a track. KiCad counts only the end nearer to the graphic's position. See graphic_routes."
@@ -520,9 +575,19 @@
     "cause": "KiCad connectivity checks asymmetric arc-to-arc collision in both operand orders."
   },
   {
+    "seed": 104063947,
+    "date": "2026-12-25",
+    "cause": "A buried via shorts on an inner layer. Its exposed hole also fails clearance on another layer."
+  },
+  {
     "seed": 104064211,
     "date": "2026-12-25",
     "cause": "KiCad getMinDist truncates VECTOR2I::Distance to int when a short track connects a pad and an arc."
+  },
+  {
+    "seed": 104064263,
+    "date": "2026-12-25",
+    "cause": "KiCad checks the position of a finding with no item when the outline exclusion has two null UUIDs."
   },
   {
     "seed": 104064375,
@@ -535,9 +600,19 @@
     "cause": "KiCad measures an arc to a circle's circumference, not its interior."
   },
   {
+    "seed": 104064827,
+    "date": "2026-12-25",
+    "cause": "SHAPE_ARC::Collide(SEG) overwrites actual on an fp_arc overlapping an oval pad."
+  },
+  {
     "seed": 104064934,
     "date": "2026-12-25",
     "cause": "KiCad rounds the nearest points of a buried via and a circular cutout before it tests the edge clearance. See round_edge_via."
+  },
+  {
+    "seed": 104064958,
+    "date": "2026-12-25",
+    "cause": "KiCad measures the annular ring of a turned trapezoid in board coordinates. The width is 249,999 nm."
   },
   {
     "seed": 104070195,
@@ -563,81 +638,6 @@
     "seed": 104072316,
     "date": "2026-12-27",
     "cause": "KiCad's connectivity R-tree indexes a rounded rectangle using its rectangle corners plus half stroke width before CalcArcCenter shifts corner arcs."
-  },
-  {
-    "seed": 104060567,
-    "date": "2026-12-25",
-    "cause": "On a blind via KiCad reports a short on the inner layers and a clearance error on B.Cu."
-  },
-  {
-    "seed": 104060704,
-    "date": "2026-12-25",
-    "cause": "KiCad truncates the intersections of the polygon sides before it finds the nearest point on net-tie copper."
-  },
-  {
-    "seed": 104060753,
-    "date": "2026-12-25",
-    "cause": "KiCad can report a self-intersection with no item in the invalid_outline finding."
-  },
-  {
-    "seed": 104061684,
-    "date": "2026-12-25",
-    "cause": "The nearest point misses the front polygon by 1 nm. KiCad names the back polygon in the net-tie short."
-  },
-  {
-    "seed": 104061978,
-    "date": "2026-12-25",
-    "cause": "KiCad reports the first of two nearby arcs of one footprint, even when the other arc is closer."
-  },
-  {
-    "seed": 104062232,
-    "date": "2026-12-25",
-    "cause": "KiCad measures the annular ring of a turned custom pad in board coordinates. The width is 99,999 nm."
-  },
-  {
-    "seed": 104062360,
-    "date": "2026-12-25",
-    "cause": "The midpoint of the pads rounds up by half a nanometre. The net-tie short names the two pads."
-  },
-  {
-    "seed": 104062478,
-    "date": "2026-12-25",
-    "cause": "All vertices of an island lie on the boundary of a hole in a custom pad. KiCad counts one outline."
-  },
-  {
-    "seed": 104062543,
-    "date": "2026-12-25",
-    "cause": "Two shorts on one unfilled net-tie polygon have different witnesses. Only one names the polygon."
-  },
-  {
-    "seed": 104062579,
-    "date": "2026-12-25",
-    "cause": "KiCad rounds each vertex of a turned net-tie polygon before it makes the copper outline."
-  },
-  {
-    "seed": 104062984,
-    "date": "2026-12-25",
-    "cause": "KiCad projects the rounded midpoint onto a whole side of the net-tie outline."
-  },
-  {
-    "seed": 104063258,
-    "date": "2026-12-25",
-    "cause": "KiCad uses the integer distance to a sloping back-layer polygon when it selects the items in a net-tie short."
-  },
-  {
-    "seed": 104063947,
-    "date": "2026-12-25",
-    "cause": "A buried via shorts on an inner layer. Its exposed hole also fails clearance on another layer."
-  },
-  {
-    "seed": 104064263,
-    "date": "2026-12-25",
-    "cause": "KiCad checks the position of a finding with no item when the outline exclusion has two null UUIDs."
-  },
-  {
-    "seed": 104064958,
-    "date": "2026-12-25",
-    "cause": "KiCad measures the annular ring of a turned trapezoid in board coordinates. The width is 249,999 nm."
   },
   {
     "seed": 104075323,
@@ -720,6 +720,11 @@
     "cause": "A partial arc is near a round cutout. KiCad finds no creepage path from the outer circle or either end cap. The old checker marked the check incomplete. See creep_kicad_arcs."
   },
   {
+    "seed": 104083274,
+    "date": "2026-12-29",
+    "cause": "SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins, shifting the net-tie test point outside the pad. See graphic_tie_positions."
+  },
+  {
     "seed": 104084135,
     "date": "2026-12-29",
     "cause": "Rotated zero-height stroked fp_rect still emits its stroke segments as copper geometry. See graphic_tie_positions."
@@ -728,11 +733,6 @@
     "seed": 104084320,
     "date": "2026-12-29",
     "cause": "Partial arc track near a round cutout produces no KiCad BE_SHAPE_CIRCLE creepage path when outer circle and end caps yield none. See creep_kicad_arcs."
-  },
-  {
-    "seed": 104083274,
-    "date": "2026-12-29",
-    "cause": "SHAPE_ARC::NearestPoints(SEG) swaps aPtA/aPtB when the rect edge interior nearest the arc centre wins, shifting the net-tie test point outside the pad. See graphic_tie_positions."
   },
   {
     "seed": 104084936,
@@ -795,6 +795,11 @@
     "cause": "KiCad indexes the inner rectangle and each stroke separately. The rectangle admits a ring-to-hole check. See ring_pad_search."
   },
   {
+    "seed": 104090390,
+    "date": "2026-12-31",
+    "cause": "A DRC_WARNING marker displays empty text. Its pen still contributes to the missing outline marker. See outline_variables."
+  },
+  {
     "seed": 104090601,
     "date": "2026-12-31",
     "cause": "KiCad exchanges the arc ends and calculates a new midpoint. D64 has one sliver on each inner layer. See sliver_pad_arcs."
@@ -833,11 +838,6 @@
     "seed": 104094224,
     "date": "2026-12-31",
     "cause": "The cuts in the pad outline add vertices before rotation. D101 has one sliver on F.Cu. See sliver_pad_holes."
-  },
-  {
-    "seed": 104090390,
-    "date": "2026-12-31",
-    "cause": "A DRC_WARNING marker displays empty text. Its pen still contributes to the missing outline marker. See outline_variables."
   },
   {
     "seed": 104097207,
@@ -1030,9 +1030,309 @@
     "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D106 near curved walls. See creep_groove_custom."
   },
   {
+    "seed": 2027020130,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027020179,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027020607,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027020714,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027020784,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027021014,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027021082,
+    "date": "2027-01-01",
+    "cause": "The nominal pad box limits the mask search even when a backdrill reaches the opening. See mask_bored_pad."
+  },
+  {
+    "seed": 2027021087,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027021098,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027021119,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027021127,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027021220,
+    "date": "2027-01-01",
+    "cause": "Only the primary drill of a tented via is exposed on the tertiary drill layer. See mask_tertiary_via."
+  },
+  {
+    "seed": 2027021352,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027021525,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027021590,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027021671,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027021692,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027021733,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027021803,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027021867,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027021986,
+    "date": "2027-01-01",
+    "cause": "KiCad orders the corners of a custom pad rectangle before the union and rotation. See connection_rect_rotated."
+  },
+  {
+    "seed": 2027022091,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027022271,
+    "date": "2027-01-01",
+    "cause": "KiCad indexes board edges before footprint edges when it selects a curve that clips a silk label. See silk_curve_footprint."
+  },
+  {
+    "seed": 2027022374,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027022453,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027022543,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027022561,
+    "date": "2027-01-01",
+    "cause": "A fully backdrilled microvia still extends the net box for creepage. See creep_bored_box."
+  },
+  {
+    "seed": 2027022569,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027022620,
+    "date": "2027-01-01",
+    "cause": "The nearest point to a silk label is on the horizontal link to a cutout. No edge passes KiCad’s hit test there. See silk_cutout_link."
+  },
+  {
+    "seed": 2027022639,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027022811,
+    "date": "2027-01-01",
+    "cause": "KiCad indexes board edges before footprint edges when it selects a curve that clips a silk label. See silk_curve_footprint."
+  },
+  {
+    "seed": 2027022856,
+    "date": "2027-01-01",
+    "cause": "The aligned dimension sets the bounds of a board without edges. KiCad regenerates its label and includes the extension lines. See outline_dimension_label."
+  },
+  {
+    "seed": 2027022968,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027023026,
+    "date": "2027-01-01",
+    "cause": "An unflashed plated hole is a segment even for a round drill. Its path to an overlapping track is 0 mm. See creep_unflashed_hole."
+  },
+  {
+    "seed": 2027023027,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027023068,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027023127,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027023173,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027023193,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027023200,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027023206,
+    "date": "2027-01-01",
+    "cause": "The nominal pad box limits the mask search even when a backdrill reaches the opening. See mask_bored_pad."
+  },
+  {
+    "seed": 2027023316,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027023473,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027023649,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027023800,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027024132,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027024143,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027024447,
+    "date": "2027-01-01",
+    "cause": "Only the primary drill of a tented via is exposed on the tertiary drill layer. See mask_tertiary_via."
+  },
+  {
+    "seed": 2027024567,
+    "date": "2027-01-01",
+    "cause": "KiCad indexes board edges before footprint edges when it selects a curve that clips a silk label. See silk_curve_footprint."
+  },
+  {
+    "seed": 2027024571,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027024615,
+    "date": "2027-01-01",
+    "cause": "The front padstack entry sets the radius of uncut corners. The slot leaves copper with that radius. See padstack_front_radius."
+  },
+  {
+    "seed": 2027024661,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027024760,
+    "date": "2027-01-01",
+    "cause": "The aligned dimension sets the bounds of a board without edges. KiCad regenerates its label and includes the extension lines. See outline_dimension_label."
+  },
+  {
+    "seed": 2027024907,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027024915,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the entire curve at the first chord within the copper edge search. See silk_curve_order."
+  },
+  {
+    "seed": 2027024916,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027024920,
+    "date": "2027-01-01",
+    "cause": "With a minimum groove width, KiCad tests a copper arc against its own circle and end caps near a curved wall. See creep_groove_arc_wall."
+  },
+  {
+    "seed": 2027024951,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027026003,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
     "seed": 2027026818,
     "date": "2027-01-01",
-    "cause": "KiCad rejects the nearest end of a copper arc when the angle sum rounds down. The geometric gap to the round pad gave an extra clearance finding. See arc_circle_ends."
+    "cause": "KiCad rejects the nearest end of a copper arc when the angle sum rounds down. The geometric gap to the round pad gave an extra clearance finding. See arc_circle_ends and arc_pad_slice."
+  },
+  {
+    "seed": 2027028971,
+    "date": "2027-01-01",
+    "cause": "Only the primary drill of a tented via is exposed on the tertiary drill layer. See mask_tertiary_via."
   },
   {
     "seed": 2027029362,
@@ -1045,9 +1345,69 @@
     "cause": "The inner annular width rule also checks the padstack entry on disabled In7.Cu. HyperDRC lost the layer identity and missed a 0.0699 mm ring. See annular_disabled."
   },
   {
+    "seed": 2027031050,
+    "date": "2027-01-01",
+    "cause": "A via from F.Cu to disabled In7.Cu cannot bridge a back mask opening on a two-layer board. See mask_disabled_via."
+  },
+  {
+    "seed": 2027031441,
+    "date": "2027-01-01",
+    "cause": "After a failed outline build, KiCad searches only outer contours for the edge between letters. See silk_unjoined_cutout."
+  },
+  {
+    "seed": 2027032234,
+    "date": "2027-01-01",
+    "cause": "KiCad evaluates the inner-layer annular width rule on a disabled padstack layer. See annular_disabled_layer."
+  },
+  {
+    "seed": 2027032581,
+    "date": "2027-01-01",
+    "cause": "KiCad keeps the corner arcs of an unfilled rounded rectangle in the mask union unless only a chord remains. See silk_mask_round_rect."
+  },
+  {
+    "seed": 2027033479,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027033481,
+    "date": "2027-01-01",
+    "cause": "A distant via on the same net changes the scan lines at a narrow track joint. See connection_scanline_via."
+  },
+  {
+    "seed": 2027033801,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027034010,
+    "date": "2027-01-01",
+    "cause": "The first of two leftmost vertices sets the bridge height in a custom pad with intersecting rings. See connection_ring_bridge."
+  },
+  {
+    "seed": 2027034603,
+    "date": "2027-01-01",
+    "cause": "With no free cell, the generator placed a narrow bore beside an unrelated track. See bore_tertiary_ring for the original incomplete check."
+  },
+  {
+    "seed": 2027036045,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the entire curve at the first chord within the copper edge search. See silk_curve_order."
+  },
+  {
     "seed": 2027036206,
     "date": "2027-01-01",
     "cause": "A distant arc adds scan lines to the copper union of its net on F.Cu. Without them HyperDRC reported an extra 0.2000 mm neck at a track joint. See connection_scanline."
+  },
+  {
+    "seed": 2027036868,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027038880,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
   },
   {
     "seed": 2027038988,
@@ -1075,9 +1435,99 @@
     "cause": "The last arc candidate on a rounded pad side leaves 0.0708 mm of clearance. The nearest candidate gave a short. See arc_pad_stroke."
   },
   {
+    "seed": 2027039762,
+    "date": "2027-01-01",
+    "cause": "KiCad keeps the corner arcs of an unfilled rounded rectangle in the mask union unless only a chord remains. See silk_mask_round_rect."
+  },
+  {
     "seed": 2027039990,
     "date": "2027-01-01",
     "cause": "The backdrilled pad extends the bounds of the unassigned net even after it loses all its copper. This permits a 0.5137 mm creepage path. See creep_bored_pad."
+  },
+  {
+    "seed": 2027040106,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the project chord error to find the nearest cutout edge between two letters. See silk_arc_chord."
+  },
+  {
+    "seed": 2027040140,
+    "date": "2027-01-01",
+    "cause": "A filled polygon and a stroke leave a separate lobe after KiCad simplifies the primitives of a custom pad. See pad_polygon_lobes."
+  },
+  {
+    "seed": 2027040222,
+    "date": "2027-01-01",
+    "cause": "KiCad indexes board edges before footprint edges when it selects a curve that clips a silk label. See silk_curve_footprint."
+  },
+  {
+    "seed": 2027040862,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027040953,
+    "date": "2027-01-01",
+    "cause": "KiCad searches the expanded boxes of custom pad parts before it tests the arc polygon at a narrow connection. See neck_custom_arc."
+  },
+  {
+    "seed": 2027041035,
+    "date": "2027-01-01",
+    "cause": "KiCad checks the border and glyphs of a turned text box on disabled copper. See disabled_turned_box."
+  },
+  {
+    "seed": 2027041061,
+    "date": "2027-01-01",
+    "cause": "The outline builder and collision test place a rotated arc end 2 nm apart. The gap exceeds the chaining limit only in the outline builder. See silk_arc_gap."
+  },
+  {
+    "seed": 2027041399,
+    "date": "2027-01-01",
+    "cause": "The polygon union of a custom pad joins a lobe to the other primitives before KiCad adds the anchor. See pad_polygon_lobes."
+  },
+  {
+    "seed": 2027041912,
+    "date": "2027-01-01",
+    "cause": "The search box of a backdrilled pad stops 1 nm before the mask opening. Only via boxes get the extra nanometre. See mask_pad_box."
+  },
+  {
+    "seed": 2027042116,
+    "date": "2027-01-01",
+    "cause": "Copper text can identify a narrow connection between tracks. KiCad tests the point against the rotated text bounds. See neck_copper_text."
+  },
+  {
+    "seed": 2027042205,
+    "date": "2027-01-01",
+    "cause": "KiCad keeps the footprint cutout when it joins a gap of 5 um in another contour. See silk_joined_hole."
+  },
+  {
+    "seed": 2027042314,
+    "date": "2027-01-01",
+    "cause": "KiCad keeps the corner arcs of an unfilled rounded rectangle in the mask union unless only a chord remains. See silk_mask_round_rect."
+  },
+  {
+    "seed": 2027042956,
+    "date": "2027-01-01",
+    "cause": "The board polygon and outline check use different chord errors. Only the board polygon fails to join the cutout. See silk_arc_build."
+  },
+  {
+    "seed": 2027043171,
+    "date": "2027-01-01",
+    "cause": "KiCad draws a retained via end beyond the layers in the copper search tree. See neck_disabled_via."
+  },
+  {
+    "seed": 2027043475,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027043932,
+    "date": "2027-01-01",
+    "cause": "A corner of the outside polygon around a via extends past a zone edge. The enclosedByArea clearance rule does not apply. See area_via_corner."
+  },
+  {
+    "seed": 2027044715,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
   },
   {
     "seed": 2027045308,
@@ -1085,8 +1535,23 @@
     "cause": "KiCad truncates the radius of the other arc before it rounds the gap at each track end. The start touches at 160000 nm. See dangling_arc_radius."
   },
   {
+    "seed": 2027045556,
+    "date": "2027-01-01",
+    "cause": "KiCad indexes board edges before footprint edges when it selects a curve that clips a silk label. See silk_curve_footprint."
+  },
+  {
     "seed": 2027046725,
     "date": "2027-01-01",
     "cause": "KiCad rotates both ends of the diameter of a custom pad ring before it calculates the centre. The paste margin leaves 2 nm. See pad_ring_paste."
+  },
+  {
+    "seed": 2027046963,
+    "date": "2027-01-01",
+    "cause": "KiCad uses the displayed stroke text bounds for the missing outline marker. See outline_markup."
+  },
+  {
+    "seed": 2027047336,
+    "date": "2027-01-01",
+    "cause": "KiCad keeps the corner arcs of an unfilled rounded rectangle in the mask union unless only a chord remains. See silk_mask_round_rect."
   }
 ]

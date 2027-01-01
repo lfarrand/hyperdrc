@@ -692,6 +692,7 @@ const std::string& Rules::severity(const std::string& type) const {
     static const std::set<std::string, std::less<>> kWarnings = {
         "track_dangling", "via_dangling", "isolated_copper", "missing_tuning_profile",
         "connection_width", "copper_sliver",
+        "silk_overlap", "silk_edge_clearance", "silk_over_copper",
         "hole_to_hole", "holes_co_located", "padstack", "text_height", "text_thickness",
         "mirrored_text_on_front_layer", "nonmirrored_text_on_back_layer",
         "duplicate_footprints", "missing_footprint", "extra_footprint", "net_conflict",

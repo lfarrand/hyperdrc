@@ -403,3 +403,29 @@ TEST_CASE("an assertion rule doesn't change the other checks", "[drc][assertion]
     CHECK(uuid(b, both.violations[0].items[0]) == "b");
     CHECK(both.violations[1].type == "clearance");
 }
+
+TEST_CASE("assertions remain partial on drawings on undeclared user layers", "[drc][assertion]") {
+    for (const std::string layer : {"Eco1.User", "Cmts.User", "User.1"}) {
+        const std::string rule = "(rule user (condition \"A.Type == 'Graphic' && A.Layer == '" + layer +
+                                 "'\") (constraint assertion \"1 == 2\"))";
+        Rules rules;
+        rules.custom = std::make_shared<RuleFile>(parse_rule_file("(version 1)" + rule, {}));
+        REQUIRE(rules.custom->errors.empty());
+        const auto what = (reads::kAll & ~reads::kMaskRuleGraphics) | rule_reads(*rules.custom);
+        for (bool footprint : {false, true}) {
+            for (bool local : {false, true}) {
+                CAPTURE(layer, footprint, local);
+                std::string line = footprint ? "(fp_line" : "(gr_line";
+                line += " (start 1 1) (end 2 2) (stroke (width 0.1) (type solid)) (layer \"" + layer + "\")";
+                if (local) line += " (solder_mask_margin 0.1)";
+                line += ")";
+                if (footprint) line = "(footprint X (layer F.Cu) (at 0 0) " + line + ")";
+                const Board b = read_board("(kicad_pcb (layers (0 F.Cu signal) (2 B.Cu signal)) " + line + ")", nullptr, 0, what);
+                const auto result = run_drc(b, rules);
+                REQUIRE(result.partial_rules.size() == 1);
+                CHECK_THAT(result.partial_rules.front().second, ContainsSubstring("Graphic"));
+                CHECK_FALSE(custom_rules_complete(rules, &result));
+            }
+        }
+    }
+}

@@ -12,6 +12,7 @@
 #include "hd/board.hpp"
 #include "hd/creepage.hpp"
 #include "kicad_groove.hpp"
+#include "hd/drc.hpp"
 
 namespace hd {
 
@@ -32,6 +33,7 @@ struct CreepBody {
     // Outline pieces that didn't join up into loops (an open outline): the body is then
     // unbounded, which can only shorten paths.
     int open_pieces = 0;
+    bool wide_join = false;  // Silk joined a gap larger than the creepage tolerance.
     std::string groove_unchecked;  // physical model, reason if a profile cannot be measured
     // Outline loops that cross or touch an outer board outline (malformed outline).
     int malformed_outlines = 0;
@@ -39,7 +41,13 @@ struct CreepBody {
     std::vector<creep::kicad::EdgeLoop> kicad_loops;
 };
 
-CreepBody creep_body(const Board& b, double max_error, bool kicad_loops = false, bool physical_grooves = false);
+struct BodyOptions {
+    bool kicad_loops = false;
+    bool physical_grooves = false;
+    bool silk = false;  // Use the board polygon's chord error on both sides of the edge.
+};
+
+CreepBody creep_body(const Board& b, double max_error, BodyOptions options = {});
 
 // Join overlapping polygonal cutouts for the physical model. Return the
 // number of groups that cannot be represented by simple obstacles.
@@ -51,6 +59,9 @@ creep::kicad::GrooveBoard groove_board(const Board& b, CreepBody& body, double m
 
 // Index of the innermost outline around p, or body.outlines.size() outside all boards.
 std::size_t outline_around(const CreepBody& body, Vec p);
+
+// KiCad keeps each copper arc as one shape, including the rim of a circle.
+creep::Piece kicad_arc_piece(const Board& b, ItemRef ref, const CoreShape& s);
 
 // Copper as engine pieces on `face`: a point or segment core with its radius is a capsule, an
 // arc a run of capsules over its chords (grown by their sagitta), a polygon one piece per

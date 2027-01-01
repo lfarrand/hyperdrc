@@ -809,6 +809,22 @@ TEST_CASE("groove: from copper to an arc of the edge", "[creepage][kicad][groove
         for (Vec* v : {&a.c, &a.p0, &a.p1}) v->x += 4 * MM;
         return a;
     };
+    // The round wall test connects the opposite end caps of the copper
+    // semicircle. A shorter search reaches neither of them.
+    const auto copper = arc(MM, -90, 90, 0.2 * MM);
+    CHECK(arc_hole(copper, 1.8 * MM - 1).empty());
+    const auto caps = arc_hole(copper, 1.8 * MM);
+    REQUIRE(caps.size() == 2);
+    for (const auto& pc : caps) {
+        CHECK(pc.weight == 1.8 * MM);
+        CHECK(near(pc.a1, pc.a2 * -1));
+    }
+    // Both cap connections lie outside the far half of the wall.
+    // KiCad keeps the two steps to the wall's endpoints instead.
+    const auto ends = arc_rim(copper, at4(-90, 90), 10 * MM);
+    REQUIRE(ends.size() == 2);
+    for (const auto& pc : ends) CHECK(std::abs(pc.weight - (std::sqrt(17.0) - 1.1) * MM) < 2);
+    CHECK(arc_rim(copper, at4(90, 270), 10 * MM).size() == 2);
     // A circle of 0.5: tangents of sqrt(16 - 1) - 0.5.
     const Circle c{{0, 0}, 0.5 * MM};
     auto r = circle_rim(c, at4(90, 270), 10 * MM);

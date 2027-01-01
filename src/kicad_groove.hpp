@@ -85,8 +85,6 @@ public:
     // KiCad's distance from conductor a to conductor b, no longer than `target`.
     Result shortest(std::size_t a, std::size_t b, double target);
 
-    // Copper arcs near a round wall: see creep::Network::kicad_unreached.
-    std::size_t unreached() const;
     // Searches for which KiCad's Linux and macOS builds do not agree (GrooveSquare). The shorter
     // distance is the answer.
     std::size_t unsettled() const;

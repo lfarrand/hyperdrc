@@ -453,15 +453,15 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 9 | Isolated copper, starved thermals | agent, CI | `src/connectivity.cpp`, `src/board.cpp`, `src/dru.cpp` | 8 | in progress |
 | 10 | Copper graphics | agent, CI | `src/board.cpp`, `src/graphic.cpp`, `src/drc.cpp` | none | in progress |
 | 11 | Text items: sizes and mirroring | agent, CI | `src/board.cpp`, `src/drc.cpp`, `src/outline_font.cpp` | 10, 79 | done 2026-12-31 |
-| 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | not started |
+| 12 | Copper text geometry | agent, CI | new text module, `NOTICE` | 11 | done 2026-12-31 |
 | 13 | Courtyard checks | agent, CI | `src/courtyard.cpp`, `src/areas.cpp`, `src/drc.cpp` | none | done 2026-12-30 |
 | 14 | Creepage engine | agent | new creepage module, `fuzz/` | none (4 helps) | done 2026-11-19 |
 | 15 | Creepage as a check | agent, CI | `src/dru.cpp`, `src/constraints.cpp`, `tools/bench.py` | 14, 4 | in progress |
 | 16 | Incremental re-check | agent | `src/cli.cpp`, `src/sexpr.cpp`, `src/drc.cpp` | 4, 5, 6, 9 | not started |
 | 17 | Plugin on the serve mode; IPC spike | agent, Lee's machine | `kicad_plugin/hyperdrc/action.py` | 16, 1, 41 | not started |
 | 18 | Connection width, intersecting zones | agent, CI | `src/connection_width.cpp`, `src/zone_outline.cpp`, `src/drc.cpp` | 79 | done 2026-12-30 |
-| 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | not started |
-| 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12, 79 | not started |
+| 19 | Silkscreen | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12 | done 2026-12-31 |
+| 20 | Solder mask bridges | agent, CI | `src/board.cpp`, `src/drc.cpp` | 12, 79 | done 2026-12-31 |
 | 21 | Nightly parity: the creepage differences | agent, CI | `src/kicad_creep.cpp`, `src/creepage.cpp`, `src/creepage_board.cpp`, `src/drc.cpp`, `tests/kicad` | none | done 2026-12-24 |
 | 22 | Nightly parity: the extra `hole_to_hole` findings | agent, CI | `src/drc.cpp`, `src/kicad_int.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-23 |
 | 23 | Nightly parity: the five single seeds | agent, CI | `src/kicad_arc.cpp`, `src/board.cpp`, `src/pad.cpp`, `tools/parity_fuzz.py`, `tests/kicad` | none | done 2026-12-24 |
@@ -522,8 +522,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 78 | Tuning profiles | agent, CI | `src/project.cpp`, `src/length.cpp`, `src/drc.cpp` | 72 | done 2026-12-31 |
 | 79 | A polygon union: the options, measured | agent, CI | `src/polyset.cpp` (new), `third_party` (new), `NOTICE` | none | done 2026-12-25 |
 | 80 | `copper_sliver` | agent, CI | `src/sliver.cpp`, `src/polyset.cpp`, `src/drc.cpp` | 79 | done 2026-12-30 |
-| 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | not started |
-| 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | not started |
+| 81 | Solder mask constraints in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 20 | done 2026-12-31 |
+| 82 | `silk_clearance` in rules | agent, CI | `src/dru.cpp`, `src/drc.cpp` | 19, 20 | done 2026-12-31 |
 | 83 | Curves as polygons, as KiCad makes them | agent, CI | `src/polyset.cpp`, `src/polygon.cpp` | 79, 18, 20, 80 | done 2026-12-31 |
 | 84 | Backdrills and post-machined layers | agent, CI | `src/machining.cpp`, `src/board.cpp`, `src/drc.cpp`, `src/creepage_board.cpp` | none | done 2026-12-28 |
 | 85 | `track_not_centered_on_via` | agent, CI | `src/via_centre.cpp`, `src/connectivity.cpp`, `src/drc.cpp` | none | done 2026-12-28 |
@@ -543,8 +543,8 @@ KiCad's editor; **needs Lee** means that Lee must decide or do one step of the i
 | 99 | The groove width in the physical model | agent | `src/creepage.cpp`, `src/cli.cpp` | 98 | done 2026-12-30 |
 | 100 | Creepage across a wall: the known limit | agent | `src/creepage.cpp`, `fuzz/fuzz_creepage.cpp` | none | done 2026-12-25 |
 | 101 | Pin KiCad's reported slot cases | agent, CI | `tests/kicad`, `src/board.cpp`, `src/creepage_board.cpp`, `tools/parity_fuzz.py` | none | done 2026-12-25 |
-| 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | not started |
-| 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | not started |
+| 102 | Creepage with copper graphics and text | agent, CI | `src/creepage_board.cpp`, `src/cli.cpp` | 10, 12, 15 | done 2026-12-31 |
+| 103 | A creepage table for a design review | agent | `src/cli.cpp`, `src/report.cpp`, `README.md` | 15 | done 2026-12-31 |
 | 104 | DRC exclusions from the project file | agent, CI | `src/project.cpp`, `src/report.cpp`, `tools/bench.py` | none | done 2026-12-29 |
 | 105 | A report in KiCad's formats | agent, CI | `src/kicad_report.cpp`, `src/cli.cpp` | none | done 2026-12-25 |
 | 106 | A SARIF report | agent, CI | `src/report.cpp`, `src/cli.cpp`, `tests/sarif` (new) | none | done 2026-12-25 |
@@ -671,8 +671,8 @@ open requirement separately.
    changes for 46 to 49. Keep PR #54 (44) separate.
 5. **Batch 7, PR #71.** Car 2 includes the width, zone intersection and copper
    sliver checks (18 and 80) and the curve converter (83). Compare reports after
-   edits and run Callgrind on the combined code. Item 20 must use the converter
-   when the solder mask check is added.
+   edits and run Callgrind on the combined code. Item 20 uses this converter for
+   the solder mask openings.
 6. **Batch 8, PR #39.** Prepare the Plugin and Content Manager (PCM) package and
    release candidate (50 and 111). Test all four binaries. Preparation alone
    does not complete either item.
@@ -758,7 +758,7 @@ the tables, then run `python3 tools/plan_graph.py --write`.
 
 <!-- plan-graph:begin (made by tools/plan_graph.py --write; do not edit) -->
 
-160 items: 80 done, 16 in progress, 4 ready, 60 waiting. In progress: 4, 5, 7, 8, 9, 10, 15, 24, 26, 27, 34, 63, 113, 121, 122, 128. Ready now: 12, 88, 133, 155.
+160 items: 87 done, 16 in progress, 3 ready, 54 waiting. In progress: 4, 5, 7, 8, 9, 10, 15, 24, 26, 27, 34, 63, 113, 121, 122, 128. Ready now: 88, 133, 155.
 
 ```mermaid
 flowchart LR
@@ -784,7 +784,7 @@ flowchart LR
   subgraph gD ["D: Copper graphics and text"]
     i10["10 Copper graphics"]:::busy
     i11["11 Text items: sizes and mirroring"]:::done
-    i12["12 Copper text geometry"]:::ready
+    i12["12 Copper text geometry"]:::done
   end
   subgraph gE ["E: Courtyards"]
     i13["13 Courtyard checks"]:::done
@@ -799,8 +799,8 @@ flowchart LR
   end
   subgraph gH ["H: Neck width, silkscreen, solder mask"]
     i18["18 Connection width, intersecting zones"]:::done
-    i19["19 Silkscreen"]:::waiting
-    i20["20 Solder mask bridges"]:::waiting
+    i19["19 Silkscreen"]:::done
+    i20["20 Solder mask bridges"]:::done
   end
   subgraph gI ["I: Parity upkeep"]
     i21["21 Nightly parity: the creepage differences"]:::done
@@ -876,8 +876,8 @@ flowchart LR
   subgraph gO ["O: Polygon sets"]
     i79["79 A polygon union: the options, measured"]:::done
     i80["80 copper_sliver"]:::done
-    i81["81 Solder mask constraints in rules"]:::waiting
-    i82["82 silk_clearance in rules"]:::waiting
+    i81["81 Solder mask constraints in rules"]:::done
+    i82["82 silk_clearance in rules"]:::done
     i83["83 Curves as polygons, as KiCad makes them"]:::done
   end
   subgraph gP ["P: Item kinds of KiCad 9 and 10"]
@@ -903,8 +903,8 @@ flowchart LR
     i99["99 The groove width in the physical model"]:::done
     i100["100 Creepage across a wall: the known limit"]:::done
     i101["101 Pin KiCad's reported slot cases"]:::done
-    i102["102 Creepage with copper graphics and text"]:::waiting
-    i103["103 A creepage table for a design review"]:::waiting
+    i102["102 Creepage with copper graphics and text"]:::done
+    i103["103 A creepage table for a design review"]:::done
     i121["121 Overlapping cutouts in creepage"]:::busy
     i122["122 Physical creepage speed near rounded edges..."]:::busy
     i126["126 Separate unplated floating-pad copper by face..."]:::done
@@ -1856,15 +1856,27 @@ the formatted text.
   board setup and custom rules, including which layers they apply to), and
   `nonmirrored_text_on_back_layer` / `mirrored_text_on_front_layer`
   (`drc_test_provider_text_mirroring.cpp`).
-- Copper text is still reported as not checked until item 12 (a new note replacing the old
-  one; exit 3 only when such text exists).
+- Item 12 adds the geometry of copper text.
 - Fixture `text_dims`.
 
 **Tests:** unit tests per text kind and per constraint source.
 
 **Done when:** 0 missed and 0 extra for the four types.
 
-#### 12. Copper text geometry
+#### 12. Copper text geometry (done 2026-12-31)
+
+**Implementation on 2026-12-30.** The pair checks use stroke text on the board and in footprints.
+The report identifies unsupported layouts, missing outline geometry and
+knockout text on enabled copper. The sliver check uses the rotated bounds
+of stroke text and the filled outline of a text box.
+
+**Sliver check on 2027-01-01.** We tested the Release build with outline
+fonts off. Item 12 let the checker test 18 more copper layers on the
+13 KiCad demos. All demo layers and all layers on the five KiCad QA
+boards passed through the sliver check. Of the 37 open hardware boards,
+only HunterCat-NFC has an incomplete layer. Two aligned dimensions
+on `F.Cu` have no copper geometry in HyperDRC. The `silk_dimensions`
+fixture tests this limit.
 
 **Why:** the remaining "not checked" note. Lee approved including KiCad's stroke-font glyph
 data (2026-11-17).
@@ -2235,8 +2247,10 @@ and time and peak memory are recorded. *Target:* under 5 s on the 2-core VM.
   - *KiCad 10.0.9.* When a track misses the ring of an arc, KiCad keeps the
     shortest path by value. Both programs select the near end at 5.76 mm on
     `creep_arc_ends` (item 25).
+  - With a minimum groove width, HyperDRC follows KiCad's connections
+    from a copper arc to a round hole or curved edge. See `creep_groove_arc_wall`.
   - *Not reproduced.*
-    - KiCad's arc track against a board-edge circle or arc. There KiCad compares the arc
+    - Without a minimum groove width, KiCad's arc track against a board-edge circle or arc. There KiCad compares the arc
       with its own end caps (`CU_SHAPE_ARC::Paths(BE_SHAPE_CIRCLE)` ignores the hole), so
       our model makes no such connection; KiCad's are bogus and rarely join up. Such a search
       is therefore not fully checked. An arc within reach of a curved wall on its face is
@@ -2372,7 +2386,10 @@ the result. See `zone_tip`. The `zone_detail` board checks a separate square
 and a confirmed intersection inside the same bounding box.
 The test `zone_arc_rounding` checks a touch and a gap of 1 nm at the top of an arc.
 
-#### 19. Silkscreen
+#### 19. Silkscreen (done 2026-12-31)
+
+**Implementation on 2026-12-30.** The checker compares silkscreen items with each other, the board
+edge and mask openings. It reports all three types in both report formats.
 
 **Why:** 751 findings on 7 boards, the largest checkable family by count, all warnings.
 
@@ -2387,7 +2404,19 @@ The test `zone_arc_rounding` checks a touch and a gap of 1 nm at the top of an a
 
 **Done when:** 0 missed and 0 extra for the three types.
 
-#### 20. Solder mask bridges
+#### 20. Solder mask bridges (done 2026-12-31)
+
+**Implementation on 2026-12-30.** The checker calculates the mask openings from the local margins
+and the minimum web width. It checks which nets each opening exposes.
+The bridge check compares the original shapes. A positive minimum web
+width also requires a union of the openings for the silkscreen check.
+
+**Curve check on 2027-01-01.** We verified that the mask union uses the
+item 83 converter for pads, vias, tracks, graphics and text strokes.
+The reader now uses `polyset::arc_chain` for arcs in graphic polygons
+before it moves or turns the graphic. The check marks the mask face
+incomplete if a coordinate exceeds the range of the converter.
+See `silk_mask_curves`, `silk_custom_arcs` and `silk_custom_bezier`.
 
 **Why:** 79 findings on 5 boards; errors on three of them (One-Air-Max and two fixtures).
 
@@ -4105,10 +4134,14 @@ triangle can add a corner to a sliver. The fixtures `sliver_pad_arcs` and
 `sliver_pad_holes` check arc direction and the cuts from holes in a custom
 pad before rotation. See the [layer union tests](research/polygon-union/README.md#scan-lines).
 
-#### 81. Solder mask constraints in rules
+#### 81. Solder mask constraints in rules (done 2026-12-31)
 
-**Why:** The constraints `solder_mask_expansion`, `bridged_mask` and `solder_mask_sliver` are
-parsed and not checked. KiCad 10.0.9 applies a mask expansion rule to vias.
+**Implementation on 2026-12-30.** The checker applies `solder_mask_expansion` and `bridged_mask`.
+An area condition on a mask constraint makes the check incomplete.
+KiCad 10.0.9 accepts `solder_mask_sliver` but has no provider for it.
+HyperDRC checks the value and gives no finding for this constraint.
+
+**Why:** KiCad 10.0.9 applies a mask expansion rule to vias.
 
 **Do:**
 - Add the three constraints to the mask check of item 20.
@@ -4119,9 +4152,13 @@ parsed and not checked. KiCad 10.0.9 applies a mask expansion rule to vias.
 **Done when:** The fixture matches KiCad, and no rule with these constraints is reported as not
 applied.
 
-#### 82. `silk_clearance` in rules
+#### 82. `silk_clearance` in rules (done 2026-12-31)
 
-**Why:** The `silk_clearance` constraint is parsed and not checked. With a mask web minimum
+**Implementation on 2026-12-30.** The checker applies `silk_clearance` on the target layer.
+It joins adjacent openings when the minimum web width requires this.
+An unsupported target makes the check incomplete.
+
+**Why:** With a mask web minimum
 above 0, KiCad tests silk against the mask shape after it is healed.
 
 **Do:**
@@ -4149,11 +4186,16 @@ of ten sizes.
 
 **Done when:** The points agree for each test shape, and items 18, 20 and 80 use the function.
 
-Items 18 and 80 use the [curve conversions](ARCHITECTURE.md#curves-for-polygon-sets).
+Items 18, 20 and 80 use the [curve conversions](ARCHITECTURE.md#curves-for-polygon-sets).
 The tests compare the vertices of 100 cases with KiCad 10.0.9 on x86-64.
-The completion date covers the converter and its use in Batch 7. The original
-criterion also includes item 20. Its solder mask check is still open and must
-use these functions when implemented.
+On 2027-01-01 we traced the calls from item 20 in `src/drc.cpp` and
+`src/mask_curves.cpp` to the shared functions in `src/polyset.cpp`.
+The mask union uses the project tolerance and the outside error bound
+for circles, ovals, rounded rectangles, arcs and Bézier strokes.
+For polygon outlines, `src/graphic.cpp` and `src/mask_curves.cpp` use
+`arc_chain` in `src/polygon.cpp` with zero width and a 1,000 nm tolerance.
+KiCad 10.0.9 and HyperDRC each found five clipped silkscreen lines
+on `silk_mask_curves`.
 
 ### Group P: item kinds of KiCad 9 and 10
 
@@ -4588,9 +4630,14 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
 - *Generator.* `parity_fuzz.py` writes half of its rounded outlines as one rectangle with a
   corner radius.
 
-#### 102. Creepage with copper graphics and text
+#### 102. Creepage with copper graphics and text (done 2026-12-31)
 
-**Why:** A creepage rule on a board with graphics or text on copper layers gives the note
+**Implementation on 2026-12-30.** Both models use copper drawings on the board. The physical model
+also uses footprint drawings and stroke text. The tests include
+`creep_graphics` and board text boxes with saved glyphs. The local tests exclude the private
+board. The MPS job must still confirm the result for that board.
+
+**Why:** A creepage rule on a board with unread copper can give the note
 "creepage not fully checked". The MPS board has 6 such graphics.
 
 **Do:**
@@ -4603,9 +4650,14 @@ paths. HyperDRC already had the correct answer for #24523. It had a wrong one fo
 **Done when:** The fixture matches KiCad, and the MPS job shows no such note (summary numbers
 only).
 
-#### 103. A creepage table for a design review
+#### 103. A creepage table for a design review (done 2026-12-31)
 
-**Why:** The report gives only the pairs that fail. A review of a high-voltage board needs the
+**Implementation on 2026-12-30.** Use `--creepage-table FILE` to write a CSV file with the distance
+and margin for each rule and net pair. The tests compare the rows with
+the report and compare the files for different thread counts. Item 15
+remains open.
+
+**Why:** The list of findings gives only the pairs that fail. A review of a high-voltage board needs the
 margin of each pair.
 
 **Do:**

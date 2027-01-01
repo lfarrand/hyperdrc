@@ -198,6 +198,18 @@ KicadArc arc_of_track(Vec start, Vec mid, Vec end, double width) {
     return k;
 }
 
+Piece arc_piece(const Arc& arc, double radius, Vec start, Vec mid, Vec end) {
+    Piece p;
+    p.kicad_arc = true;
+    p.a = rnd(start);
+    p.b = rnd(end);
+    p.arc = arc_of_track(p.a, rnd(mid), p.b, 2 * radius);
+    // Bound the whole arc for the search and the choice of witness.
+    const double half = arc.sweep / 2;
+    p.r = radius + (half <= std::numbers::pi / 2 ? arc.r * (1 - std::cos(half)) : 2 * arc.r);
+    return p;
+}
+
 // KiCad 10.0.9 builds each slot end from three integer points. SetArcGeometry
 // calculates the centre again and can round it to the nearest 100 nm.
 KicadArc slot_end(Vec centre, Vec axis, double radius) {
@@ -815,6 +827,27 @@ std::vector<Connection> to_rim(const std::vector<Connection>& ring, const std::v
 }
 
 }  // namespace
+
+// CU_SHAPE_ARC::Paths(BE_SHAPE_CIRCLE) tests the copper arc against
+// its own outer circle and end caps. KiCad 10.0.9 ignores the hole's
+// centre and radius here, even when the returned point is off the wall.
+std::vector<Connection> arc_hole(const KicadArc& a, double max_weight) {
+    std::vector<Connection> out;
+    for (const auto& pc : arc_circle(a, {a.c, a.r + a.width / 2}, max_weight))
+        if (angle_in_arc(a, pc.a2) < a.end) out.push_back(pc);
+    for (Vec cap : {a.p0, a.p1})
+        for (const auto& pc : arc_circle(a, {cap, a.width / 2}, max_weight)) out.push_back(pc);
+    return out;
+}
+
+std::vector<Connection> arc_rim(const KicadArc& a, const KicadArc& rim, double max_weight) {
+    auto ring = arc_hole(a, max_weight);
+    for (auto& pc : ring) {
+        pc.k1 = pc.a1;
+        pc.k2 = pc.a2;
+    }
+    return to_rim(ring, arc_point(a, rim.p0, max_weight), arc_point(a, rim.p1, max_weight), rim);
+}
 
 std::vector<Connection> circle_rim(const Circle& c, const KicadArc& rim, double max_weight) {
     return to_rim(circle_hole(c, {rim.c, rim.r}, max_weight), circle_point(c, rim.p0, max_weight), circle_point(c, rim.p1, max_weight), rim);

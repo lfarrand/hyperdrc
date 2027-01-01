@@ -1,0 +1,2 @@
+(version 1)
+(rule "wide" (layer "User.1") (condition "A.memberOfGroup('wide') && A.Shape == 'Segment' && A.Width == 0mm") (constraint solder_mask_expansion (opt 1mm)))

@@ -14,6 +14,7 @@
 #include "graphic_outline.hpp"
 #include "kicad_arc.hpp"
 #include "track_checks.hpp"
+#include "text_strokes.hpp"
 
 namespace hd {
 namespace {
@@ -47,6 +48,37 @@ void append(PolySet& out, PolySet parts) {
 
 void line(PolySet& out, Vec a, Vec b, double width, double error) {
     out.push_back({ring(oval_polygon(integer(a), integer(b), nm(width) / 2, error, 0)), {}});
+}
+
+// PCB_TEXT uses the bounds of the stroke polygons in text coordinates.
+// PCB_TEXTBOX fills the box and adds the border only when it is enabled.
+void text_copper(PolySet& out, const Text& t) {
+    Vec a, b;
+    const bool box = t.kind == Text::Box;
+    const double angle = box ? 0 : text_draw_angle(t);
+    if (box) {
+        a = t.box_start;
+        b = t.box_end;
+    } else {
+        if (t.strokes.empty()) return;
+        a = {INT32_MAX, INT32_MAX};
+        b = {INT32_MIN, INT32_MIN};
+        for (const auto& stroke : t.strokes) {
+            for (P p : oval_polygon(integer(stroke.a), integer(stroke.b), nm(stroke.radius), low_def, 0)) {
+                const Vec v = kicad_rotate(Vec{double(p.x), double(p.y)} - t.at, -angle);
+                a = {std::min(a.x, v.x), std::min(a.y, v.y)};
+                b = {std::max(b.x, v.x), std::max(b.y, v.y)};
+            }
+        }
+    }
+    Ring corners;
+    Vec prev{a.x, b.y};
+    for (Vec p : {a, Vec{b.x, a.y}, b, prev}) {
+        append(corners, box ? p : t.at + kicad_rotate(p, angle));
+        if (box && t.sliver_border > 0) line(out, prev, p, t.sliver_border, low_def);
+        prev = p;
+    }
+    out.push_back({std::move(corners), {}});
 }
 
 // Cached inside-error oval template for straight tracks on one layer.
@@ -290,20 +322,16 @@ std::optional<PolySet> layer_copper(const Board& board, int layer, double max_er
                 else line_cache.add(out, t.a, t.b, t.width);
             }
         };
-        // Consecutive vias often have the same diameter. Retain only
-        // the last low-definition circle. Check the range after placement
-        // for every via, including those that reuse the circle.
-        std::vector<P> via_circle;
-        std::int32_t last_radius = 0;
+        // The file can alternate drill types. Cache each radius on this
+        // layer. Pads and vias have different minimum segment counts.
+        std::map<std::int32_t, std::vector<P>> via_circles, pad_circles;
         for (const Via& v : board.vias) {
             tracks_to(static_cast<std::size_t>(v.preceding_tracks));
             if (layer < v.layer_from || layer > v.layer_to) continue;
             const auto radius = nm(half_of(v.size_on(layer)));
-            if (via_circle.empty() || radius != last_radius) {
-                via_circle = circle_polygon(radius, low_def, 0);
-                last_radius = radius;
-            }
-            out.push_back({ring(via_circle, v.at), {}});
+            auto [it, added] = via_circles.try_emplace(radius);
+            if (added) it->second = circle_polygon(radius, low_def, 0);
+            out.push_back({ring(it->second, v.at), {}});
         }
         tracks_to(board.tracks.size());
 
@@ -320,6 +348,11 @@ std::optional<PolySet> layer_copper(const Board& board, int layer, double max_er
         std::stable_sort(zones.begin(), zones.end(), [&](std::size_t a, std::size_t b) {
             return board.zones[a].footprint < board.zones[b].footprint;
         });
+        std::vector<const Text*> texts;
+        for (const Text& t : board.texts)
+            if (t.layer == layer && (!t.hidden || t.kind == Text::Box)) texts.push_back(&t);
+        std::stable_sort(texts.begin(), texts.end(), [](const Text* a, const Text* b) { return a->footprint < b->footprint; });
+        auto text = texts.begin();
         auto g = drawings.begin();
         auto z = zones.begin();
         auto pad = board.pads.begin();
@@ -334,6 +367,11 @@ std::optional<PolySet> layer_copper(const Board& board, int layer, double max_er
                 if (c.kind == PadShapeKind::Custom) {
                     if (!c.custom) return {};
                     append(out, custom_pad_polygon(*c.custom, p, max_error));
+                } else if (c.kind == PadShapeKind::Circle && c.offset.x == 0 && c.offset.y == 0) {
+                    // PAD::ShapePos rounds the centre before placing the circle.
+                    auto [it, added] = pad_circles.try_emplace(nm(half_of(c.size.x)));
+                    if (added) it->second = pad_copper_polygon(c, {}, 0, low_def);
+                    out.push_back({ring(it->second, {std::round(p.at.x), std::round(p.at.y)}), {}});
                 } else {
                     auto points = pad_copper_polygon(c, p.at, p.angle, low_def);
                     if (points.empty()) return {};
@@ -341,6 +379,7 @@ std::optional<PolySet> layer_copper(const Board& board, int layer, double max_er
                 }
             }
             while (g != drawings.end() && (*g)->footprint == owner) drawing(out, (*g++)->geom);
+            while (text != texts.end() && (*text)->footprint == owner) text_copper(out, **text++);
             while (z != zones.end() && board.zones[*z].footprint == owner) {
                 const std::size_t zi = *z++;
                 const Zone& zone = board.zones[zi];

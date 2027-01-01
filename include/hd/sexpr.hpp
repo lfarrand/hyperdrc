@@ -35,6 +35,7 @@ struct SNode {
     bool is_list = false;
     bool quoted = false;          // atom came from a quoted string
     bool skipped = false;         // a list whose contents were skipped: items holds its keyword only
+    bool direct = false;          // the loader requested the raw list, even if the nested filter would omit it
     int line = 0;
     std::size_t raw_begin = 0;    // skipped lists: where the list is in the parsed text, '(' to ')'
     std::size_t raw_end = 0;
@@ -89,6 +90,7 @@ struct ParseFilter {
     NestedKeepFn nested;  // both are called from several threads on large files
     NestedKwFn nested_kw;
     FastSkipFn fast_skip = nullptr;
+    NestedKeepFn direct{};
 };
 SNode parse_sexpr(std::string_view text, const ParseFilter& filter);
 // As above, on up to `threads` threads (0: one for each core, up to 8; texts under 4 MiB are

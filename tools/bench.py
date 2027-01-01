@@ -12,7 +12,7 @@ Usage:
 For each board both checkers run on the file as saved, with the rules in its project, and
 both with --all-track-errors: without it KiCad stops at the first finding for each track and
 layer, in an order that can't be reproduced. KiCad checks far more than hyperdrc does today
-(silkscreen, library checks, ...). The comparison includes only the types and board items
+(library checks, ...). The comparison includes only the types and board items
 that HyperDRC checks. It matches findings by type and UUIDs. UUID case has no effect. The findings
 about a pad or footprint definition use the item and KiCad's message. Findings about a net tie's
 drawn copper use the first two items. The comparison counts repeated findings.
@@ -30,11 +30,12 @@ Each courtyard finding counts, including repeated findings with the same items.
   capped    found by hyperdrc only, of a type KiCad stopped reporting: KiCad reports at most
             199 findings of each type (499 clearance or unconnected findings), so beyond that its report can't
             confirm or refute ours. After 199 matching shorts, KiCad can report additional
-            touching or overlapping pads as zero-gap clearances. The table counts these pairs and
-            the JSON lists their UUIDs in clearances_after_short_limit. Each pair stays
-            in the capped count. It adds no exact match. At both 499 clearances and 199 hole
-            clearances, KiCad skips its copper graphic pass. Additional shorts from that pass
-            also count as capped.
+            pad contacts or track contacts with board text boxes as zero-gap clearances.
+            A box needs a second KiCad short at the reported contact. With
+            --kicad-reports this requires the matching .box-check.json file.
+            The table counts these pairs. The JSON lists their UUIDs in
+            clearances_after_short_limit. Each pair stays in the capped count.
+            It adds no exact match.
   overlap   found by hyperdrc only: copper of two tracks, arcs or vias of different nets that
             overlaps (a negative gap in hyperdrc's report; or a hole cutting into it), which
             KiCad 10.0.8 doesn't report (exact touching it does; tests/kicad/arc_touch and
@@ -112,7 +113,9 @@ an earlier run can never stand in for a failed one.
 import argparse
 from decimal import Decimal
 from collections import Counter
+import hashlib
 import json
+import math
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -133,6 +136,7 @@ PARITY_TYPES = ["duplicate_footprints", "missing_footprint", "extra_footprint", 
                 "footprint_symbol_mismatch", "footprint_filters_mismatch", "footprint_symbol_field_mismatch"]
 
 # Use KiCad's names. Keep this list equal to the checked types in tools/kicad_types.json.
+SILK_TYPES = ["silk_overlap", "silk_over_copper", "silk_edge_clearance"]
 UNCOUPLED = "diff_pair_uncoupled_length_too_long"
 # KiCad reports physical constraints under the electrical finding types.
 PHYSICAL_TYPES = {"physical_clearance": "clearance", "physical_hole_clearance": "hole_clearance"}
@@ -148,7 +152,7 @@ TYPES = [*PHYSICAL_TYPES.values(), "shorting_items", "tracks_crossing", "hole_to
          "missing_courtyard", "track_on_post_machined_layer", "track_not_centered_on_via",
          "assertion_failure", "item_on_disabled_layer", "invalid_outline", "text_on_edge_cuts",
          "padstack", "padstack_invalid", "through_hole_pad_without_hole", "footprint",
-         "footprint_type_mismatch", "copper_sliver", "zones_intersect", "connection_width"] + PARITY_TYPES + TEXT_TYPES
+         "footprint_type_mismatch", "copper_sliver", "zones_intersect", "connection_width", "solder_mask_bridge"] + PARITY_TYPES + TEXT_TYPES + SILK_TYPES
 
 # The type that hyperdrc checks for every item of a board, text and graphics included: all of
 # KiCad's findings of it are compared, whatever item they name (disabled_keys).
@@ -292,7 +296,15 @@ class CheckedUUIDs(Scope):
         self.unmapped_fields = set()
         self.text = set()
         self.anonymous_text = set()  # BOARD::FillItemMap omits user fields and table cells
+        self.no_creepage = set()
         self.outline_fonts = set()
+        self.non_copper_text = set()
+        self.no_geometry = set()
+        self.edge_knockouts = set()
+        self.surface = set()
+        self.no_silk = set()
+        self.mask_text = set()
+        self.mask_graphics = set()
         self.layer_names = {}  # KiCad prints the user name in thermal findings.
         self.copper_layers = {}  # copper layer canonical name -> stackup index
         self.length_items = set()
@@ -312,11 +324,26 @@ def items_in_scope(scope, kind, uuids):
     if kind == "items_not_allowed":
         return all(u in scope or u in getattr(scope, "disallow", ()) for u in uuids)
     excluded = ()
-    if kind == "text_thickness":
+    if kind in PHYSICAL_TYPES.values():
+        # KiCad reports physical gaps on technical layers under the copper finding types.
+        return all(u in scope and u not in getattr(scope, "no_geometry", ()) for u in uuids)
+    if kind in SILK_TYPES:
+        excluded = getattr(scope, "no_silk", ())
+    elif kind == "text_thickness":
         excluded = getattr(scope, "outline_fonts", ())
+    elif kind == "creepage":
+        excluded = getattr(scope, "no_creepage", ())
+    elif kind == "copper_edge_clearance" and isinstance(scope, CheckedUUIDs):
+        return all(u in scope and (u not in scope.no_geometry or u in scope.edge_knockouts)
+                   and u not in scope.surface and u not in scope.mask_graphics for u in uuids)
+    elif kind == "solder_mask_bridge" and isinstance(scope, CheckedUUIDs):
+        return all(u in scope and (u not in scope.no_geometry or u in scope.mask_text) for u in uuids)
     elif kind not in TEXT_TYPES:
-        excluded = getattr(scope, "text", ())
-    return all(u in scope and u not in excluded for u in uuids)
+        excluded = getattr(scope, "no_geometry", ())
+    mask_only = getattr(scope, "mask_graphics", ())
+    return all(u in scope and u not in excluded
+               and (kind in SILK_TYPES or (u not in getattr(scope, "surface", ()) and u not in mask_only))
+               for u in uuids)
 
 
 def layer_names(layers):
@@ -368,6 +395,8 @@ def _scan_checked_items(board_text):
                 continue
         if stack is not None:
             stack[-1].append(value)
+
+
 def checked_uuids(board_text):
     """uuids of the items hyperdrc checks: top-level tracks, arcs, vias, zones and graphics on
     copper and technical layers, footprints themselves (keepouts), and the pads, zones and such
@@ -575,9 +604,50 @@ def finish_item(item, out):
                 out.unmapped_fields.add(uid)
             font = child(child(text, "effects") or [], "font")
             face = child(font or [], "face")
-            if face and len(face) > 1 and face[1] and not face[1].startswith("KiCad Font") and not cached_box(text):
+            outline = face and len(face) > 1 and face[1] and not face[1].startswith("KiCad Font")
+            if outline and not cached_box(text):
                 out.outline_fonts.add(uid)
+            # Rectangular board boxes can supply a border or saved glyphs.
+            if (head != "gr_text_box" or not child(item, "start") or not child(item, "end")
+                    or child(item, "pts") or (not child(item, "stroke") and not cached_box(item))):
+                out.no_creepage.add(uid)
+            layer = child(text, "layer") or ["layer", "" if head in ("fp_text", "property") else "F.Cu"]
+            knockout = child(text, "knockout")
+            if (head not in ("dimension", "table_cell") and len(layer) > 1 and layer[1] in ("F.Mask", "B.Mask")
+                    and not outline and "knockout" not in layer
+                    and (not knockout or knockout[1:] == ["no"])):
+                out.mask_text.add(uid)
+            if head in ("dimension", "table_cell") or len(layer) < 2 or not str(layer[1]).endswith(".Cu"):
+                out.non_copper_text.add(uid)
+            # Include stroke-font knockout frames in the silk comparison.
+            if head in ("dimension", "table_cell") or outline:
+                out.no_silk.add(uid)
+            if (uid in out.non_copper_text or uid in out.no_silk or "knockout" in layer
+                    or (knockout and knockout[1:] != ["no"])):
+                out.no_geometry.add(uid)
+                # Only edge clearance uses the stroke knockout on a disabled copper layer.
+                if (head in ("gr_text", "fp_text", "property") and not outline and len(layer) > 1
+                        and re.fullmatch(r"In[0-9]+[.]Cu", str(layer[1])) and layer[1] not in out.copper_layers):
+                    at = child(text, "at") or []
+                    angle = next((a for a in reversed(at[3:]) if a != "unlocked"), "0")
+                    if float(angle) % 90 == 0:
+                        out.edge_knockouts.add(uid)
         return
+    mask_only = False
+    surface = False
+    if head.startswith("gr_") or head.startswith("fp_"):
+        # parsePCB_SHAPE starts on F.Cu. A list without copper keeps the current layer.
+        for field in item[1:]:
+            if not isinstance(field, list) or not field:
+                continue
+            if field[0] == "layer":
+                layer = field[1] if len(field) > 1 and isinstance(field[1], str) else ""
+                mask_only = layer in ("F.Mask", "B.Mask")
+                surface = layer in ("F.SilkS", "B.SilkS", "F.Adhes", "B.Adhes",
+                                    "F.Paste", "B.Paste", "F.CrtYd", "B.CrtYd", "F.Fab", "B.Fab")
+            elif field[0] == "layers" and any(isinstance(n, str) and n.endswith(".Cu") for n in field[1:]):
+                mask_only = False
+                surface = False
     u = child(item, "uuid") or child(item, "tstamp")
     if u and len(u) > 1:
         uid = item_id(u)
@@ -603,6 +673,10 @@ def finish_item(item, out):
             via_layers = tuple(x for x in (layers[1:] if layers else ()) if isinstance(x, str))
             if at is not None:
                 out.via_geom[uid] = (at, _via_widest_nm(item), via_layers, _item_net(item))
+        if mask_only:
+            out.mask_graphics.add(uid)
+        if surface:
+            out.surface.add(uid)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -611,7 +685,7 @@ def finish_item(item, out):
 # A missing item can put a finding outside checked_uuids and hide a miss.
 KICAD_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 KICAD_5_TIME = re.compile(r"[0-9a-f]{1,8}", re.IGNORECASE)
-PAIR_TYPES = {"clearance", "shorting_items", "tracks_crossing", "hole_clearance",
+PAIR_TYPES = {"silk_overlap", "silk_edge_clearance", "silk_over_copper", "solder_mask_bridge", "clearance", "shorting_items", "tracks_crossing", "hole_clearance",
               "hole_to_hole", "holes_co_located", "copper_edge_clearance", "creepage", "track_angle", "unconnected_items",
               "starved_thermal", "diff_pair_gap_out_of_range", "zones_intersect",
               "courtyards_overlap", "pth_inside_courtyard", "npth_inside_courtyard",
@@ -690,7 +764,7 @@ def read_report(path, *, kicad_board=None):
                     (message.startswith("Clearance violation (rule '") and
                      str(items[0].get("description", "")).startswith("Zone ")))
                 counts = ((0,) if kind in ("missing_tuning_profile", "missing_footprint", "copper_sliver")
-                          else (1, 2) if kind in ("length_out_of_range", UNCOUPLED)
+                          else (1, 2) if kind in ("length_out_of_range", UNCOUPLED, "silk_over_copper")
                           else (0, 1, 2) if kind in ("zones_intersect", "connection_width")
                           else (2,) if (kind in PAIR_TYPES and not internal) or kind == "duplicate_footprints" else (1,))
                 ok_edge = (kind == "invalid_outline" and len(items) <= 2) or (kind == "text_on_edge_cuts" and len(items) <= 1)
@@ -849,8 +923,6 @@ def placed(given, synthetic_exclusions=None):
 # listed here is shown under "Other".
 FAMILIES = {
     "Library parity": ["lib_footprint_issues", "lib_footprint_mismatch"],
-    "Silkscreen": ["silk_overlap", "silk_edge_clearance", "silk_over_copper"],
-    "Solder mask": ["solder_mask_bridge"],
 }
 FAMILY_OF = {t: f for f, ts in FAMILIES.items() for t in ts}
 
@@ -1059,7 +1131,7 @@ NO_NET = "<no net>"
 
 def creepage_net(description):
     """Read KiCad's displayed net, including brackets inside names such as DATA[0]/EN."""
-    if description.startswith("NPTH pad"):
+    if description.startswith(("PCB text box ", "NPTH pad")):
         return NO_NET
     # A zone name or pad number can contain brackets too. The net precedes
     # the layer or footprint, which can itself have a bracketed name.
@@ -2017,8 +2089,9 @@ def creepage_model(board):
 
 
 # The report and severity comparisons also run in compared_coverage.py.
-def kicad_report_options(board):
-    return ["--format", "kicad-json", "--all-track-errors", creepage_model(board), "--severity-all"]
+def kicad_report_options(board, report=None):
+    options = ["--format", "kicad-json", "--all-track-errors", creepage_model(board), "--severity-all"]
+    return options + (["--creepage-table", report + ".csv"] if report else [])
 
 
 # A sliver and a footprint zone can lack an item ID. A neck can have many.
@@ -2028,6 +2101,55 @@ BASELINE_OPTIONS = ["--format", "sarif", "--all-track-errors", "--creepage-kicad
 SEVERITY_BOARDS = ["severities", "severity_exclusion"]
 SEVERITY_OPTIONS = [[], ["--severity-error"], ["--severity-warning"], ["--severity-exclusions"],
                     ["--severity-error", "--severity-warning"], ["--severity-warning", "--severity-exclusions"], ["--severity-all"]]
+
+
+# These fixtures use supported geometry and stay below KiCad's report limits.
+# Also compare the selected checks in SARIF with KiCad's full run.
+SURFACE_BOARDS = {"silk", "silk_area_bounds", "mask", "mask_inset_shapes", "text_copper",
+                  "mask_arc_pads", "silk_circle_inside", "silk_cutout",
+                  "creep_graphics", "creep_text_box", "creep_text_graphics", "creep_table_labels"}
+SURFACE_TYPES = SILK_TYPES + ["solder_mask_bridge", "clearance", "shorting_items", "copper_edge_clearance", "creepage"]
+SURFACE_OPTIONS = ["--format", "sarif", "--only", ",".join(SURFACE_TYPES),
+                   "--all-track-errors", "--creepage-kicad", "--severity-all"]
+
+
+SILK_TEXT_BOARDS = {"silk_mask_curves", "silk_dimensions"}
+
+
+def silk_text_report(binary, board, runner):
+    """Get the KiCad text report for silk clipped by a healed mask."""
+    project = os.path.splitext(board)[0] + ".kicad_pro"
+    p = runner([binary, "--input", board, "--report", "-", "-q", "--project", project,
+                "--format", "kicad-report", "--only", "silk_over_copper"], capture_output=True, text=True)
+    if p.returncode not in (2, 3) or not p.stdout:
+        raise RuntimeError(f"missing silk report for {board} (exit {p.returncode}): {p.stderr}")
+    return p.stdout
+
+
+# Replay text_copper from standard input. Supply the project distances in
+# micrometres and assign both signal nets the same clearance as Default.
+TEXT_PAIR_TYPES = ("clearance", "shorting_items", "copper_edge_clearance", "hole_clearance")
+
+
+def limited_text_reports(binary, board, report, baseline, runner):
+    cmd = [binary, "--input", "-", "--report", report, "--no-project",
+           "--rules", os.path.splitext(board)[0] + ".kicad_dru",
+           "--netclass", "Default=200", "--netclass", "Signal=200",
+           "--net-class", "A=Signal", "--netclass-pattern", "B=Signal",
+           "--edge-clearance-um", "400", "--hole-clearance-um", "500", "--hole-to-hole-um", "0",
+           "--all-track-errors", "--creepage-kicad", "--severity-all", "--threads", "2",
+           "--only", ",".join(TEXT_PAIR_TYPES), "--max-per-type", "1", "--max-print", "2", "-v"]
+    with open(board, encoding="utf-8") as f:
+        text = f.read()
+    reports = []
+    for options, code in (([], 2), (["--baseline", baseline], 3)):
+        fresh(report)
+        p = runner(cmd + options, input=text, capture_output=True, text=True)
+        if p.returncode != code:
+            raise RuntimeError(f"limited text report failed (exit {p.returncode}): {p.stderr}")
+        with open(report, encoding="utf-8") as f:
+            reports.append((json.load(f), p.stdout))
+    return reports
 
 
 def run_hyperdrc(binary, board, report, extra=(), runner=subprocess.run, *, metrics=None):
@@ -2172,34 +2294,39 @@ def bench_board(board, binary, out, cli=None, extra=(), runner=subprocess.run, n
                 os.replace(pending, krep)
             if no_creepage:
                 row["kicad_rules"] = "custom rules without creepage"
+        if krep:
+            kicad = read_report(krep, kicad_board=target)
+            if kicad.get("schematic_parity") and not netlist:
+                raise RuntimeError("missing netlist for schematic parity on %s" % name)
+            with open(target, encoding="utf-8") as f:
+                board_text = f.read()
+            scope = checked_uuids(board_text)
+
+            font_flags = ("--font", "--font-file", "--font-dir", "--fontconfig")
+            if any(a in font_flags for a in extra):
+                stats = ours.get("stats", {})
+                count = stats.get("text_thickness_unchecked")
+                if "text_thickness_unchecked_uuids" in stats or count == 0:
+                    unchecked = stats.get("text_thickness_unchecked_uuids", [])
+                    if (not isinstance(unchecked, list) or len(unchecked) != count
+                            or not all(isinstance(uid, str) for uid in unchecked)):
+                        raise ValueError("inconsistent text_thickness_unchecked_uuids in %s" % hrep)
+                    scope.outline_fonts = {canonical_uuid(uid) for uid in unchecked}
+                else:
+                    # Older reports give only a count. A thickness finding still
+                    # proves that its item was checked, even on a partially resolved board.
+                    for finding in ours["violations"]:
+                        if finding["type"] == "text_thickness":
+                            scope.outline_fonts.difference_update(finding_uuids(finding))
+
+            def check_boxes(probe):
+                return check_box_probe(target, board_text, probe, krep, None if kicad_reports else cli, runner)
+
+            row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage, board_text=board_text,
+                                             given=given, synthetic_exclusions=synthetic, check_boxes=check_boxes)
+            row["ledger"] = ledger(kicad, scope)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    if krep:
-        kicad = read_report(krep, kicad_board=board)
-        if kicad.get("schematic_parity") and not netlist:
-            raise RuntimeError("missing netlist for schematic parity on %s" % name)
-        with open(board, encoding="utf-8") as f:
-            board_text = f.read()
-        scope = checked_uuids(board_text)
-        font_flags = ("--font", "--font-file", "--font-dir", "--fontconfig")
-        if any(a in font_flags for a in extra):
-            stats = ours.get("stats", {})
-            count = stats.get("text_thickness_unchecked")
-            if "text_thickness_unchecked_uuids" in stats or count == 0:
-                unchecked = stats.get("text_thickness_unchecked_uuids", [])
-                if (not isinstance(unchecked, list) or len(unchecked) != count
-                        or not all(isinstance(uid, str) for uid in unchecked)):
-                    raise ValueError("inconsistent text_thickness_unchecked_uuids in %s" % hrep)
-                scope.outline_fonts = {canonical_uuid(uid) for uid in unchecked}
-            else:
-                # Older reports give only a count. A thickness finding still
-                # proves that its item was checked, even on a partially resolved board.
-                for finding in ours["violations"]:
-                    if finding["type"] == "text_thickness":
-                        scope.outline_fonts.difference_update(finding_uuids(finding))
-        row["compare"] = compare_reports(kicad, ours, scope, creepage=not no_creepage, board_text=board_text,
-                                         given=given, synthetic_exclusions=synthetic)
-        row["ledger"] = ledger(kicad, scope)
     return row
 
 
@@ -2254,9 +2381,222 @@ def describes_pad(description, pad, layer, identity, names):
             and description == "Pad" + label + " on " + shown)
 
 
-def clearances_after_short_limit(kicad, ours, k, o, board_text):
-    """KiCad 10.0.9 testPadAgainstItem falls through to clearance when it can no
-    longer report shorts. Require all 199 short pairs and independent evidence
+def box_contact_index(board_text):
+    """Only unique board items can identify the two shapes in the KiCad report."""
+    board = parse_sexpr(board_text)
+    items, nets = {}, {}
+    counts = Counter()
+    stack = [board]
+    while stack:
+        node = stack.pop()
+        if len(node) == 2 and node[0] in ("uuid", "tstamp") and isinstance(node[1], str):
+            counts[item_id(node)] += 1
+        stack.extend(c for c in node if isinstance(c, list))
+    for node in board[1:]:
+        if not isinstance(node, list) or not node:
+            continue
+        if node[0] == "net" and len(node) == 3 and isinstance(node[1], str):
+            nets[node[1]] = node[2] if node[1] not in nets else None
+        if node[0] not in ("segment", "gr_text_box"):
+            continue
+        fields = [f for f in node if isinstance(f, list)]
+        ids = [f for f in fields if f and f[0] in ("uuid", "tstamp")]
+        if len(ids) != 1 or len(ids[0]) != 2 or not isinstance(ids[0][1], str):
+            continue
+        uid = item_id(ids[0])
+        if counts[uid] == 1 and KICAD_UUID.fullmatch(uid):
+            items[uid] = node
+    return items, nets
+
+
+def box_probe_track(short, clearance, names, items, nets):
+    """Validate a possible fallback and return a probe on the original track.
+    This is only a candidate. KiCad must find a short at that point."""
+    def field(node, key, size=None):
+        rows = [f[1:] for f in node if isinstance(f, list) and f and f[0] == key]
+        if len(rows) != 1 or (size is not None and len(rows[0]) != size):
+            raise ValueError(key)
+        return rows[0]
+
+    def nm(value):
+        if type(value) not in (int, float, str) or not re.fullmatch(r"-?\d{1,4}(?:\.\d{1,6})?", str(value)):
+            raise ValueError("invalid dimension")
+        n = int(Decimal(str(value)) * 1000000)
+        if abs(n) > 2147483647:
+            raise ValueError("outside board range")
+        return n
+
+    def position(node, key):
+        return tuple(map(nm, field(node, key, 2)))
+
+    def at(item, xy):
+        pos = item.get("pos")
+        return isinstance(pos, dict) and (nm(pos.get("x")), nm(pos.get("y"))) == xy
+
+    try:
+        pair = {i["kind"]: i for i in short["items"]}
+        track, text = pair["track"], pair["text"]
+        segment, box = items[track["uuid"]], items[text["uuid"]]
+        ref = {i["uuid"]: i for i in clearance["items"]}
+        kt, kb = ref[track["uuid"]], ref[text["uuid"]]
+        layer = short["layer"]
+        if (segment[0] != "segment" or box[0] != "gr_text_box" or layer not in ("F.Cu", "B.Cu")
+                or names.get(layer) != layer or list(names.values()).count(layer) != 1
+                or any(i.get("layer") != layer for i in pair.values())
+                or any(field(n, "layer", 1) != [layer] for n in (segment, box))
+                or text["net"] or child(box, "net") or short.get("rule") != ""
+                or short["severity"] not in SEVERITY_RANK or clearance.get("rule")
+                or any(v.get("excluded", False) is not False for v in (short, clearance))
+                or not re.fullmatch(r"Clearance violation \( clearance [0-9.e+-]+ mm; actual 0\.0000 mm\)",
+                                    clearance["description"])):
+            return None
+        code, = field(segment, "net", 1)
+        net = nets[code]
+        if (not re.fullmatch(r"[1-9]\d*", code) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", net)
+                or track["net"] != net or list(nets.values()).count(net) != 1):
+            return None
+        a, b = position(segment, "start"), position(segment, "end")
+        lo, hi = position(box, "start"), position(box, "end")
+        if (not at(kt, a) or not at(kb, lo) or lo[0] >= hi[0] or lo[1] >= hi[1]
+                or (child(box, "angle") and field(box, "angle", 1) != ["0"])
+                or (a[0] == b[0]) == (a[1] == b[1])):
+            return None
+        length = abs(a[0] - b[0]) + abs(a[1] - b[1])
+        if length % 100 or kt["description"] != f"Track [{net}] on {layer}, length {length / 1e6:.4f} mm":
+            return None
+        # Line wrapping can replace a run of spaces with one newline.
+        label = box[1]
+        if not re.fullmatch(r" *[A-Za-z0-9]+(?:[ \n]+[A-Za-z0-9]+)* *", label):
+            return None
+        # KiCad drops unconsumed spaces at the end of the line.
+        shown = re.sub(r"(?<=\S) +", lambda m: "(?:" + m[0] + "|\n)", label.rstrip(" "))
+        if not re.fullmatch("PCB text box '" + shown + "' on " + re.escape(layer), kb["description"]):
+            return None
+        font = field(field(box, "effects"), "font")
+        if (any(isinstance(f, list) and f and f[0] not in ("size", "thickness") for f in font)
+                or child(box, "render_cache") or child(box, "knockout") or child(box, "pts")):
+            return None
+        width = nm(field(segment, "width", 1)[0])
+        pen = nm(field(font, "thickness", 1)[0])
+        if width <= 0 or pen <= 1 or 4 * pen > min(position(font, "size")):
+            return None
+        radii = [pen // 2]
+        # PCB_TEXTBOX::GetEffectiveShape uses the stroke width even
+        # with (border no). TransformShapeToPolygon uses the flag.
+        if child(box, "stroke"):
+            radii.append(nm(field(field(box, "stroke"), "width", 1)[0]) // 2)
+        # The report gives the midpoint of the nearest centre-line points.
+        # Rounding the two coordinates and the gap costs at most 2 nm.
+        if not isinstance(short["pos"], list) or any(type(p) not in (int, float) for p in short["pos"]):
+            return None
+        x, y = map(nm, short["pos"])
+        dx, dy = [max(min(u, v) - p, p - max(u, v), 0) for p, u, v in zip((x, y), a, b)]
+        separation = 2 * math.hypot(dx, dy)
+        gap = nm(short["gap"])
+        if not any(r > 0 and 0 <= gap + width // 2 + r <= width // 2 + r
+                   and abs(separation - (gap + width // 2 + r)) <= 2 for r in radii):
+            return None
+        # For an axis-aligned segment, the projection of the midpoint is
+        # the nearest point on the track. Clamp it at either end. The disk
+        # with the original width at that point is a subset of the track.
+        point = [min(max(p, min(u, v)), max(u, v)) for p, u, v in zip((x, y), a, b)]
+        pos = " ".join(f"{p / 1e6:.6f}" for p in point)
+        uid = track["uuid"]
+        probe = (f'(segment (start {pos}) (end {pos}) (width {width / 1e6:.6f}) '
+                 f'(layer "{layer}") (net {code}) (uuid "{uid}"))')
+        expected = {"uuid": uid, "pos": dict(zip(("x", "y"), (p / 1e6 for p in point))),
+                    "description": f"Track [{net}] on {layer}, length 0.0000 mm"}
+        return uid, probe, expected, kb, short["severity"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def check_box_probe(board, source, probe, krep, cli, runner=subprocess.run):
+    """Bind the KiCad probe report to the exact source, rules, original
+    report and probe. KiCad's item descriptions omit the far box corner,
+    margins and justification. Never infer these from a saved description."""
+    digest = hashlib.sha256()
+    with tempfile.TemporaryDirectory(prefix="hd-box-") as tmp:
+        files = {}
+        for ext in (".kicad_pro", ".kicad_dru"):
+            path = os.path.splitext(board)[0] + ext
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    files[ext] = f.read()
+        with open(krep, "rb") as f:
+            files["report"] = f.read()
+        files["source"] = source.encode()
+        files["probe"] = probe.encode()
+        for tag, data in files.items():
+            digest.update(f"{tag} {len(data)}\n".encode())
+            digest.update(data)
+        stem = os.path.join(tmp, digest.hexdigest())
+        target = stem + ".kicad_pcb"
+        report = os.fspath(krep) + ".box-check.json"
+        if cli:
+            for ext in (".kicad_pro", ".kicad_dru"):
+                if ext in files:
+                    with open(stem + ext, "wb") as f:
+                        f.write(files[ext])
+            with open(target, "wb") as f:
+                f.write(files["probe"])
+            run_kicad(cli, target, report, runner)
+        try:
+            return read_report(report, kicad_board=target)["violations"]
+        except (FileNotFoundError, ValueError):
+            if cli:
+                raise
+            # A missing, invalid or stale saved probe proves no contact.
+            return []
+
+
+def confirmed_box_contacts(board_text, candidates, check_boxes):
+    """Replace the top-level tracks with point probes. Keep the original
+    boxes verbatim. A glyph may extend past either end of its rectangle."""
+    if not candidates or check_boxes is None:
+        return set()
+    counts = Counter(c[0] for c in candidates.values())
+    probes = {ids: c for ids, c in candidates.items() if counts[c[0]] == 1}
+    if not probes:
+        return set()
+    # DSNLEXER ignores whole comment lines. Keep character offsets so the
+    # test board retains the original boxes, comments and quoted strings.
+    scan = board_text
+    if "#" in scan:
+        scan = re.sub(r"(?m)^[ \t\r]*#.*", lambda m: " " * len(m[0]), scan)
+    parts, depth, last = [], 0, 0
+    for match in TOKEN.finditer(scan):
+        if match.group() == "(":
+            if depth == 1 and _head(scan, match.start(), 1) == ["segment"]:
+                parts.append(board_text[last:match.start()])
+                last = balanced_end(scan, match.start())
+            depth += 1
+        elif match.group() == ")":
+            depth -= 1
+            if depth == 0:
+                if scan[match.end():].strip():
+                    return set()
+                parts.append(board_text[last:match.start()])
+                break
+    else:
+        return set()
+    parts.extend(probes[ids][1] for ids in sorted(probes))
+    rows = check_boxes("\n".join(parts) + board_text[match.start():])
+    found = {}
+    for v in rows:
+        ids = tuple(sorted(i["uuid"] for i in v["items"]))
+        if ids not in probes:
+            continue
+        _, _, track, box, severity = probes[ids]
+        found[ids] = (ids not in found and v["type"] == "shorting_items"
+                      and v.get("excluded", False) is False and v["severity"] == severity
+                      and v["items"] in ([track, box], [box, track]))
+    return {ids for ids, ok in found.items() if ok}
+
+
+def clearances_after_short_limit(kicad, ours, k, o, board_text, check_boxes=None):
+    """KiCad 10.0.9 can fall through to clearance in testPadAgainstItem
+    and testSingleLayerItemAgainstItem. Require all 199 short pairs and independent evidence
     of the same contact. Keep the additional shorts in the capped count."""
     if (sum(v["type"] == "shorting_items" for v in kicad["violations"]) != KICAD_LIMIT
             or sum(t == "shorting_items" for t, _ in k & o) != KICAD_LIMIT):
@@ -2279,31 +2619,53 @@ def clearances_after_short_limit(kicad, ours, k, o, board_text):
     shorts = unique_pairs(ours, "shorting_items")
     clearances = unique_pairs(kicad, "clearance")
     verified = set()
+    probes = {}
+    box_index = None
+    matched = {ids for kind, ids in k & o if kind == "shorting_items"}
+    counts = Counter(tuple(sorted(i["uuid"] for i in v["items"])) for v in ours["violations"]
+                     if v["type"] == "shorting_items")
+    ks, hs = severities(kicad), severities(ours)
+    cap_ok = all(len(ids) == len(set(ids)) == 2 and counts[ids] == 1
+                 and ks["shorting_items", ids] == hs["shorting_items", ids] for ids in matched)
+    cap_ok = cap_ok and all(v.get("excluded", False) is False and v["severity"] in SEVERITY_RANK
+                            for report in (kicad, ours) for v in report["violations"]
+                            if v["type"] == "shorting_items"
+                            and tuple(sorted(i["uuid"] for i in v["items"])) in matched)
     for ids in candidates:
         short, clearance = shorts[ids], clearances[ids]
-        if not short or not clearance or short["severity"] != clearance["severity"]:
+        if len(ids) != 2 or ids[0] == ids[1] or not short or not clearance or short["severity"] != clearance["severity"]:
             continue
-        if short.get("actual") != 0 or not short.get("gap", 1) <= 0:
+        if (type(short.get("actual")) not in (float, int) or short["actual"] != 0
+                or type(short.get("gap")) not in (float, int) or not short["gap"] <= 0):
             continue
         pads = {i["uuid"]: i for i in short["items"] if i.get("kind") == "pad"}
         nets = {i.get("net") for i in pads.values()}
-        if len(nets) != 2 or not all(nets) or len({display_net(n) for n in nets}) != 2:
-            continue
+        # In KiCad 10.0.9 MessageTextFromValue prints nonzero distances
+        # that would round to zero in scientific notation, even at 1 nm.
         m = re.fullmatch(r"Clearance violation \(.* clearance (\d+\.\d{4}|\d\.\d{3}e[+-]\d{2}) mm; actual 0\.0000 mm\)",
                          clearance.get("description", ""))
         # Half a unit in the last printed place. KiCad switches to scientific
         # notation for small distances, where 0.00005 mm is much too large.
         required = short.get("required", 0)
-        if not m or not required > 0:
+        if not m or type(required) not in (float, int) or not required > 0:
             continue
         shown = Decimal(m[1])
         if shown <= 0 or abs(shown - Decimal(str(required))) > Decimal(5).scaleb(shown.as_tuple().exponent - 1):
+            continue
+        if not pads and cap_ok:
+            if box_index is None:
+                box_index = box_contact_index(board_text)
+            track = box_probe_track(short, clearance, names, *box_index)
+            if track is not None:
+                probes[ids] = track
+            continue
+        if len(nets) != 2 or not all(nets) or len({display_net(n) for n in nets}) != 2:
             continue
         if all(describes_pad(i.get("description", ""), pads[i["uuid"]], short.get("layer"),
                              identities.get(i["uuid"]), names)
                for i in clearance["items"]):
             verified.add(ids)
-    return verified
+    return verified | confirmed_box_contacts(board_text, probes, check_boxes)
 
 
 def repeated_text_limits(report, findings, severity):
@@ -2662,7 +3024,55 @@ def connection_keys(kicad, ours, scope, board_text):
     return ks, os_
 
 
-def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=None, synthetic_exclusions=None):
+def mask_witnesses(kicad, ours, findings, severity):
+    """KiCad 10.0.9 RC_ITEM::GetJsonViolation writes only the first two IDs.
+    A simple opening has three. Worker order decides which exposed item is
+    visible in JSON. Match each occurrence to one triple with that opening
+    and that witness. Keep unmatched occurrences and their severities."""
+    kind = "solder_mask_bridge"
+    choices = {}
+    for v in ours.get("violations", []):
+        if v["type"] == kind and len(v["items"]) == 3:
+            opening, a, b = (i["uuid"] for i in v["items"])
+            triple = (kind, tuple(sorted((opening, a, b))))
+            for item in (a, b):
+                choices.setdefault((opening, item), []).append(triple)
+    if not choices:
+        return
+    rows = []
+    for v in kicad.get("violations", []):
+        if v.get("type") != kind:
+            continue
+        ids = tuple(i["uuid"] for i in v["items"])
+        key = (kind, tuple(sorted(ids)))
+        if ids in choices and key in findings:
+            rows.append((key, v["severity"], choices[ids]))
+    # Reassign an earlier match if a later witness has only one choice.
+    matched = {}
+
+    def assign(index, seen):
+        for triple in rows[index][2]:
+            if triple in seen:
+                continue
+            seen.add(triple)
+            if triple not in matched or assign(matched[triple], seen):
+                matched[triple] = index
+                return True
+        return False
+
+    for i, (key, _, _) in enumerate(rows):
+        findings.discard(key)
+        assign(i, set())
+    keys = {i: triple for triple, i in matched.items()}
+    for i, (key, level, _) in enumerate(rows):
+        result = keys.get(i, key)
+        if result in findings:
+            result = (kind, result[1] + (str(i),))
+        findings.add(result)
+        severity[result] = level
+
+
+def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=None, synthetic_exclusions=None, check_boxes=None):
     """compare() of a KiCad report and a hyperdrc report of the same board, whose checked items
     are `scope` (checked_uuids of the board's text). creepage=False: KiCad didn't check it, so
     hyperdrc's creepage findings are counted apart (creepage_unchecked), not as extra.
@@ -2678,6 +3088,7 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=No
     osev = severities(ours, edge_roles=edge_roles, is_kicad=False)
     field_keys(kicad, scope, k, ksev, True)
     field_keys(ours, scope, o, osev, False)
+    mask_witnesses(kicad, ours, k, ksev)
     repeated_text_limits(kicad, k, ksev)
     repeated_text_limits(ours, o, osev)
     for make_keys in (angle_keys, sliver_keys, length_keys, skew_keys, via_count_keys, gap_keys, uncoupled_keys, profile_keys, unconnected_keys, zone_keys):
@@ -2752,7 +3163,7 @@ def compare_reports(kicad, ours, scope, creepage=True, board_text=None, given=No
     osev.update(op)
     unconfirmed = match_exclusions(kicad, ours, {f: ksev.get(f) for f in k}, osev, uncertain_paths, edge_roles)
     capped = kicad_capped(kicad)
-    fallback = clearances_after_short_limit(kicad, ours, k, o, board_text) if "shorting_items" in capped else set()
+    fallback = clearances_after_short_limit(kicad, ours, k, o, board_text, check_boxes) if "shorting_items" in capped else set()
     k.difference_update(("clearance", ids) for ids in fallback)
     result = compare(k, o, capped, ksev, osev, overlaps(ours), capped_graphic_shorts(ours, capped))
     result["other_via"] = len(other_via)
@@ -2809,7 +3220,7 @@ def table(rows):
             lines.append(text)
         pairs = c.get("clearances_after_short_limit")
         if pairs:
-            lines.append("\n%s: KiCad reported %d pad contacts as clearances after its short limit. "
+            lines.append("\n%s: KiCad reported %d contacts as clearances after its short limit. "
                          "They are included in the count beyond the limit." % (r["board"], len(pairs)))
     return "\n".join(lines)
 

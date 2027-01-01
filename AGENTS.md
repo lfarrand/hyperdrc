@@ -243,7 +243,9 @@ edit. This file holds the standing rules. What to build next is in
   axis-aligned (KiCad's SHAPE_SIMPLE against SHAPE_RECT). Keep the port literal, quirks
   included: `tests/test_kicad_creep.cpp` works each function by hand, and
   `tests/kicad/creep_kicad_arcs` pins KiCad's answers. Lee's decision (PLAN section 3).
-  An arc against a curved wall makes the report incomplete (PLAN item 15).
+  Without a minimum groove width, an arc against a curved wall can make
+  the report incomplete (PLAN item 15). The groove graph follows KiCad's
+  own end cap tests (`creep_groove_arc_wall`).
   For a full ring by a round wall, check KiCad's outer circle and end cap.
   If neither gives a path, there is no missing connection for that pair.
   For an arc against a track, KiCad 10.0.9 keeps the shortest path by value

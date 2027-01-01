@@ -19,7 +19,7 @@ constexpr FileItemKind kBoard[] = {
     {"net", Read},
     {"footprint", Read},
     {"gr_line", Read},
-    {"gr_text", Noted},
+    {"gr_text", Read},
     {"zone", Read},
     {"gr_circle", Read},
     {"generated", Read},  // a group; KiCad 11 via_stitch and via_stack generators are noted
@@ -29,7 +29,7 @@ constexpr FileItemKind kBoard[] = {
     {"gr_curve", Read},
     {"gr_ellipse", Noted},
     {"gr_ellipse_arc", Noted},
-    {"gr_text_box", Noted},
+    {"gr_text_box", Read},
     {"dimension", Noted},
     {"table", Noted},
     {"drill_chart", Noted},    // KiCad 11 generated table (PCB_TABLE subclass)
@@ -64,9 +64,9 @@ constexpr FileItemKind kBoard[] = {
 
 constexpr FileItemKind kFootprint[] = {
     {"fp_line", Read},
-    {"property", Noted},
+    {"property", Read},
     {"pad", Read},
-    {"fp_text", Noted},
+    {"fp_text", Read},
     {"layer", Read},
     {"uuid", Read},
     {"at", Read},
@@ -85,7 +85,7 @@ constexpr FileItemKind kFootprint[] = {
     {"fp_curve", Read},
     {"fp_ellipse", Noted},
     {"fp_ellipse_arc", Noted},
-    {"fp_text_box", Noted},
+    {"fp_text_box", Read},
     {"dimension", Noted},
     {"table", Noted},
     {"barcode", Noted},
@@ -101,7 +101,7 @@ constexpr FileItemKind kFootprint[] = {
     {"units", NotCopper},
     {"component_classes", Read},
     {"embedded_files", NotCopper},
-    {"solder_mask_margin", NotCopper},
+    {"solder_mask_margin", Read},
     {"solder_paste_margin", Read},
     {"solder_paste_margin_ratio", Read},
     {"locked", Read},

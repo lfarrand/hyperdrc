@@ -30,11 +30,19 @@ const std::string kEmpty;
 
 using scan::is_space;
 
+// A quote in a bare atom is data. Only whitespace and parentheses end it.
+constexpr auto atom_end = [] {
+    std::array<bool, 256> ends{};
+    for (unsigned i = 0; i < ends.size(); ++i)
+        ends[i] = is_space(static_cast<char>(i)) || i == '(' || i == ')';
+    return ends;
+}();
+
 class Reader {
 public:
     Reader(std::string_view t, const KeepFn& keep) : text_(t), keep_(keep) {}
     Reader(std::string_view t, const ParseFilter& f, std::pmr::memory_resource* arena = nullptr)
-        : text_(t), keep_(f.top), nested_(f.nested), nested_kw_(f.nested_kw), fast_skip_(f.fast_skip),
+        : text_(t), keep_(f.top), nested_(f.nested), nested_kw_(f.nested_kw), fast_skip_(f.fast_skip), direct_(f.direct),
           keep_drawing_ids_(f.keep_drawing_ids), arena_(arena) {
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
     }
@@ -70,7 +78,8 @@ public:
                 pos_ = e.begin;
                 line_ = e.line;
             }
-            into.items.push_back(text_[pos_] == '(' ? read_list() : read_atom());
+            if (text_[pos_] == '(') into.items.push_back(read_list());
+            else read_atom(into.items.emplace_back());
             // An unquoted word with a quote in it (KiCad writes none): the scan took the rest for
             // a string, so the elements may not be the ones the plain reader finds.
             if (pos_ != e.end) throw ParseError("a quote inside an unquoted word", e.line);
@@ -82,7 +91,8 @@ public:
         for (++pos_; n < out.size(); ++n) {
             skip_space();
             if (pos_ >= text_.size() || text_[pos_] == '(' || text_[pos_] == ')') break;
-            out[n] = read_atom();
+            out[n] = SNode{};
+            read_atom(out[n]);
         }
         return n;
     }
@@ -94,6 +104,7 @@ private:
     NestedKeepFn nested_;
     NestedKwFn nested_kw_;
     FastSkipFn fast_skip_ = nullptr;
+    NestedKeepFn direct_;
     bool keep_drawing_ids_ = false;
 
     std::pmr::memory_resource* arena_ = nullptr;
@@ -202,6 +213,11 @@ private:
                     line_ = save_line;
                 } else {
                     skip_list(save_line);
+                    if (!quick && direct_ && direct_(parent_kw, kw, text_.substr(save, pos_ - save))) {
+                        node.items.push_back(skipped_list(kw, save_line, save, pos_));
+                        node.items.back().direct = true;
+                        return;
+                    }
                     if (quick < 0 || !nested_(parent_kw, kw, text_.substr(save, pos_ - save))) {
                         // The board loader needs no placeholder for ignored graphics.
                         // Keep position 1 for the library name even on malformed input.
@@ -225,7 +241,7 @@ private:
             node.items.push_back(read_list());
             return;
         }
-        node.items.push_back(read_atom());
+        read_atom(node.items.emplace_back());
     }
 
     // At '(': the unquoted keyword that follows (possibly empty). Moves past it.
@@ -376,29 +392,30 @@ private:
         }
     }
 
-    SNode read_atom() {
-        SNode a;
+    // Fill a fresh node in place. Most atoms fit in the string itself.
+    void read_atom(SNode& a) {
         a.line = line_;
         const char* d = text_.data();
         const std::size_t n = text_.size();
         if (d[pos_] == '"') {
             ++pos_;
-            // Fast path: plain ASCII quoted string with no escapes or newlines (99.9%+ of KiCad strings).
-            const std::size_t fast_start = pos_;
-            std::size_t p = fast_start;
-            while (p < n) {
-                const unsigned char ch = static_cast<unsigned char>(d[p]);
-                if (ch == '"') {
-                    a.atom.assign(d + fast_start, p - fast_start);
-                    a.quoted = true;
-                    pos_ = p + 1;
-                    return a;
-                }
-                if (ch == '\\' || ch == '\n' || ch >= 0x80) break;
-                ++p;
+            a.quoted = true;
+            // Most strings are layer names or UUIDs. Copy the whole span
+            // once. Leave escapes and line counts to the decoder below.
+            const auto start = pos_;
+            auto end = start;
+            while (end < text_.size()) {
+                const auto c = static_cast<unsigned char>(text_[end]);
+                if (c == '"' || c == '\\' || c == '\n' || c >= 0x80) break;
+                ++end;
             }
-            std::string s(d + fast_start, p - fast_start);
-            pos_ = p;
+            auto& s = a.atom;
+            s.assign(text_.substr(start, end - start));
+            pos_ = end;
+            if (pos_ < text_.size() && text_[pos_] == '"') {
+                ++pos_;
+                return;
+            }
             bool ascii = true;
             for (;;) {
                 if (pos_ >= n) throw ParseError("unterminated quoted string", a.line);
@@ -427,9 +444,9 @@ private:
                                 const auto remaining = n - pos_;
                                 const auto count = std::min<std::size_t>(remaining, hex ? 2 : 3);
                                 unsigned value = 0;
-                                const auto end = std::from_chars(first, first + count, value, hex ? 16 : 8).ptr;
-                                pos_ += static_cast<std::size_t>(end - first);
-                                s += end == first ? 'x' : static_cast<char>(value & 255u);
+                                const auto escape_end = std::from_chars(first, first + count, value, hex ? 16 : 8).ptr;
+                                pos_ += static_cast<std::size_t>(escape_end - first);
+                                s += escape_end == first ? 'x' : static_cast<char>(value & 255u);
                                 ascii = ascii && value < 0x80;
                                 continue;
                             }
@@ -440,33 +457,19 @@ private:
                 s += c;
             }
             if (!ascii && !valid_utf8(s)) throw ParseError("invalid UTF-8 in a string", a.line);
-            a.atom = std::move(s);
-            a.quoted = true;
-            return a;
+            return;
         }
-        static constexpr auto kAtom = [] {
-            std::array<std::uint8_t, 256> t{};
-            for (int i = 0; i < 256; ++i) {
-                const char ch = static_cast<char>(i);
-                if (i >= 0x80) t[static_cast<std::size_t>(i)] = 2;
-                else if (is_space(ch) || ch == '(' || ch == ')') t[static_cast<std::size_t>(i)] = 0;
-                else t[static_cast<std::size_t>(i)] = 1;
-            }
-            return t;
-        }();
-        const std::size_t start = pos_;
-        std::size_t p = start;
-        while (p < n && kAtom[static_cast<unsigned char>(d[p])] == 1) ++p;
-        if (p < n && kAtom[static_cast<unsigned char>(d[p])] == 2) {
-            while (p < n && kAtom[static_cast<unsigned char>(d[p])] != 0) ++p;
-            a.atom.assign(d + start, p - start);
-            pos_ = p;
-            if (!valid_utf8(a.atom)) throw ParseError("invalid UTF-8 in a string", a.line);
-            return a;
+        auto end = pos_;
+        unsigned char bits = 0;
+        while (end < text_.size()) {
+            const auto c = static_cast<unsigned char>(text_[end]);
+            if (atom_end[c]) break;
+            bits |= c;
+            ++end;
         }
-        a.atom.assign(d + start, p - start);
-        pos_ = p;
-        return a;
+        a.atom.assign(text_.substr(pos_, end - pos_));
+        pos_ = end;
+        if (bits >= 0x80 && !valid_utf8(a.atom)) throw ParseError("invalid UTF-8 in a string", a.line);
     }
 };
 }  // namespace

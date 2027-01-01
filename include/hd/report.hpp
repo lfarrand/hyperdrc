@@ -79,6 +79,10 @@ struct ReportTiming {
 void write_json(std::ostream& os, const Board& b, const Rules& rules, const DrcResult& r, const std::string& source,
                 ReportTiming* timing = nullptr, bool emit_timing = true, std::optional<bool> complete = std::nullopt);
 
+// Creepage design-review table as RFC 4180 CSV with LF line endings. Distances are in mm.
+// Columns: rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer.
+void write_creepage_table(std::ostream& os, const Board& b, const DrcResult& r);
+
 // The report as a SARIF 2.1.0 log, for GitHub's code scanning and other SARIF readers. Each
 // finding type is a rule. A result's fingerprint comes from its type and the ids of its items, so
 // it stays the same when other items move. `complete` is false when a requested check was not

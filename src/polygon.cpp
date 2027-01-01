@@ -74,10 +74,10 @@ bool Polygon::axis_rectangle() const {
 namespace {
 inline std::size_t grid_bin(double v, double origin, double inv_step, std::size_t limit) {
     const double d = (v - origin) * inv_step;
-    // The grids and bands are bounded. Clamp queries outside the polygon
-    // before converting the coordinate to a signed integer.
-    const auto last = static_cast<int>(limit - 1);
-    return static_cast<int>(std::min(std::max(0.0, d), static_cast<double>(last)));
+    if (!(d > 0.0)) return 0;
+    // Both axes and the bands have at most 4097 bins.
+    const auto last = static_cast<std::uint32_t>(limit - 1);
+    return d >= last ? last : static_cast<std::uint32_t>(d);
 }
 }  // namespace
 

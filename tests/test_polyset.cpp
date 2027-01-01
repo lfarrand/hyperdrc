@@ -130,6 +130,35 @@ TEST_CASE("a ring that crosses itself is filled where its winding is not 0", "[p
     CHECK_FALSE(oracle::inside(u, 10, 17));
 }
 
+TEST_CASE("Local minima and edge tops share one scan line", "[polyset]") {
+    // Two minima meet four edge tops at y = 10. Another minimum meets
+    // the next row at zero. Keep the vertex order from KiCad 10.0.9.
+    const PolySet input{{box(0, 10, 10, 20), {}}, {box(20, 10, 30, 20), {}},
+                        {box(-5, 0, 15, 10), {}}, {box(15, 0, 35, 10), {}}, {box(5, -10, 25, 0), {}}};
+    const PolySet expected{{{{30, 20}, {20, 20}, {20, 10}, {15, 10}, {10, 10}, {10, 20}, {0, 20},
+                             {0, 10}, {-5, 10}, {-5, 0}, {5, 0}, {5, -10}, {25, -10}, {25, 0},
+                             {35, 0}, {35, 10}, {30, 10}}, {}}};
+    CHECK(unite(input) == expected);
+    CHECK(simplify_cached(input, nullptr, {}) == expected);
+}
+
+TEST_CASE("A sweep keeps the same contour order across the scan line queue limit", "[polyset]") {
+    // The rectangles in each row start together. Both sides of each
+    // one end at the same height. The next row starts with an empty queue.
+    for (int count : {63, 64, 65, 128}) {
+        CAPTURE(count);
+        PolySet input, expected;
+        for (int y : {10, -200}) {
+            for (int i = 0; i < count; ++i) {
+                const int x = 20 * i, top = y - 10 - i;
+                input.push_back({box(x, top, x + 10, y), {}});
+                expected.push_back({{{x + 10, y}, {x, y}, {x, top}, {x + 10, top}}, {}});
+            }
+        }
+        CHECK(unite(input) == expected);
+    }
+}
+
 TEST_CASE("An ordered scan line can precede a crossing", "[polyset]") {
     // The rectangles set scan lines at y = 15, 10, 8 and 4. The diagonals
     // have equal x at 10 and change order at 8. Keep the contour order
@@ -158,7 +187,7 @@ TEST_CASE("An ordered scan line keeps the x positions for a later horizontal edg
 TEST_CASE("Horizontal splits keep the holes of a slotted outline in order", "[polyset]") {
     // The path goes from the left edge to each hole and back on the same
     // segment. Pin the full output from Clipper2 in KiCad 10.0.9.
-    for (int count : {31, 32, 96}) {
+    for (int count : {31, 32, 33, 47, 48, 49, 96}) {
         CAPTURE(count);
         const int height = 20 * count + 20;
         PolySet input{{box(0, 0, 1000, height), {}}};
@@ -653,6 +682,17 @@ TEST_CASE("simplify keeps scan lines from distant contours", "[polyset]") {
     REQUIRE(result[0].outline.size() == 6);
     CHECK(simplify_cached(shapes, nullptr, {}) == result);
     CHECK(result[0].outline[4] == Point{90674755, 154681380});
+    CHECK(fracture(shapes) == std::vector<Ring>{result[0].outline, result[1].outline});
+
+    // The large-layer sort must keep the distant height even if
+    // hundreds of other contours supply the same scan lines.
+    auto rows = shapes;
+    for (int x = 0; x < 300; ++x)
+        rows.push_back({box(x * 100, -200, x * 100 + 50, -100), {}});
+    const auto sorted = simplify_cached(rows, nullptr, {});
+    REQUIRE(sorted.size() == 302);
+    CHECK(sorted[0] == result[0]);
+    CHECK(sorted[1] == result[1]);
 
     // A flat contour or a repeated point does not supply a scan line.
     auto flat = shapes;
@@ -691,6 +731,29 @@ TEST_CASE("A plane keeps the scan lines of absorbed copper across zero", "[polys
 namespace {
 PolySet layer_union(PolySet input) { return simplify_cached(std::move(input), nullptr, {}); }
 }  // namespace
+
+TEST_CASE("A track can meet a diagonal hole edge at either end or along its closing edge", "[polyset]") {
+    const Ring hole{{-1000, 0}, {0, 1000}, {1000, 0}, {0, -1000}};
+    const Ring plane = make_fractured_plane(ngon(0, 0, 5000, 80, true), {hole});
+    for (int sign : {-1, 1}) {
+        for (int gap : {-1, 0, 1}) {
+            CAPTURE(sign, gap);
+            Ring track = box(200, 200, 500, 500 - gap);
+            for (auto& p : track) p.x *= sign;
+            for (int i = 0; i < 4; ++i) {
+                std::rotate(track.begin(), track.begin() + 1, track.end());
+                const PolySet in{{plane, {}}, {track, {}}};
+                PlaneCache cache(1);
+                const auto got = simplify_cached(in, &cache, {0});
+                REQUIRE(cache.slots[0].plane);
+                const auto expected = unite(in);
+                CHECK(got.size() == expected.size());
+                CHECK(area(got) == area(expected));
+                CHECK(point_count(got) == point_count(expected));
+            }
+        }
+    }
+}
 
 TEST_CASE("simplify un-fractures verified planes and handles every interaction phase", "[polyset]") {
     // Concave notched outer contour (>= 80 vertices along jagged edge) with small, tall, and >48-vertex holes.

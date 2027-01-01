@@ -57,7 +57,9 @@ add_library(hd_core ${hd_core_type}
   src/sliver.cpp
   src/connection_width.cpp
   src/pad.cpp
+  src/mask_curves.cpp
   src/graphic.cpp
+  src/text.cpp
   src/areas.cpp
   src/assertions.cpp
   src/courtyard.cpp

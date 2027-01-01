@@ -382,6 +382,12 @@ class CommittedBoardTests(Folder):
                                 elif b.name == "connection_via_span" and node[:2] == ["via", "micro"]:
                                     self.assertEqual(part, ["layers", '"In17.Cu"', '"B.Cu"'])
                                     self.assertNotIn('"In17.Cu"', layers)
+                                elif b.name == "neck_disabled_via" and node[0] == "via" and "micro" in node:
+                                    self.assertEqual(part, ["layers", '"In14.Cu"', '"B.Cu"'])
+                                    self.assertEqual(b.copper(), ["F.Cu", "B.Cu"])
+                                elif b.name == "mask_disabled_via" and node[0] == "via" and "buried" in node:
+                                    self.assertEqual(part, ["layers", '"F.Cu"', '"In7.Cu"'])
+                                    self.assertEqual(b.copper(), ["F.Cu", "B.Cu"])
                                 elif b.name == "arc_markers" and node[0] == "arc":
                                     self.assertEqual(part, ["layer", '"In1.Cu"'])
                                     self.assertEqual(b.copper(), ["F.Cu", "B.Cu"])

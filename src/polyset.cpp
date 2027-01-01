@@ -402,23 +402,32 @@ int orient64(Point a, Point b, Point c) {
     return (v > 0) - (v < 0);
 }
 
-bool on_seg64(Point a, Point b, Point p) {
-    return p.x >= std::min(a.x, b.x) && p.x <= std::max(a.x, b.x) &&
-           p.y >= std::min(a.y, b.y) && p.y <= std::max(a.y, b.y);
+// Callers have checked that the closed segment boxes overlap and that
+// the combined span is at most 1e9 nm. For collinear edges the box test
+// already proves contact. Otherwise each segment must straddle the other.
+bool segs_touch_in_box(Point a, Point b, Point c, Point d) {
+    return orient64(a, b, c) * orient64(a, b, d) <= 0 && orient64(c, d, a) * orient64(c, d, b) <= 0;
 }
 
-// Exact closed-segment intersection or touch (safe when combined span <= 1e9 nm).
-bool segs_touch(Point a, Point b, Point c, Point d) {
-    if (std::max(a.x, b.x) < std::min(c.x, d.x) || std::max(c.x, d.x) < std::min(a.x, b.x) ||
-        std::max(a.y, b.y) < std::min(c.y, d.y) || std::max(c.y, d.y) < std::min(a.y, b.y))
-        return false;
-    const int o1 = orient64(a, b, c), o2 = orient64(a, b, d);
-    const int o3 = orient64(c, d, a), o4 = orient64(c, d, b);
-    if (o1 != o2 && o3 != o4) return true;
-    if (o1 == 0 && on_seg64(a, b, c)) return true;
-    if (o2 == 0 && on_seg64(a, b, d)) return true;
-    if (o3 == 0 && on_seg64(c, d, a)) return true;
-    if (o4 == 0 && on_seg64(c, d, b)) return true;
+// Most candidate edges cut a corner off the box around a via or track.
+// Test the two diagonal spans before walking the ring. Keep equality for
+// a point or edge that touches the boundary.
+bool touches_boundary(Point a, Point b, const Ring& ring, const Box2i& box) {
+    const std::int64_t au = std::int64_t{a.x} + a.y, bu = std::int64_t{b.x} + b.y;
+    if (std::max(au, bu) < box.u0 || std::min(au, bu) > box.u1) return false;
+    const std::int64_t av = std::int64_t{a.x} - a.y, bv = std::int64_t{b.x} - b.y;
+    if (std::max(av, bv) < box.v0 || std::min(av, bv) > box.v1) return false;
+
+    const auto [x0, x1] = std::minmax(a.x, b.x);
+    const auto [y0, y1] = std::minmax(a.y, b.y);
+    Point prev = ring.back();
+    for (Point p : ring) {
+        if (!(p.x < x0 && prev.x < x0) && !(p.x > x1 && prev.x > x1) &&
+            !(p.y < y0 && prev.y < y0) && !(p.y > y1 && prev.y > y1) &&
+            segs_touch_in_box(a, b, prev, p))
+            return true;
+        prev = p;
+    }
     return false;
 }
 
@@ -585,7 +594,7 @@ struct RingIndex {
                 if (it->max_before < qx0) break;
                 if (it->x1 < qx0 || it->y1 < qy0 || it->y0 > qy1) continue;
                 const Point a = r[it->idx], b = r[it->idx + 1 == n ? 0 : it->idx + 1];
-                if (segs_touch(a, b, p0, p1)) return true;
+                if (segs_touch_in_box(a, b, p0, p1)) return true;
             }
             return false;
         };
@@ -613,8 +622,7 @@ struct RingIndex {
                 if (it->max_before < q.x0) break;
                 if (it->x1 < q.x0 || it->y1 < q.y0 || it->y0 > q.y1) continue;
                 const Point a = r[it->idx], b = r[it->idx + 1 == n ? 0 : it->idx + 1];
-                for (std::size_t j = 0; j < m; ++j)
-                    if (segs_touch(a, b, other[j], other[j + 1 == m ? 0 : j + 1])) return true;
+                if (touches_boundary(a, b, other, q)) return true;
             }
             return false;
         };
@@ -854,7 +862,6 @@ using detail::BoxIndex;
 using detail::canonical_convex;
 using detail::dir_quadrant;
 using detail::hole_single_top_max;
-using detail::on_seg64;
 using detail::orient64;
 using detail::point_in_ring;
 using detail::point_in_ring_2x;
@@ -863,7 +870,7 @@ using detail::region_box;
 using detail::ring_box;
 using detail::ring_rect;
 using detail::RingIndex;
-using detail::segs_touch;
+using detail::segs_touch_in_box;
 using detail::strictly_convex;
 using detail::within_safe_span;
 
@@ -1231,14 +1238,13 @@ struct ActivePlane {
     bool hole_touches_ring(std::uint32_t h, const Ring& other, const Box2i& q) {
         const Ring& hr = vp->region.holes[h];
         if (hr.size() <= 48) {
-            const std::size_t nb = hr.size(), na = other.size();
+            const std::size_t nb = hr.size();
             for (std::size_t j = 0; j < nb; ++j) {
                 const Point b0 = hr[j], b1 = hr[j + 1 == nb ? 0 : j + 1];
                 if (std::max(b0.x, b1.x) < q.x0 || std::min(b0.x, b1.x) > q.x1 ||
                     std::max(b0.y, b1.y) < q.y0 || std::min(b0.y, b1.y) > q.y1)
                     continue;
-                for (std::size_t i = 0; i < na; ++i)
-                    if (segs_touch(other[i], other[i + 1 == na ? 0 : i + 1], b0, b1)) return true;
+                if (detail::touches_boundary(b0, b1, other, q)) return true;
             }
             return false;
         }
@@ -1577,7 +1583,7 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
         const Ring& rb = ring_of(f.ring_id);
         const Point a0 = ra[e.edge_idx], a1 = ra[e.edge_idx + 1 == ra.size() ? 0 : e.edge_idx + 1];
         const Point b0 = rb[f.edge_idx], b1 = rb[f.edge_idx + 1 == rb.size() ? 0 : f.edge_idx + 1];
-        return segs_touch(a0, a1, b0, b1);
+        return segs_touch_in_box(a0, a1, b0, b1);
     };
     auto adjacent_same_ring = [&](const Seg& e, const Seg& f) {
         if (e.ring_id != f.ring_id) return false;

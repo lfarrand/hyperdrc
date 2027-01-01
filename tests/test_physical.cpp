@@ -491,7 +491,8 @@ TEST_CASE("Physical drill checks start with the native silk drawing", "[physical
                     (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.4) (layers "*.Cu" "*.Mask"))
                     (fp_line (start 0.5 -2) (end 0.5 2) (stroke (width 0.2)) (layer F.SilkS))))"}) {
         CAPTURE(pair);
-        const auto r = physical(Pcb().raw(pair), "(rule silk (layer F.SilkS) (constraint physical_hole_clearance (min 0.4mm)))");
+        const auto r = physical(Pcb().raw(pair), "(rule silk (layer F.SilkS) (constraint physical_hole_clearance (min 0.4mm)))",
+                                true, vt::kSilkMask);
         REQUIRE(r.violations.size() == 1);
         const auto& v = r.violations.front();
         REQUIRE(v.type == vt::kHoleClearance);

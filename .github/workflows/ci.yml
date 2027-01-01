@@ -353,7 +353,7 @@ jobs:
       - name: Check seeded defects on a public board with both tools
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py SeededTests.test_public_defects
       - name: Check incomplete creepage with a clearance finding
-        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_graphic_creepage_with_clearance
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_unread_text_creepage_with_clearance
       - name: Check net-tie pads joined by a footprint zone
         run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_net_tie_zone
       - name: Randomised parity (200 fixed seeds)

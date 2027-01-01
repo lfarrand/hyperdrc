@@ -27,7 +27,8 @@ struct AssertionRule {
 
 // The assertions to check: none when the board ignores the violation type, and none of a rule
 // that isn't applied or has the severity ignore.
-std::vector<AssertionRule> assertion_rules(const Rules& rules);
+// Cache replay includes ignored rules. KiCad evaluates them before filtering findings.
+std::vector<AssertionRule> assertion_rules(const Rules& rules, bool include_ignored = false);
 
 enum class Asserted { Pass, Fail, Unknown };
 // `layer` is the item's own layer, for L.Layer and the area functions.

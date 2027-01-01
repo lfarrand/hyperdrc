@@ -57,7 +57,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(cs.run(self.cmd, self.report, fake), (5, ["error"], [("clearance", ["a", "b"]), ("track_width", ["c"])]))
 
     def test_types_that_hyperdrc_does_not_check_are_left_out(self):
-        fake = FakeCheckers({HYPERDRC: (0, None, [finding("silk_overlap", "a"), finding("clearance", "a", "b")])})
+        fake = FakeCheckers({HYPERDRC: (0, None, [finding("lib_footprint_issues", "a"), finding("clearance", "a", "b")])})
         self.assertEqual(cs.run(self.cmd, self.report, fake), (0, None, [("clearance", ["a", "b"])]))
 
     def test_an_old_report_is_not_read(self):

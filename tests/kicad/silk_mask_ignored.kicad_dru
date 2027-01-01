@@ -1,0 +1,3 @@
+(version 1)
+(rule "Front copper silk" (layer "F.Cu") (constraint silk_clearance (min 0.3mm)))
+(rule "Back copper silk" (layer "B.Cu") (constraint silk_clearance (min 0.3mm)))

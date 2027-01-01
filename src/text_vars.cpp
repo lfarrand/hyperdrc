@@ -415,7 +415,7 @@ void check_one(const Board& board, const Rules& rules, const Text* item, int ind
             }
         }
         if (matched) return;
-        const auto* fp = item && item->footprint >= 0 ? &board.footprints.at(static_cast<std::size_t>(item->footprint)) : nullptr;
+        const auto* fp = item ? board.footprint_at(item->footprint) : nullptr;
         if (item ? unresolved(resolver.shown(raw, fp, 0)) : has_variable(kicad_unescape_string(raw))) report(vt::kUnresolved, {});
     } catch (const Incomplete&) {
         ++result.text_variables_unchecked;
@@ -521,7 +521,7 @@ std::optional<std::string> expand_rule_variables(std::string_view text, const Bo
 }
 
 std::optional<std::string> measured_text(const Text& item, const Board& board, const Rules& rules, bool measuring) {
-    const auto* fp = item.footprint < 0 ? nullptr : &board.footprints.at(static_cast<std::size_t>(item.footprint));
+    const auto* fp = board.footprint_at(item.footprint);
     try {
         Resolver resolver{board, rules, &item};
         resolver.measuring = measuring;

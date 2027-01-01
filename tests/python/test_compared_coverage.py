@@ -220,13 +220,36 @@ class GateTests(Tree):
         self.main()
         names = [os.path.splitext(os.path.basename(b))[0] for b in self.boards]
         self.assertEqual(sorted(names), sorted([os.path.basename(d) for d in bench.DEMOS] + ["one", "two"]))
-        self.assertCountEqual(self.comparisons, [(b, bench.kicad_report_options(b)) for b in self.boards])
+        self.assertCountEqual([(b, args[:-2]) for b, args in self.comparisons],
+                              [(b, bench.kicad_report_options(b)) for b in self.boards])
+        for _, args in self.comparisons:
+            self.assertEqual(args[-2], "--creepage-table")
+            self.assertTrue(args[-1].endswith(".json.csv"))
 
     def test_baseline_reports_use_the_same_board(self):
         boards = [name + ".kicad_pcb" for name in bench.BASELINE_BOARDS]
         cc.run_boards("hd", boards + ["another.kicad_pcb"], self.tmp, self.runner, jobs=1)
         runs = [(b, args[:-1]) for b, args in self.comparisons if "--baseline" in args]
         self.assertEqual(runs, [(b, bench.BASELINE_OPTIONS) for b in boards])
+
+    def test_silk_text_uses_the_matching_project(self):
+        def run(cmd, **kwargs):
+            if "kicad-report" in cmd:
+                self.assertEqual(cmd[cmd.index("--project") + 1], "silk_dimensions.kicad_pro")
+                self.assertEqual(cmd[-2:], ["--only", "silk_over_copper"])
+                self.assertIn("GCOV_PREFIX", kwargs["env"])
+                return subprocess.CompletedProcess(cmd, 2, "report", "")
+            return self.runner(cmd, **kwargs)
+
+        cc.run_boards("hd", ["silk_dimensions.kicad_pcb"], self.tmp, run)
+
+    def test_surface_fixtures_run_the_selected_sarif_checks(self):
+        cc.run_boards("hd", ["mask.kicad_pcb", "another.kicad_pcb"], self.tmp, self.runner, jobs=1)
+        plain, marked = [(board, args) for board, args in self.comparisons if "sarif" in args]
+        self.assertEqual(plain, ("mask.kicad_pcb", bench.SURFACE_OPTIONS))
+        self.assertEqual(marked[0], plain[0])
+        self.assertEqual(marked[1][:-1], bench.SURFACE_OPTIONS + ["--baseline"])
+        self.assertTrue(marked[1][-1].endswith("0.json.baseline"))
 
     def test_severity_runs_only_on_the_two_compared_boards(self):
         boards = [name + ".kicad_pcb" for name in bench.SEVERITY_BOARDS]

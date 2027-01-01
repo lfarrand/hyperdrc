@@ -256,7 +256,7 @@ TEST_CASE("kicad report: ignored checks name what the project ignores and what H
     };
     CHECK(title("track_width") == "Track width");
     CHECK(title("silk_overlap") == "Silkscreen clearance");
-    CHECK(title("solder_mask_bridge") == "Solder mask aperture bridges items with different nets (not checked by HyperDRC)");
+    CHECK(title("solder_mask_bridge").empty());
     CHECK(title("courtyards_overlap").empty());
     CHECK(title("creepage") == "Creepage violation (not checked by HyperDRC)");
     CHECK(title("clearance").empty());
@@ -717,4 +717,33 @@ TEST_CASE("kicad report: footprint zones are omitted from violation items like B
     REQUIRE(r.violations[0].items.size() == 1);
     CHECK(r.violations[0].items[0].uuid == "d0de6f5f-bfbf-5276-a5f1-9b29f6ebc976");
     CHECK(r.violations[1].items.empty());
+}
+
+TEST_CASE("Silkscreen and mask graphics have no net label in the KiCad report", "[kicad_report][silk]") {
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user))
+        (gr_line (start 1 2) (end 3 4) (layer F.SilkS) (width 0.1))
+        (gr_line (start 3 4) (end 5 6) (layer F.Mask) (width 0.1))))");
+    const auto v = finding(vt::kSilkMask, {{ItemKind::Graphic, 0}, {ItemKind::MaskGraphic, 0}}, 0, 0);
+    const auto report = report_on(b, quiet_rules(), {v});
+    const auto& items = report.violations.at(0).items;
+    REQUIRE(items.size() == 2);
+    CHECK(items[0].description == "Segment on F.Silkscreen");
+    CHECK(items[1].description == "Segment on F.Mask");
+}
+
+TEST_CASE("Silk findings use the last pad with a given UUID", "[kicad_report][silk]") {
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user))
+        (footprint SW (layer F.Cu) (at 0 0) (property "Reference" "SW1" (at 0 0) (layer F.SilkS))
+            (pad 4 thru_hole circle (at 1 2) (size 1.2 1.2) (drill 0.9) (layers *.Cu *.Mask)
+                (uuid "00000000-0000-4000-8000-000000000001"))
+            (pad 4 smd rect (at 3 4) (size 1 1.5) (layers F.Cu F.Mask)
+                (uuid "00000000-0000-4000-8000-000000000001")))))");
+    const auto v = finding(vt::kSilkMask, {{ItemKind::Text, 0}, {ItemKind::Pad, 0}}, 0, 0);
+    const auto report = report_on(b, quiet_rules(), {v});
+    const auto& pad = report.violations.at(0).items.at(1);
+    CHECK(pad.pos.x == 3000000);
+    CHECK(pad.pos.y == 4000000);
+    CHECK(pad.description == "Pad 4 [<no net>] of SW1 on F.Cu");
 }

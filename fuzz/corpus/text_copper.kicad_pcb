@@ -1,0 +1,6 @@
+(kicad_pcb (version 20241229) (layers (0 F.Cu signal) (2 B.Cu signal))
+  (gr_text "~{IO}\nAΩ" (at 3 3 30) (layer F.Cu)
+    (effects (font (size 1 1.2) (bold yes) (italic yes)) (justify left top)))
+  (segment (start 3 2) (end 3 7) (width 0.1) (layer F.Cu) (net A))
+  (gr_text_box "A B" (start 1 1) (end 3 5) (layer B.Cu) (stroke (width 0.1))
+    (margins 0 0 0 0) (effects (font (size 1 1)) (justify mirror))))

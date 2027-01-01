@@ -10,7 +10,7 @@
 the kicad-compare job compares with KiCad: the 13 demo boards (DEMOS in tools/bench.py) and each
 board in tests/kicad. For boards with a schematic it uses kicad-cli (on PATH or $KICAD_CLI)
 to export a fresh .net file for both --netlist runs. It uses the options of tools/bench.py,
-tests/kicad/check_report.py and tests/kicad/check_severity.py on the same boards as each
+tests/kicad/check_report.py (including the creepage CSV) and tests/kicad/check_severity.py on the same boards as each
 comparison, and also runs fixtures with a creepage rule in HyperDRC's physical creepage model
 (Lee's decision, 2026-12-27). The KiCad runs use the project groove setting. The tool then
 reads the counters with `gcov` and counts the lines of src/ that did not run. Only unit tests
@@ -135,12 +135,21 @@ def run_boards(binary, boards, prefix, runner=subprocess.run, jobs=JOBS):
         bench.run_hyperdrc(binary, board, report, parity, runner=run)
         # KiCad JSON does not accept --timing. The severity comparison uses
         # the default track and creepage options on its fixtures.
-        options = [bench.kicad_report_options(board) + parity]
+        options = [bench.kicad_report_options(board, report) + parity]
         name = os.path.splitext(os.path.basename(board))[0]
         if name in bench.BASELINE_BOARDS:
             baseline = report + ".baseline"
             os.replace(report, baseline)
             options.append(bench.BASELINE_OPTIONS + [baseline])
+        if name in bench.SILK_TEXT_BOARDS:
+            bench.silk_text_report(binary, board, run)
+        if name in bench.SURFACE_BOARDS:
+            # Keep the full report for the same baseline check as check_report.py.
+            baseline = report + ".baseline"
+            os.replace(report, baseline)
+            options.extend([bench.SURFACE_OPTIONS, bench.SURFACE_OPTIONS + ["--baseline", baseline]])
+            if name == "text_copper":
+                bench.limited_text_reports(binary, board, report, baseline, run)
         if name in bench.SEVERITY_BOARDS:
             options.extend(args + ["--exit-code-violations"] for args in bench.SEVERITY_OPTIONS)
         options.extend(physical_creepage_options(board))

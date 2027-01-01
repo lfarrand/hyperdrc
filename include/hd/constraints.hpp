@@ -19,7 +19,7 @@
 namespace hd {
 
 struct Resolved {
-    std::optional<double> min, max;  // nm
+    std::optional<double> min, opt, max;  // nm
     int rule = -1;                   // the custom rule that decided it (index), -1: board or net class
     const TuningProfile* profile = nullptr;
     std::string severity;            // that rule's severity; "" = the board's for the violation type

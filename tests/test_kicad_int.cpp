@@ -215,6 +215,20 @@ TEST_CASE("kicad_int: a round pad beyond an arc end can lose the nearest point",
     CHECK(start->actual == 104706);
 }
 
+TEST_CASE("kicad_int: rounded sweep excludes the end near a circular pad", "[kicad_int]") {
+    // The effective graphic of arc_pad_slice, after footprint placement.
+    auto arc = stroke({13853590, 33814359}, {14703590, 35286603}, 45000);
+    arc.curved = hd::make_kicad_arc(arc.a, {14382697, 34490375}, arc.b, arc.arc);
+    REQUIRE(arc.curved);
+    auto pad = stroke({15313880, 35209678}, {15313880, 35209678}, 465414);
+    pad.circle = true;
+    for (bool flip : {false, true}) {
+        const auto hit = flip ? arc_collision(pad, arc, 104705, 199995) : arc_collision(arc, pad, 104705, 199995);
+        REQUIRE(hit);
+        CHECK_FALSE(hit->hit);
+    }
+}
+
 TEST_CASE("kicad_int: one track end faces the arc at the exact clearance limit", "[kicad_int]") {
     auto arc = semicircle(0, 10000, 100);
     auto line = stroke({0, 10400}, {0, 11000}, 200);
@@ -443,9 +457,9 @@ TEST_CASE("kicad_int: a stroke can go past the first side of a rectangle", "[kic
     REQUIRE(first);
     CHECK(first->hit);
     CHECK(first->actual == 100000);
-    // The centre projects onto the top side. KiCad moves that point
-    // from -300000 to -100000 and averages it with the arc at -200000.
+    // KiCad averages the moved point at -100000 with the circle at -200000.
     CHECK(arc_pad_position(ring, pad, 110000) == P{0, -150000});
+    CHECK_FALSE(arc_pad_position(ring, pad, 100000));
 }
 
 TEST_CASE("kicad_int: an arc at the side of a polygon", "[kicad_int]") {

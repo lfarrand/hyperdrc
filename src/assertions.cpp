@@ -6,12 +6,12 @@
 
 namespace hd {
 
-std::vector<AssertionRule> assertion_rules(const Rules& rules) {
+std::vector<AssertionRule> assertion_rules(const Rules& rules, bool include_ignored) {
     std::vector<AssertionRule> out;
     if (!rules.custom || !rules.custom->errors.empty() || rules.severity(vt::kAssertion) == "ignore") return out;
     const auto& all = rules.custom->rules;
     for (std::size_t i = 0; i < all.size(); ++i) {
-        if (!all[i].applied() || all[i].severity == "ignore") continue;
+        if (!all[i].applied() || (!include_ignored && all[i].severity == "ignore")) continue;
         for (const auto& k : all[i].constraints)
             if (k.test) out.push_back({static_cast<int>(i), &all[i], &*k.test});
     }

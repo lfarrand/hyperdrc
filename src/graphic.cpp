@@ -11,8 +11,10 @@
 
 #include "copper_builder.hpp"
 #include "core_shape.hpp"
+#include "curve_utils.hpp"
 #include "graphic_outline.hpp"
 #include "kicad_arc.hpp"
+#include "text.hpp"
 #include "kicad_int.hpp"
 #include "kicad_creep.hpp"
 
@@ -496,7 +498,18 @@ std::vector<Vec> flatten_bezier(Vec start, Vec control1, Vec control2, Vec end, 
 void GraphicOutline::arc(Vec start, Vec mid, Vec end, double error) {
     append_outline_point(points, start);
     const auto first = points.size() - 1;
-    append_outline_arc(points, start, mid, end, error);
+    // KiCad stores the chain vertices in the local frame before placement.
+    // The mask union uses those vertices even for a filled polygon.
+    using polyset::curve::point;
+    try {
+        for (auto p : polyset::arc_chain(point(start), point(mid), point(end), 0, polyset::curve::integer(error)))
+            append_outline_point(points, polyset::curve::vec(p));
+    } catch (const std::overflow_error&) {
+        // Keep the existing geometry for pair tests. The mask union must
+        // report this face as incomplete instead of using these vertices.
+        overflow = true;
+        append_outline_arc(points, start, mid, end, error);
+    }
     // SHAPE_LINE_CHAIN::Append keeps arc indices only for more than two points.
     const bool curved = points.size() > first + 2;
     if (curved) arcs.push_back({first, points.size() - first - 1, mid});
@@ -615,6 +628,7 @@ void place_graphic(GraphicGeom& g, Vec at, double angle) {
         auto outline = rect_chain(g.pts[0], g.pts[1], g.corner_radius, kDefaultMaxError);
         g.pts = std::move(outline.points);
         g.outline_arcs = std::move(outline.arcs);
+        g.outline_overflow = outline.overflow;
         g.shape = GraphicShape::Poly;
     }
     for (auto& arc : g.outline_arcs) arc.mid = place(arc.mid, g.arc_end_uncertain);
@@ -783,6 +797,44 @@ PadCopper build_graphic_copper(const GraphicGeom& g, double max_error) {
         }
     }
     return out.take(PadShapeKind::Custom);
+}
+
+// PCB_TEXT::buildBoundingHull for axis-aligned labels. Use the exact
+// ERROR_INSIDE polygon corners of TransformOvalToPolygon. The knockout
+// removes ink inside this frame. The frame itself is always present.
+std::vector<TextStroke> knockout_frame(const Text& text, double error) {
+    const double radius = std::trunc(text.thickness / 2);
+    if (radius < 1 || text.strokes.empty()) return {};
+    const int n = (arc_segments(radius, error, 360) + 7) / 8 * 8;
+    const Vec first = text.strokes.front().a;
+    BBox box{first.x, first.y, first.x, first.y};
+    for (const auto& stroke : text.strokes) {
+        Vec a = stroke.a, b = stroke.b;
+        if (a.x > b.x) std::swap(a, b);
+        const double angle = -std::atan2(b.y - a.y, b.x - a.x) * 180 / kPi;
+        const double len = std::round(length(b - a));
+        auto add = [&](Vec point) {
+            const Vec p = a + rotate_board(point, angle);
+            box.minx = std::min(box.minx, p.x);
+            box.maxx = std::max(box.maxx, p.x);
+            box.miny = std::min(box.miny, p.y);
+            box.maxy = std::max(box.maxy, p.y);
+        };
+        for (int sign : {1, -1}) {
+            add({0, sign * radius});
+            add({len, sign * radius});
+            for (int i = 0; i < n / 2; ++i) {
+                const double theta = (2 * i + 1) * kPi / n;
+                const double x = std::round(radius * std::sin(theta));
+                const double y = std::round(radius * std::cos(theta));
+                add({sign > 0 ? len + x : -x, sign * y});
+            }
+        }
+    }
+    const double margin = std::max(std::round(text.thickness / 2), std::round(text.height / 9));
+    const Vec a{box.minx - margin, box.miny - margin}, b{box.maxx + margin, box.maxy + margin};
+    const Vec c{a.x, b.y}, d{b.x, a.y};
+    return {{a, c, 0}, {c, b, 0}, {b, d, 0}, {d, a, 0}};
 }
 
 }  // namespace hd

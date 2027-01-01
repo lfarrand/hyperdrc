@@ -54,6 +54,12 @@ as net chains, stacked microvias, via stitching, guard zones, copper thieving
 and custom properties. Such a check is incomplete. KiCad 10.0.9 remains the
 reference for DRC results. See [the field list](docs/ARCHITECTURE.md#kicad-11-board-fields).
 
+HyperDRC checks the copper strokes of board and footprint text. On disabled
+copper layers, the edge check includes turned stroke text boxes. HyperDRC checks silkscreen
+overlap, clearance to the board edge and clipping by mask openings. It also checks
+for solder mask bridges between different nets. Custom rules can set the silk
+clearance and mask expansion or allow a bridge.
+
 HyperDRC checks text height, stroke thickness and mirroring. Project limits apply to
 silkscreen text. Custom rules can specify limits on other layers. For outline fonts,
 the default build checks the saved glyphs of board text boxes when it can verify the
@@ -120,12 +126,16 @@ The [original speed measurements](docs/BENCHMARKS.md) used KiCad 10.0.8 before t
 HyperDRC was 25 to 170 times faster than `kicad-cli pcb drc`. The 85 MB Jetson board took
 0.66 s in HyperDRC and 48 s in KiCad. The 70 MB vme-wren board took 0.80 s and 114 s.
 
-KiCad must still check silkscreen, solder mask and the copper geometry of text.
-Copper graphics and text on the board or in footprints make creepage checks incomplete.
+Use KiCad for knockout text on enabled copper, unsupported layouts and outline text without
+usable glyphs. Area conditions on mask rules and unsupported mask pad geometry
+make the check incomplete.
+Both creepage models use board copper graphics. The physical model also uses
+footprint drawings and stroke text. Unread copper makes the check incomplete.
 The copper sliver check joins all copper on each layer using KiCad 10.0.9's default
 limits of 20 degrees and 80 µm. It includes rounded rectangles and treats hatched graphics as
-solid. Unread copper, such as text, makes that layer incomplete. Use HyperDRC after each edit and KiCad's DRC for the final
-check. See the [roadmap](docs/ROADMAP.md) for the next steps.
+solid. Unread copper makes that layer incomplete.
+Use HyperDRC after each edit and KiCad's DRC for the final check. See the
+[roadmap](docs/ROADMAP.md) for the next steps.
 
 The physical creepage model uses the minimum groove width from the project.
 Use `--creepage-groove-um N` to set it in micrometres for one run. Alternatively,
@@ -234,6 +244,7 @@ With `--input -`, HyperDRC reads the board from standard input. It then finds no
 | `--epsilon-um N` | 0.5 | Distance rules are relaxed by this much (KiCad's `DRCEpsilon`). |
 | `--all-track-errors` | | A pair with a copper finding also gets its hole clearance finding (as `kicad-cli pcb drc --all-track-errors`). |
 | `--keep-nets` | | Keep every track's and via's net as in the file (KiCad gives them the net of the pads they touch first). |
+| `--creepage-table FILE` | | Write a [CSV table](docs/USER_GUIDE.md#5a-creepage) for design review (`-` for stdout). Both outputs use LF. Each row gives the required distance, measured distance and margin for one rule and net pair. If no path is in range, the row gives lower bounds. Use a separate output from `--report`. |
 | `--only TYPES` | all types | Check only these finding types (a list with commas). Repeatable. The reader skips the items that no selected check uses. `--help` lists the types. |
 | `--skip TYPES` | | Check all types (or those of `--only`) except these. Repeatable. |
 | `--font FACE=FILE` | | Map outline font `FACE` to exact font `FILE` (repeatable, requires `-DHD_OUTLINE_FONTS=ON`). |

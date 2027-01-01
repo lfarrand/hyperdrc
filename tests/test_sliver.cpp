@@ -20,6 +20,24 @@ TEST_CASE("rounded and hatched graphics cover only the tips inside their copper"
     CHECK(tips == std::vector<double>{10e6, 20e6, 40e6, 60e6, 80e6});
 }
 
+TEST_CASE("text can cover the tip of a pad on one of two identical planes", "[sliver]") {
+    const Board b = load_board(std::filesystem::path(__FILE__).parent_path() / "kicad/sliver_text.kicad_pcb");
+    Rules rules;
+    rules.min_connection = 100000;
+    for (const int threads : {1, 4}) {
+        DrcOptions opt;
+        opt.threads = threads;
+        opt.checks = CheckSet{};
+        opt.checks.add(vt::kCopperSliver);
+        opt.checks.add(vt::kConnectionWidth);
+        const auto result = run_drc(b, rules, opt);
+        CHECK(result.sliver_layers_unchecked == 0);
+        REQUIRE(result.violations.size() == 1);
+        CHECK(result.violations.front().type == vt::kCopperSliver);
+        CHECK(result.violations.front().layer == 1);
+    }
+}
+
 TEST_CASE("sliver copper rounds both half sizes of a rectangular pad", "[sliver]") {
     test::Pcb p(false);
     p.raw(R"((footprint "P" (layer "F.Cu") (at 0 0)
@@ -148,7 +166,7 @@ TEST_CASE("custom pad arcs and cuts keep KiCad's sliver tips after rotation", "[
 
 TEST_CASE("slivers skip layers with missing geometry and check the other layers", "[sliver]") {
     test::Pcb p(false);
-    p.raw(R"((gr_text "F" (layer "F.Cu")))");
+    p.raw(R"((gr_text "F" (layer "F.Cu" knockout)))");
     p.raw(R"((gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 5 1.5) (xy 1 2) (xy 1 3) (xy 0 3))
               (stroke (width 0)) (fill yes) (layer "B.Cu")))");
     Board b = read_board(p.str());
@@ -339,6 +357,38 @@ TEST_CASE("Sliver via circles keep their vertex order and check every centre", "
         CHECK((*actual)[i].outline == (*expected)[i].outline);
     b.vias[1].at.x = INT32_MAX;
     CHECK_FALSE(layer_copper(b, 0, 20000));
+}
+
+TEST_CASE("Slivers keep separate circle templates for vias and pads of the same radius", "[sliver]") {
+    test::Pcb p(false);
+    p.via(0, 0, 0.4, 0.2, "N").via(2, 0, 1, 0.2, "N").via(4, 0, 0.4, 0.2, "N");
+    p.raw(R"((footprint "P" (layer "F.Cu") (at 0 0)
+        (pad "1" smd circle (at 0 2) (size 0.4 0.4) (layers "F.Cu"))
+        (pad "2" smd circle (at 4 2 30) (size 0.400001 0.400001) (layers "F.Cu"))))");
+    Board board = read_board(p.str());
+    REQUIRE(board.pads.size() == 2);
+    board.pads.back().at.x += 0.5;
+    const auto copper = layer_copper(board, 0, 20000);
+    REQUIRE(copper);
+    REQUIRE(copper->size() == 5);
+    int vias = 0, pads = 0;
+    for (const auto& region : *copper) {
+        const auto& ring = region.outline;
+        REQUIRE_FALSE(ring.empty());
+        if (ring.front().y > 1000000) {
+            ++pads;
+            REQUIRE(ring.size() == 16);
+            const int centre = ring.front().x > 2000000 ? 4000001 : 0;
+            CHECK(ring[0].x + ring[8].x == 2 * centre);
+        } else if (ring.front().x < 1000000 || ring.front().x > 3000000) {
+            ++vias;
+            CHECK(ring.size() == 8);
+        }
+    }
+    CHECK(vias == 2);
+    CHECK(pads == 2);
+    board.pads.back().at.y = INT32_MIN;
+    CHECK_FALSE(layer_copper(board, 0, 20000));
 }
 
 TEST_CASE("copper_sliver project exclusions match position and copper layer", "[sliver][exclusions]") {

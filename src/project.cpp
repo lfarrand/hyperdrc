@@ -220,6 +220,8 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
         if (mm_member(*r, "min_connection", connection) && connection <= 1e8) rules.min_connection = connection;
         mm_member(*r, "min_track_width", rules.min_track_width);
         double value = 0;
+        if (const Json* silk = r->get("min_silk_clearance"); silk && silk->is_number() && silk->number >= -10 && silk->number <= 100)
+            rules.silk_clearance = to_nm(silk->number);
         if (mm_member(*r, "min_text_height", value) && value <= 100000000) rules.min_text_height = value;
         if (mm_member(*r, "min_text_thickness", value) && value <= 25000000) rules.min_text_thickness = value;
         mm_member(*r, "min_via_diameter", rules.min_via_diameter);
@@ -234,6 +236,7 @@ void apply_project(const Json& project, Rules& rules, std::vector<std::string>& 
             rules.min_resolved_spokes = static_cast<int>(n->number);
         if (const Json* h = r->get("use_height_for_length_calcs"); h && h->type == Json::Type::Bool)
             rules.use_height_for_length_calcs = h->boolean;
+        if (mm_member(*r, "solder_mask_to_copper_clearance", value) && value <= 25000000) rules.mask_to_copper = value;
         // KiCad keeps its default for a value outside 0.1 um to 1 mm.
         if (double err = 0; mm_member(*r, "max_error", err) && err >= 100 && err <= 1e6) rules.max_error = err;
         // KiCad: from 0 to 25 mm, and a value out of that range is not used.

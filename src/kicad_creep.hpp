@@ -56,6 +56,9 @@ Vec resized(Vec v, double length);
 // The arc as KiCad builds it from a track drawn from `start` through `mid` to `end`.
 KicadArc arc_of_track(Vec start, Vec mid, Vec end, double width);
 
+// SHAPE_ARC from a track, graphic or pad. Keep the original three points when available.
+Piece arc_piece(const Arc& arc, double radius, Vec start, Vec mid, Vec end);
+
 // The semicircle at one end of an unplated slot. The axis points towards the other end.
 KicadArc slot_end(Vec centre, Vec axis, double radius);
 
@@ -159,7 +162,10 @@ std::vector<Connection> edge_arc_arc(const KicadArc& a, const KicadArc& b, doubl
 // start side (first) and on its end side (second)?
 std::pair<bool, bool> arc_tangents(const KicadArc& a, Vec p);
 
-// CU_SHAPE_CIRCLE and CU_SHAPE_SEGMENT ::Paths( BE_SHAPE_ARC ). a1 and a2 are KiCad's points.
+// CU_SHAPE_ARC::Paths(BE_SHAPE_CIRCLE) uses the copper arc alone.
+std::vector<Connection> arc_hole(const KicadArc& a, double max_weight);
+// CU_SHAPE_*::Paths(BE_SHAPE_ARC). a1 and a2 are KiCad's points.
+std::vector<Connection> arc_rim(const KicadArc& a, const KicadArc& rim, double max_weight);
 std::vector<Connection> circle_rim(const Circle& c, const KicadArc& rim, double max_weight);
 std::vector<Connection> segment_rim(const Segment& s, const KicadArc& rim, double max_weight);
 

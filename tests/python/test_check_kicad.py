@@ -31,8 +31,8 @@ class CountTests(unittest.TestCase):
         self.assertEqual(ck.counts(report), {"clearance/error": 2, "clearance/warning": 1, "track_width/error": 1})
 
     def test_other_types_do_not_count(self):
-        self.assertNotIn("silk_overlap", ck.bench.TYPES)
-        self.assertEqual(ck.counts({"violations": [finding("silk_overlap"), {}]}), {})
+        self.assertNotIn("lib_footprint_issues", ck.bench.TYPES)
+        self.assertEqual(ck.counts({"violations": [finding("lib_footprint_issues"), {}]}), {})
 
     def test_no_findings(self):
         self.assertEqual(ck.counts({"violations": []}), {})
@@ -59,7 +59,7 @@ class Folder(unittest.TestCase):
 
 class CheckTests(Folder):
     def test_equal(self):
-        self.report("a", finding("clearance"), finding("silk_overlap"))
+        self.report("a", finding("clearance"), finding("lib_footprint_issues"))
         self.report("b")
         self.assertEqual(ck.check(self.tmp, {"a": self.want(clearance__error=1), "b": self.want()}), [])
         self.assertEqual(ck.check(self.tmp, {}), [])

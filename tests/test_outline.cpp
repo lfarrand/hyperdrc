@@ -9,6 +9,7 @@
 #include <limits>
 #include <sstream>
 
+#include "../src/outline.hpp"
 #include "fixtures.hpp"
 #include "hd/board.hpp"
 #include "hd/drc.hpp"
@@ -129,8 +130,8 @@ TEST_CASE("outline: ends up to 10 um apart are joined", "[outline]") {
 TEST_CASE("outline: an outline that crosses itself", "[outline]") {
     CHECK(found(Edge().line(10, 10, 40, 30).line(40, 30, 40, 10).line(40, 10, 10, 30).line(10, 30, 10, 10).text()) == Found{kCross + " @25.000,20.000 1"});
     CHECK(found(Edge().points("poly", {{10, 10}, {40, 30}, {40, 10}, {10, 30}}, "(fill no)").text()) == Found{kCross + " @25.000,20.000 1"});
-    CHECK(found(Edge().rect(10, 10, 30, 30).rect(20, 20, 40, 40).text(), {}, 1) == Found{kCross + " @25.000,25.000 1 2"});
-    CHECK(found(Edge().rect(10, 10, 30, 30).box(28, 15, 33, 18).text(), {}, 1) == Found{kCross + " @29.000,15.000 1 2"});
+    CHECK(found(Edge().rect(10, 10, 30, 30).rect(20, 20, 40, 40).text()) == Found{kCross + " @25.000,25.000 1 2"});
+    CHECK(found(Edge().rect(10, 10, 30, 30).box(28, 15, 33, 18).text()) == Found{kCross + " @29.000,15.000 1 2"});
     CHECK(found(Edge().rect(10, 10, 30, 30).circle(30, 20, 3).text()) == Found{kCross + " @28.500,20.000 1 2", kCross + " @30.000,22.987 1"});
     // KiCad can report two graphics twice, and both findings stay.
     CHECK(found(Edge().rect(10, 10, 40, 30, "(radius 3)").circle(40, 20, 2).text()) ==
@@ -175,7 +176,7 @@ TEST_CASE("outline: a footprint's own outline", "[outline]") {
     };
     CHECK(found(rest + slot(20, 4)).empty());
     CHECK(found(rest + slot(40, -4)) == Found{kCross + " (gap 8.5917 mm) @40.183,14.317 5 1"});
-    CHECK(found(rest + Edge::footprint(20, 20, 0, Edge("fp", 5).circle(-1, 0, 2).circle(1, 0, 2).text()), {}, 2) == Found{kCross + " @20.000,20.000 5 6"});
+    CHECK(found(rest + Edge::footprint(20, 20, 0, Edge("fp", 5).circle(-1, 0, 2).circle(1, 0, 2).text())) == Found{kCross + " @20.000,20.000 5 6"});
     // A pad that only touches the footprint's outline: KiCad decides from its polygon of the pad.
     const DrcResult r = run_drc(board(rest + slot(20, 1.5)), Rules{});
     CHECK(r.outline_not_checked.size() == 1);
@@ -214,13 +215,20 @@ TEST_CASE("outline: a lone circle needs no intersections", "[outline]") {
           Found{"(circle has null or very small radius: 1000 nm) @0.000,0.000 1"});
 }
 
-TEST_CASE("outline: what is not evaluated is said", "[outline]") {
+TEST_CASE("outline: crossed cutouts and coordinate limits", "[outline]") {
     // A cutout that starts inside the board and crosses its edge: KiCad cuts it out of the board
     // with polygon operations.
     DrcResult r = run_drc(board(Edge().rect(10, 10, 40, 30).circle(12, 20, 3).text()), Rules{});
     REQUIRE(r.violations.size() == 1);
     CHECK(r.violations[0].detail == kCross);
-    CHECK(r.outline_not_checked.size() == 1);
+    CHECK(r.outline_not_checked.empty());
+    // The crossing holes become one. A separate island inside another hole remains.
+    const auto nested = Edge().rect(0, 0, 50, 50).rect(2, 2, 8, 8).rect(5, 5, 10, 10)
+                                    .rect(20, 20, 40, 40).rect(22, 22, 25, 25).text();
+    const auto joined = check_outline(board(nested), 5000, true);
+    CHECK(joined.not_checked.empty());
+    CHECK(joined.outer_count == 2);
+    CHECK(joined.rings.size() == 4);
     // Too far out, or too large an arc, for the arithmetic.
     for (const auto& e : {Edge().rect(0, 0, 600, 10).text(), Edge().circle(0, 0, 499).circle(-400, 0, 700).text(),
                           Edge().arc(0, 0, 100, 3.3, 200, 0).text()}) {
@@ -243,7 +251,7 @@ TEST_CASE("outline: polygons with arcs, fills and turned rectangles", "[outline]
     const std::string arcs = "(gr_poly (pts (xy 20 20) (xy 30 20) (arc (start 30 20) (mid 32 22) (end 30 24)) (xy 20 24)) (stroke (width 0) (type solid)) (fill yes) "
                              "(layer \"Edge.Cuts\") (uuid \"5\"))";
     CHECK(found(rest + arcs).empty());
-    CHECK(found(rest + arcs + Edge("gr", 6).circle(20, 22, 1, "(fill yes)").text(), {}, 1).size() == 1);
+    CHECK(found(rest + arcs + Edge("gr", 6).circle(20, 22, 1, "(fill yes)").text()).size() == 1);
     CHECK(found(rest + Edge("gr", 5).circle(20, 22, 1, "(fill hatch)").text()).empty());
     CHECK(found(rest + Edge::footprint(35, 35, 45, Edge("fp", 5).rect(3, 2, -3, -2, "(radius 1)").text())).empty());
     CHECK(found(rest + Edge::footprint(35, 35, 90, Edge("fp", 5).rect(-3, -2, 3, 2, "(radius 1)").points("curve", {{4, 0}, {6, 2}, {8, 2}, {10, 0}}).text()))
