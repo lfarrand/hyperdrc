@@ -760,6 +760,9 @@ The checker draws the stroke with error outside for the copper union and
 inside for the pad hit test. It joins the primitives in pad coordinates
 before rotating the outline. A polygon primitive with an arc uses KiCad's chain of
 points. See `connection_width_custom` and `connection_polygon_arc`.
+For a custom pad rectangle, KiCad orders the two corners along each axis
+before it draws the strokes. The order affects which vertices remain
+after the union (`connection_rect_order`).
 On each layer the checker saves the clipped outline of a straight track before
 rotation and translation. It uses the rounded length and radius as the key.
 It also saves the circle of a via by radius. It checks the coordinates again
@@ -985,9 +988,11 @@ a footprint. In the other checks:
 - Tracks and vias on disabled layers still have ratsnest anchors. A board zone
   fill on a disabled layer is outside the graph. KiCad reports each island as
   isolated copper.
-- A via with such an end has pads on the layers between its ends only. Its layer set
-  (`Via::layers`) can be larger, because KiCad counts layers from the first end. Hole tests and
-  rules use that set.
+- A via with such an end has pads on the layers between its ends only. KiCad counts
+  layers from the first end, so its layer set (`Via::layers`) can extend past the
+  second end or stop short of it. Hole tests and rules use that set. Connection
+  width asks `FlashLayer` on every enabled layer. A pad outside the set can form
+  a neck even when the copper index omits the via (`connection_via_span`).
 - A board zone loses its disabled layers if it has an enabled one. A footprint zone keeps them.
 - `(layer inner)` and name patterns include these layers. A rule that names no enabled layer does
   nothing. A keepout that names none bars the tracks on its layers and nothing else.
@@ -1660,6 +1665,8 @@ Which pairs are searched differs by model. In KiCad's, other copper is passed by
 whose nets' boxes are further apart than the largest creepage is dropped. KiCad uses
 connectivity to get these boxes before it selects a layer. Board graphics, pads, tracks
 and vias on disabled copper layers can extend a box. They add no path on those layers.
+A via still extends its net's box when two bores remove all its copper.
+KiCad then skips the via when it adds path endpoints (`creep_bored_via`).
 An unplated hole without a ring can supply a path endpoint but does not extend its net's
 box (see `creep_disabled`). KiCad tests every distinct padstack shape for the ring.
 Even a circle on an unused layer can exclude the pad from the box when its diameter
@@ -1692,7 +1699,9 @@ crossings with the edge are sorted from the largest y to the smallest, and each 
 them must be narrow enough. KiCad also sorts by x, but its test for that is never true, and the port
 keeps this. Above 16 crossings, equal heights can change partners in the Linux build of
 KiCad 10.0.9. `order_crossings` reproduces that partition order on every platform
-(`creep_groove_crossings`). The square of the width is a 32-bit `int` that overflows. KiCad for Linux and KiCad for
+(`creep_groove_crossings`). When the partition depth reaches its limit, heap sort
+pairs the crossings (`creep_groove_slots`, 22 slots between custom pads).
+The square of the width is a 32-bit `int` that overflows. KiCad for Linux and KiCad for
 macOS extend it to 64 bits in different ways (`GrooveSquare`). When the two values are different,
 the search runs once for each.
 
@@ -1774,6 +1783,10 @@ bore removes the pad, the report is incomplete. The physical model marks
 creepage incomplete when nearby copper could give a path down a bore to
 the remaining plating.
 
+On an inner layer where a plated pad has only its drill, KiCad represents
+a round drill as a segment of zero length. A track that overlaps it can
+give a path of length zero (`creep_bare_drill`). A backdrill uses a circle.
+
 Copper graphics and visible copper text can change a path. The reader counts the
 items it cannot read in `Board::unread_copper`. The path search also omits the
 graphics in `Board::graphics`. If a positive minimum applies and any of these items
@@ -1824,6 +1837,10 @@ gives a note, and the board is not fully checked (exit 3):
   of a rotated footprint rectangle with zero height (seed 104084135).
   For footprint rectangles with zero width or height, the generator keeps
   the copper test and omits the additional physical rule.
+- When a groove rule adds a creepage check, the generator draws custom pad
+  primitives with the same limits as for other creepage rules. It uses a filled
+  circle with no stroke for a ring and a line between the endpoints of an arc
+  (`creep_groove_custom`). This keeps the test within the curved wall limits.
 - Randomised parity: `tools/parity_fuzz.py` generates small boards with geometry at the rules'
   thresholds and compares both checkers' findings, 200 fixed seeds and the previous failures in
   `tools/parity_seeds.json` on every pull request and 5,000 new ones nightly ([PLAN.md](PLAN.md), item 3). What it found is in the checker:

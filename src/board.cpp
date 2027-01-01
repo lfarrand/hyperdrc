@@ -3370,8 +3370,14 @@ private:
             if (const auto* fill = c.find("fill"); !p.proxy && fill && fill->size() > 1 && fill->items[1].is_list)
                 g.sliver_incomplete = true;
             if (c.head() == "gr_arc" && !c.find("mid")) b_.incomplete_geometry = true;
-            if (read_graphic(c, "custom pad", p, g.primitives, p.proxy ? nullptr : &g.sliver_incomplete))
-                g.primitives.push_back(std::move(p));
+            if (!read_graphic(c, "custom pad", p, g.primitives, p.proxy ? nullptr : &g.sliver_incomplete)) continue;
+            // parsePCB_SHAPE calls Normalize for pad primitives. The order of
+            // the four strokes can change which vertices survive their union.
+            if (p.kind == PadPrimitive::Kind::Rect) {
+                if (p.a.x > p.b.x) std::swap(p.a.x, p.b.x);
+                if (p.a.y > p.b.y) std::swap(p.a.y, p.b.y);
+            }
+            g.primitives.push_back(std::move(p));
         }
     }
 

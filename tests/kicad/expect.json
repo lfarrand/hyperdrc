@@ -23,6 +23,21 @@
         "isolated_copper/warning": 7
       }
     },
+    "connection_via_span": {
+      "why": "Seed 2027019612. The microvia starts on disabled In17.Cu. KiCad includes its B.Cu pad in the 0.0398 mm neck but names only the through via.",
+      "kicad": {
+        "item_on_disabled_layer/error": 1,
+        "connection_width/warning": 1,
+        "via_dangling/warning": 2,
+        "unconnected_items/error": 1
+      }
+    },
+    "connection_rect_order": {
+      "why": "Seed 2027017397. KiCad orders the corners of the pad rectangle before it joins the strokes. At 290 degrees the widest of the four narrow connections measures 0.1813 mm.",
+      "kicad": {
+        "connection_width/warning": 4
+      }
+    },
     "connection_polygon_arc": {
       "why": "The custom pad has a semicircular end and a narrow link. KiCad measures the width after it joins the pad primitives.",
       "kicad": {
@@ -2554,6 +2569,35 @@
       "kicad": {
         "creepage/error": 1,
         "track_dangling/warning": 3
+      }
+    },
+    "creep_bare_drill": {
+      "why": "Seed 2027019516. On In1.Cu the plated pad has only its round drill. KiCad treats the drill as a segment of zero length and measures zero creepage to the overlapping track.",
+      "kicad": {
+        "shorting_items/error": 1,
+        "hole_clearance/error": 1,
+        "creepage/error": 1,
+        "track_dangling/warning": 1
+      }
+    },
+    "creep_bored_via": {
+      "why": "Seed 2027015716. A via with all copper drilled away extends the box of net zero. KiCad finds a 0.45 mm path from the unplated hole to A and no path from the via to B.",
+      "kicad": {
+        "clearance/error": 1,
+        "creepage/error": 1,
+        "track_dangling/warning": 3
+      }
+    },
+    "creep_groove_custom": {
+      "why": "Seeds 2027015198 and 2027015249. With a groove rule, the generator uses a filled circle and a line on custom pads. KiCad measures 0.9 mm between them beside a round cutout.",
+      "kicad": {
+        "creepage/error": 1
+      }
+    },
+    "creep_groove_slots": {
+      "why": "The path between the custom pads crosses 22 slots in the order that triggers the heap sort in order_crossings. KiCad pairs the sides of each 0.02 mm slot and measures 2.9 mm.",
+      "kicad": {
+        "creepage/error": 1
       }
     },
     "creep_groove_crossings": {

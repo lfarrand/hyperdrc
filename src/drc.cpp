@@ -1311,7 +1311,9 @@ struct Checker {
             s.a = s.b = v.at;
             s.circle = true;  // KiCad's via copper (and bare hole) is a SHAPE_CIRCLE
             const std::uint64_t on = v.layers & all_layers;
-            const std::uint64_t pad = flash.via[i];
+            // The copper index only visits GetLayerSet. Connection width
+            // asks FlashLayer directly on each board layer (seed 2027019612).
+            const std::uint64_t pad = flash.via[i] & on;
             const bool edge_bored = v.bores.on(0);
             s.net = flash.via_net[i];
             s.rkey = via_key[i];
@@ -4225,11 +4227,12 @@ struct Checker {
             for (std::size_t i = 0; i < board.tracks.size(); ++i)
                 if (board.disabled(board.tracks[i].layer))
                     grow(net_box[static_cast<std::size_t>(flash.track_net[i])], creep_parent_box({ItemKind::Track, static_cast<int>(i)}));
+            // Connectivity includes every via, even when bores remove the copper
+            // on every layer. Only AddNetElements skips those layers (seed 2027015716).
             for (std::size_t i = 0; i < board.vias.size(); ++i)
-                if (!(board.vias[i].span & all_layers()))
-                    grow(net_box[static_cast<std::size_t>(flash.via_net[i])], creep_parent_box({ItemKind::Via, static_cast<int>(i)}));
+                grow(net_box[static_cast<std::size_t>(flash.via_net[i])], creep_parent_box({ItemKind::Via, static_cast<int>(i)}));
         }
-        auto put = [&](int layer, const CoreShape& core, ItemRef ref, int net, int rkey, bool in_box = true) {
+        auto put = [&](int layer, const CoreShape& core, ItemRef ref, int net, int rkey, bool in_box = true, bool hole_segment = false) {
             const BBox pbox = kicad_mode ? creep_parent_box(ref) : empty_box();
             const bool has_pbox = kicad_mode && pbox.minx <= pbox.maxx;
             for (const auto& [si, face] : where[static_cast<std::size_t>(layer)]) {
@@ -4247,8 +4250,9 @@ struct Checker {
                 if (kicad_mode && core.poly && core.r > 0 && ref.kind == ItemKind::Pad &&
                     board.pads[static_cast<std::size_t>(ref.index)].copper_on(layer).kind == PadShapeKind::RoundRect)
                     kicad_rounded(ps);
-                // KiCad holds these as segments even where they have no length.
-                const bool strokes = kicad_mode && (ref.kind == ItemKind::Track || (core.poly && core.r > 0));
+                // PAD::GetEffectiveHoleShape returns a segment even for a round drill.
+                // A backdrill instead supplies its own circle (seed 2027019516).
+                const bool strokes = kicad_mode && (hole_segment || ref.kind == ItemKind::Track || (core.poly && core.r > 0));
                 for (auto& p : ps) {
                     p.stroke = strokes;
                     if (has_pbox) {
@@ -4322,7 +4326,7 @@ struct Checker {
             }
             for (std::uint64_t m = layers; m; m &= m - 1) {
                 const int l = std::countr_zero(m);
-                if (l < nl) put(l, s, ref_of(s, first_edge), s.net, s.rkey, in_box);
+                if (l < nl) put(l, s, ref_of(s, first_edge), s.net, s.rkey, in_box, s.bare_hole);
             }
         }
         // KiCad asks a via for its shape on no layer in particular (AddNetElements): its whole pad
@@ -4340,7 +4344,7 @@ struct Checker {
             for (std::uint64_t m = on; m; m &= m - 1) {
                 const int l = std::countr_zero(m);
                 if (v.bores.on(l) && static_cast<double>(v.bores.cut[static_cast<std::size_t>(l)]) >= v.size_on(l)) continue;
-                put(l, core, {ItemKind::Via, static_cast<int>(i)}, flash.via_net[i], via_key[i]);
+                put(l, core, {ItemKind::Via, static_cast<int>(i)}, flash.via_net[i], via_key[i], !kicad_mode);
             }
         }
         // An unplated pad that is all hole has no copper, but KiCad takes its shape (or its

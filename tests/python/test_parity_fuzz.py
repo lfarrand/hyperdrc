@@ -463,6 +463,22 @@ class GeneratorTests(Tmp):
         self.assertEqual(len(sides), 4)
         self.assertTrue(50 <= count <= 100, count)
 
+    def test_groove_rule_reaches_custom_pads_before_they_are_drawn(self):
+        # Neither seed has a creepage rule until grooves() runs. Keep the
+        # pad and its layer overrides, including the endpoints of the arc.
+        for seed, ref, primitive in (
+            (2027015198, "D99", "(gr_circle (center 0.84 -1.36) (end 1.39 -1.36) (width 0) (fill yes))"),
+            (2027015249, "D91", "(gr_line (start -0.337469 1.45) (end 0.2 1.37) (width 0.1))"),
+        ):
+            with self.subTest(seed=seed):
+                case = pf.generate(seed)
+                rules = [r for r in case.dru if "constraint creepage" in r]
+                self.assertEqual(len(rules), 1)
+                self.assertIn("(rule groove ", rules[0])
+                pad = next(i for i in case.items if f'"fuzz:{ref}"' in i)
+                self.assertIn(primitive, pad)
+                self.assertNotIn("(gr_arc ", pad)
+
     def test_second_groove_starts_beyond_the_first(self):
         # A 1 mm rectangle used to overlap the previous one on seed 51.
         rects = re.findall(r'gr_rect \(start ([.\d]+) [.\d]+\) \(end ([.\d]+) ', pf.generate(51).pcb())
@@ -474,7 +490,7 @@ class GeneratorTests(Tmp):
             text = f.read()
         stored = {int(s) for s in re.findall(r'"seed": (\d+)', text)}
         self.assertTrue(stored)
-        nightly = [s for s in stored if s >= pf.NO_GROOVES.start]
+        nightly = [s for s in stored if s in pf.NO_GROOVES]
         self.assertTrue(nightly)
         for seed in [312, 1506] + nightly + list(range(pf.NO_GROOVES.start, pf.NO_GROOVES.start + 40)) + [pf.NO_GROOVES.stop - 1]:
             self.assertNotIn("min_groove_width", pf.generate(seed).rules)

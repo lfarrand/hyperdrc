@@ -838,5 +838,180 @@
     "seed": 104090390,
     "date": "2026-12-31",
     "cause": "A DRC_WARNING marker displays empty text. Its pen still contributes to the missing outline marker. See outline_variables."
+  },
+  {
+    "seed": 2027015198,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D99 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015249,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D91 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015440,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses filled circles and straight strokes on D77 and D78 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015480,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D94 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015495,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D74 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015606,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D58 and D59 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027015716,
+    "date": "2027-01-01",
+    "cause": "Two bores remove all copper from a blind via. The via still extends the box of net zero and admits the 0.5322 mm path to HV1. See creep_bored_via."
+  },
+  {
+    "seed": 2027016130,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D85 and D86 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027016228,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D75 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027016847,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D86 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027016994,
+    "date": "2027-01-01",
+    "cause": "A backdrilled microvia extends the box of net zero. KiCad finds paths from G107 to N3 and N4. See creep_bored_via."
+  },
+  {
+    "seed": 2027017076,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D80 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017397,
+    "date": "2027-01-01",
+    "cause": "KiCad orders the x coordinates of a custom pad rectangle before it joins the strokes. The rotated pad has a 0.1813 mm neck. See connection_rect_order."
+  },
+  {
+    "seed": 2027017443,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D76 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017449,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D78 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017467,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D95 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027017581,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D87 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018131,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D96 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018171,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D119 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018200,
+    "date": "2027-01-01",
+    "cause": "KiCad orders the y coordinates of a custom pad rectangle before it joins the primitives. D124 has 0.0723 mm and 0.1102 mm necks. See connection_rect_order."
+  },
+  {
+    "seed": 2027018305,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D70 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018448,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses filled circles and straight strokes on D62 and D64 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018566,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D84 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018725,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D49 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027018841,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D70 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019088,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D75 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019129,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D93 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019420,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D82 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019452,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D81 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019516,
+    "date": "2027-01-01",
+    "cause": "KiCad treats an unflashed plated drill as a segment of zero length. A track that overlaps it has zero creepage. See creep_bare_drill."
+  },
+  {
+    "seed": 2027019534,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D104 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019544,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a straight stroke between the arc endpoints on D70 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019612,
+    "date": "2027-01-01",
+    "cause": "A microvia from disabled In17.Cu flashes on B.Cu even though its layer set omits B.Cu. Only the through via names the 0.0398 mm neck. See connection_via_span."
+  },
+  {
+    "seed": 2027019665,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D107 near curved walls. See creep_groove_custom."
+  },
+  {
+    "seed": 2027019786,
+    "date": "2027-01-01",
+    "cause": "The generator accounts for the groove rule and uses a filled circle without a stroke on D106 near curved walls. See creep_groove_custom."
   }
 ]

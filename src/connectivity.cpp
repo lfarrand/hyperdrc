@@ -703,7 +703,9 @@ private:
         out.via.resize(b_.vias.size());
         for (std::size_t i = 0; i < b_.vias.size(); ++i) {
             const Via& v = b_.vias[i];
-            const std::uint64_t on = items_[via_id_[i]].layers;
+            // PCB_VIA::FlashLayer tests IsOnLayer, even where GetLayerSet
+            // omits the far end of a via that starts on a disabled layer.
+            const std::uint64_t on = items_[via_id_[i]].range;
             const std::uint64_t ends = bit(v.layer_from) | bit(v.layer_to);
             std::uint64_t keep = on;
             switch (v.unused) {

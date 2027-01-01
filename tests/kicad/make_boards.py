@@ -6287,6 +6287,63 @@ def creep_groove_padstack():
     return b
 
 
+def creep_bored_via():
+    """Seed 2027015716. The via extends net zero's box but supplies no path endpoint."""
+    b = creep_board("creep_bored_via", "(rule gap (constraint creepage (min 1mm)))\n",
+                    rules={"min_groove_width": 0.5})
+    b.track(5, 5, 6, 5, 0.2, "B.Cu", "")
+    b.via(35, 25, 0.6, 0.3, "", machining='(backdrill (size 0.6) (layers "B.Cu" "B.Cu")) '
+                                        '(tertiary_drill (size 0.6) (layers "F.Cu" "F.Cu"))')
+    body = '(size 0.5 0.5) (drill 0.5) (layers "*.Cu" "*.Mask")'
+    b.footprint("H1", 20, 15, 0, [("", "np_thru_hole", "circle", (0, 0), 0, body)])
+    b.track(20.8, 14, 20.8, 16, 0.2, "B.Cu", "A")
+    b.track(35.5, 24, 35.5, 26, 0.2, "B.Cu", "B")
+    return b
+
+
+def creep_bare_drill():
+    """Seed 2027019516. A track overlaps the drill on an inner layer without a pad."""
+    b = creep_board("creep_bare_drill", "(rule gap (constraint creepage (min 1mm)))\n",
+                    inner=2, rules={"min_groove_width": 0.5})
+    body = ('(size 0.5 0.5) (drill 0.4) (layers "*.Cu" "*.Mask") '
+            '(remove_unused_layers yes) (keep_end_layers yes)')
+    b.footprint("P1", 20, 15, 0, [("1", "thru_hole", "circle", (0, 0), 0, body)])
+    b.track(19, 15.21, 21, 15.21, 0.2, "In1.Cu", "A")
+    return b
+
+
+def creep_groove_custom():
+    """Seeds 2027015198 and 2027015249. A filled circle and a line by a round cutout."""
+    b = creep_board("creep_groove_custom", "(rule gap (constraint creepage (min 1.5mm)))\n",
+                    rules={"min_groove_width": 0.1})
+    edge_circle(b, 11.5, 11, 0.25)
+    for ref, x, net, primitive in [
+        ("P1", 10, "A", "(gr_circle (center 0.5 0) (end 1 0) (width 0) (fill yes))"),
+        ("P2", 13, "B", "(gr_line (start 0 0) (end -1 0) (width 0.2))"),
+    ]:
+        body = f' (options (clearance outline) (anchor circle)) (primitives {primitive})'
+        smd_pad(b, ref, x, 10, 0.4, 0.4, net, shape="custom", extra=body)
+    return b
+
+
+def creep_groove_slots():
+    """The same custom pad shapes across 22 slots, each narrower than the groove width."""
+    b = creep_board("creep_groove_slots", "(rule gap (constraint creepage (min 3mm)))\n",
+                    rules={"min_groove_width": 0.03})
+    # Keep the drawing order. It exhausts the partition depth in order_crossings
+    # and makes the heap sort pair the two edges of each slot.
+    for i in (1, 13, 8, 14, 18, 9, 11, 21, 6, 16, 12, 17, 15, 10, 20, 19, 7, 3, 4, 5, 2, 0):
+        y = 12.99 + 0.1 * i
+        b.outline(10, y, 30, y + 0.02)
+    for ref, y, net, primitive in [
+        ("P1", 11.5, "A", "(gr_circle (center 0 0.5) (end 0 1) (width 0) (fill yes))"),
+        ("P2", 16.5, "B", "(gr_line (start 0 0) (end 0 -1) (width 0.2))"),
+    ]:
+        body = f' (options (clearance outline) (anchor circle)) (primitives {primitive})'
+        smd_pad(b, ref, 20, y, 0.4, 0.4, net, shape="custom", extra=body)
+    return b
+
+
 def creep_groove_arcs():
     b = creep_board("creep_groove_arcs", "(rule gap (constraint creepage (min 5mm)))\n",
                     rules={"min_groove_width": 0.2})
@@ -6605,6 +6662,23 @@ def zone_detail():
     return b
 
 
+def connection_via_span():
+    """Seed 2027019612. The microvia flashes on B.Cu despite its disabled start layer."""
+    b = Board("connection_via_span", inner=4, rules={"min_connection": 0.111999}).outline(0, 0, 20, 20)
+    b.via(4.675, 15, 0.45, 0.4, "A")
+    b.via(5, 15, 0.2, 0.12, "A", ("In17.Cu", "B.Cu"), extra=" micro")
+    return b
+
+
+def connection_rect_order():
+    """Seed 2027017397. The rectangle starts at its upper right corner."""
+    b = Board("connection_rect_order", rules={"min_connection": 0.222}).outline(0, 0, 40, 60)
+    body = ('(size 0.7 0.7) (layers "F.Cu") (options (clearance outline) (anchor circle)) '
+            '(primitives (gr_rect (start 0.35 -0.77) (end -0.4 0.321922) (width 0.1) (fill no)))')
+    b.footprint("P1", 25, 45, 290, [("1", "smd", "custom", (0, 0), 0, body)])
+    return b
+
+
 def connection_polygon_arc():
     """A custom pad has a semicircle at the end of a neck. The anchor sits on the left."""
     b = Board("connection_polygon_arc", rules={"min_connection": 0.2}).outline(0, 0, 14, 10)
@@ -6789,7 +6863,8 @@ REVIEW_CREEPAGE_BOARDS = [creep_nested_panel, creep_floating_npth,
                           creep_round_walls, creep_fine_walls, creep_coarse_slot, creep_slot_limits,
                           creep_slot_sides, creep_small_cutouts, creep_track_ends, creep_zero_tracks,
                           creep_groove, creep_groove_crossings, creep_groove_vee, creep_groove_limit,
-                          creep_groove_padstack, creep_groove_arcs, creep_groove_walls,
+                          creep_groove_padstack, creep_bored_via, creep_bare_drill, creep_groove_custom,
+                          creep_groove_slots, creep_groove_arcs, creep_groove_walls,
                           creep_groove_guard, creep_groove_open, creep_groove_round,
                           creep_arc_hole, creep_outline_overlap, creep_panel_outside, creep_copper_text,
                           creep_overlap_cutouts,
@@ -8381,7 +8456,8 @@ def physical_inner():
 ARC_BOARDS = [arc_ties, round_edge_via, polygon_arc, large_arc, large_arc_search, large_circle, outline_curve, bezier_edge, flex_edges,
               full_polygon, full_graphic, full_track, full_pad, full_circle, legacy_arc_copper, copper_bezier_inflection]
 BOARDS = ARC_BOARDS + [
-    sliver_drawings, sliver_odd, zone_detail, connection_polygon_arc, copper_alias, connection_silent,
+    sliver_drawings, sliver_odd, zone_detail, connection_via_span, connection_rect_order, connection_polygon_arc,
+    copper_alias, connection_silent,
     disabled_copper_checks, arc_short_and_glyphs, creep_pad_removed, legacy_overbars,
     rule_arc_legacy, rule_arc_properties, rule_edge_properties, rule_properties, text_dims, text_properties, roundrect_ties, polygon_ties,
     graphic_chain_limits, npth_via_clearance,
