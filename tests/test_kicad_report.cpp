@@ -523,6 +523,21 @@ TEST_CASE("kicad report: tracks, arcs and vias", "[kicad_report]") {
     CHECK(place(b, {ItemKind::Via, 0}).y == 6000000);
 }
 
+TEST_CASE("kicad report: pads without copper use enabled layers in KiCad order", "[kicad_report]") {
+    const auto b = read_board(R"((kicad_pcb (version 20241229)
+        (layers (0 F.Cu signal) (2 B.Cu signal) (3 B.Mask user) (1 F.Mask user "Top mask"))
+        (footprint "R" (layer "F.Cu") (at 0 0) (property "Reference" "J1")
+            (pad "1" smd rect (at 0 0) (size 1 1) (layers "*.Mask"))
+            (pad "2" smd rect (at 2 0) (size 1 1) (layers "B.Mask" "F.Paste" "Edge.Cuts"))
+            (pad "3" smd rect (at 4 0) (size 1 1) (layers "F.Paste"))
+            (pad "4" smd rect (at 6 0) (size 1 1) (layers "Edge.Cuts")))))");
+    REQUIRE(b.pads.size() == 4);
+    CHECK(item(b, {ItemKind::Pad, 0}) == "Pad [<no net>] of J1 on Top mask and others");
+    CHECK(item(b, {ItemKind::Pad, 1}) == "Pad [<no net>] of J1 on B.Mask");
+    CHECK(item(b, {ItemKind::Pad, 2}) == "Pad [<no net>] of J1 on no layers");
+    CHECK(item(b, {ItemKind::Pad, 3}) == "Pad [<no net>] of J1 on Edge.Cuts");
+}
+
 TEST_CASE("kicad report: pads and footprints", "[kicad_report]") {
     Pcb p(true, 2);
     auto pad = [](const std::string& number, const std::string& kind, const std::string& layers, const std::string& more = "") {

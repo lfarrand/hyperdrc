@@ -91,7 +91,9 @@ TEST_CASE("The first chord in the edge search selects the whole curve", "[silk]"
         for (const auto& v : result.violations) {
             if (v.type != vt::kSilkEdge) continue;
             REQUIRE(v.items.front().kind == ItemKind::Edge);
-            CHECK(b.edges.at(static_cast<std::size_t>(v.items.front().index)).controls.has_value());
+            const auto& selected = b.edges.at(static_cast<std::size_t>(v.items.front().index));
+            CAPTURE(selected.kind, selected.line, v.pos.x, v.pos.y, v.gap);
+            CHECK(selected.controls.has_value());
             CHECK(v.actual == 0);
         }
     }

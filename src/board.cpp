@@ -2748,8 +2748,8 @@ private:
         return false;
     }
 
-    std::uint64_t technical_mask(const SNode& n) const {
-        if (!b_.physical_geometry) return 0;
+    std::uint64_t technical_mask(const SNode& n, bool for_report = false) const {
+        if (!b_.physical_geometry && !for_report) return 0;
         std::uint64_t mask = 0;
         for (std::size_t j = 1; j < n.size(); ++j) {
             const std::string& name = n.items[j].atom;
@@ -4007,7 +4007,7 @@ private:
                 pad.layers = layer_mask(&c, pad.disabled);
                 pad.absent_inner = absent_inner(&c);
                 pad.layer_flags = layer_flags(c);
-                pad.technical = technical_mask(c);
+                pad.technical = technical_mask(c, pad.layers == 0);
                 pad.mask = mask_layers(&c);
                 pad.silk = sides(&c, ".SilkS");
                 if (pad.silk & 1) b_.tech_index("F.SilkS");

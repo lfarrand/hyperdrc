@@ -479,8 +479,22 @@ private:
         if (p.attr == PadAttr::NPTH) return "NPTH pad" + of;
         const std::string name = "ad " + (p.number.empty() ? "" : p.number + " ") + net_text(net) + of;
         if (p.attr == PadAttr::PTH) return "PTH p" + name;
-        const std::vector<int> on = layers_of(p.layers);
+        auto on = layers_of(p.layers);
         if (on.size() == b_.copper_layers.size()) return "P" + name + " on all copper layers";
+        // BOARD_ITEM::LayerMaskDescribe prefers enabled technical layers
+        // to user layers. technical_name follows KiCad's layer ID order.
+        if (on.empty() && p.technical) {
+            std::vector<int> other;
+            for (std::size_t i = 0; i < b_.enabled_other_layers; ++i) {
+                const auto& canonical = b_.tech_layers.at(i).first;
+                const int id = technical_layer(canonical);
+                if (id < kTechnicalBase || !(p.technical & (std::uint64_t{1} << (id - kTechnicalBase)))) continue;
+                const bool tech = (surface_layer_bit(canonical) & (surface_bit::kFront | surface_bit::kBack)) != 0;
+                (tech ? on : other).push_back(id);
+            }
+            if (on.empty()) on = std::move(other);
+            std::sort(on.begin(), on.end());
+        }
         return "P" + name + " on " + (on.empty() ? "no layers" : layer(on[0]) + (on.size() > 1 ? " and others" : ""));
     }
 
