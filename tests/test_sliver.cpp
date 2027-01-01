@@ -376,6 +376,19 @@ TEST_CASE("Text changes the sliver union but keeps the same verified zone fill",
     }
 }
 
+TEST_CASE("A fill keeps one copy of each consecutive rounded vertex", "[sliver]") {
+    Board board;
+    Zone zone;
+    zone.layers = 1;
+    zone.fills.push_back({0, Polygon({{{0, 0}, {0.4, -0.4}, {100, 0}, {100, 100}, {0, 100}, {0, 100}}})});
+    board.zones.push_back(zone);
+    ZonePlaneIndex planes(board);
+    const auto copper = layer_copper(board, 0, 5000, &planes);
+    REQUIRE(copper);
+    CHECK(*copper == polyset::simplify({{{{0, 0}, {100, 0}, {100, 100}, {0, 100}}, {}}}));
+    CHECK_FALSE(planes.cache.slots.front().tried);
+}
+
 TEST_CASE("Sliver via circles keep their vertex order and check every centre", "[sliver]") {
     test::Pcb vias(false), drawings(false);
     vias.via(2, 2, 0.5, 0.2, "N").via(4, 2, 0.5, 0.2, "N").via(6, 2, 1, 0.2, "N");

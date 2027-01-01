@@ -11,6 +11,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -2207,24 +2208,38 @@ static PolySet simplify_components(PolySet input, PlaneCache* cache, const std::
         }
     }
 
+    // Keep the members of all components in one array. Count by root,
+    // then fill each span in input order. Most components have one item.
     struct ItemComp {
-        std::vector<std::uint32_t> members;
+        std::span<const std::uint32_t> members;
         Box2i box;
-        std::size_t min_src = SIZE_MAX;
+        std::size_t min_src;
     };
     std::vector<ItemComp> comps;
+    std::vector<std::uint32_t> members_by_root(n_items);
     {
-        std::vector<std::int32_t> root_to_comp(n_items, -1);
+        struct Group {
+            std::size_t count = 0, index = SIZE_MAX, next = 0;
+        };
+        std::vector<Group> groups(n_items);
         for (std::size_t i = 0; i < n_items; ++i) {
-            const auto r = item_dsu.find(static_cast<std::uint32_t>(i));
-            if (root_to_comp[r] < 0) {
-                root_to_comp[r] = static_cast<std::int32_t>(comps.size());
-                comps.emplace_back();
+            const auto root = item_dsu.find(static_cast<std::uint32_t>(i));
+            item_dsu.parent[i] = root;
+            ++groups[root].count;
+        }
+        comps.reserve(n_items);
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < n_items; ++i) {
+            auto& group = groups[item_dsu.parent[i]];
+            if (group.index == SIZE_MAX) {
+                group.index = comps.size();
+                group.next = start;
+                comps.push_back({{members_by_root.data() + start, group.count}, items[i].box, items[i].source_idx});
+                start += group.count;
+            } else {
+                comps[group.index].box.expand(items[i].box);
             }
-            ItemComp& c = comps[static_cast<std::size_t>(root_to_comp[r])];
-            c.members.push_back(static_cast<std::uint32_t>(i));
-            c.box.expand(items[i].box);
-            c.min_src = std::min(c.min_src, items[i].source_idx);
+            members_by_root[group.next++] = static_cast<std::uint32_t>(i);
         }
     }
 
@@ -2297,30 +2312,38 @@ static PolySet simplify_components(PolySet input, PlaneCache* cache, const std::
         }
     }
 
-    // Collect super-components in deterministic order (by minimum source index).
+    // Only a plane can join two item components. Give each plane group
+    // one slot at its first source index. Store independent components
+    // directly in the same table to keep the original order without a sort.
     struct SuperComp {
         std::vector<std::size_t> plane_ids;
         std::vector<std::size_t> comp_ids;
         std::size_t min_src = SIZE_MAX;
     };
     std::vector<SuperComp> supers;
+    std::vector<std::size_t> order(input.size(), SIZE_MAX);
     {
-        std::vector<std::int32_t> root_to_super(n_planes + n_comps, -1);
-        auto add_node = [&](std::size_t node, std::size_t src, bool is_plane, std::size_t id) {
-            const auto r = super_dsu.find(static_cast<std::uint32_t>(node));
-            if (root_to_super[r] < 0) {
-                root_to_super[r] = static_cast<std::int32_t>(supers.size());
+        std::vector<std::size_t> group(n_planes + n_comps, SIZE_MAX);
+        for (std::size_t pi = 0; pi < n_planes; ++pi) {
+            auto& id = group[super_dsu.find(static_cast<std::uint32_t>(pi))];
+            if (id == SIZE_MAX) {
+                id = supers.size();
                 supers.emplace_back();
+                supers.back().min_src = planes[pi].source_idx;
             }
-            SuperComp& sc = supers[static_cast<std::size_t>(root_to_super[r])];
-            if (is_plane) sc.plane_ids.push_back(id);
-            else sc.comp_ids.push_back(id);
-            sc.min_src = std::min(sc.min_src, src);
-        };
-        for (std::size_t pi = 0; pi < n_planes; ++pi) add_node(pi, planes[pi].source_idx, true, pi);
-        for (std::size_t ci = 0; ci < n_comps; ++ci) add_node(n_planes + ci, comps[ci].min_src, false, ci);
-        std::sort(supers.begin(), supers.end(),
-                  [](const SuperComp& a, const SuperComp& b) { return a.min_src < b.min_src; });
+            supers[id].plane_ids.push_back(pi);
+        }
+        for (std::size_t ci = 0; ci < n_comps; ++ci) {
+            const auto id = group[super_dsu.find(static_cast<std::uint32_t>(n_planes + ci))];
+            if (id == SIZE_MAX) {
+                order[comps[ci].min_src] = ci;
+            } else {
+                supers[id].comp_ids.push_back(ci);
+                supers[id].min_src = std::min(supers[id].min_src, comps[ci].min_src);
+            }
+        }
+        for (std::size_t id = 0; id < supers.size(); ++id)
+            order[supers[id].min_src] = n_comps + id;
     }
 
     // Helper: emit a VerifiedPlane's outline with the selected holes spliced along their exact
@@ -2422,16 +2445,23 @@ static PolySet simplify_components(PolySet input, PlaneCache* cache, const std::
         return true;
     };
 
-    scan.sparse = !planes.empty() && scan.heights.size() >= 4096;
+    // A layer with many tracks needs most of the scan lines. Use
+    // the sparse index only if the verified planes supply most vertices.
+    if (scan.heights.size() >= 4096) {
+        std::size_t plane_vertices = 0;
+        for (const auto& plane : planes) plane_vertices += plane.vp->original.size();
+        scan.sparse = plane_vertices > scan.heights.size() / 2;
+    }
 
     // Phase E: simplify each independent super-component.
     PolySet result;
     std::vector<std::uint32_t> cand_holes;
     std::vector<std::uint32_t> cand_bridges;
-    for (const SuperComp& sc : supers) {
-        if (sc.plane_ids.empty()) {
-            // Pure item component (no verified plane).
-            const std::size_t ci = sc.comp_ids[0];
+    result.reserve(n_comps + supers.size());
+    for (const auto id : order) {
+        if (id == SIZE_MAX) continue;
+        if (id < n_comps) {
+            const std::size_t ci = id;
             const auto& members = comps[ci].members;
             if (members.size() == 1) {
                 Item& it = items[members[0]];
@@ -2450,6 +2480,7 @@ static PolySet simplify_components(PolySet input, PlaneCache* cache, const std::
             for (Region& g : simplify_raw(std::move(sub), 0, lines, complete)) result.push_back(std::move(g));
             continue;
         }
+        const auto& sc = supers[id - n_comps];
         if (sc.plane_ids.size() == 1 && sc.comp_ids.empty()) {
             // Verified plane with no surviving touching items (possibly with Phase B broken bridges).
             const ActivePlane& ap = planes[sc.plane_ids[0]];
@@ -2741,15 +2772,22 @@ std::vector<Sliver> slivers(const PolySet& copper) {
             return turn(a, b, p) < 0 || turn(a, q, b) < 0;
         };
         for (std::size_t i = 0, step = 1; i < n; i += step) {
-            const auto prior = (i + n - 1) % n;
+            const auto prior = i ? i - 1 : n - 1;
             Point tip = r[i];
             step = 1;
-            while (near(edge(tip, r[prior])) && step < n) tip = r[(i + step++) % n];
+            P u = edge(tip, r[prior]);
+            while (near(u) && step < n) {
+                tip = r[(i + step++) % n];
+                u = edge(tip, r[prior]);
+            }
             if (step >= n) break;
             // Both searches start at i, even if the first one moved the tip.
-            Point after = r[(i + 1) % n];
-            for (std::size_t j = 1; near(edge(tip, after)) && j < n; ++j) after = r[(i + j) % n];
-            const P u = edge(tip, r[prior]), v = edge(tip, after);
+            Point after = r[i + 1 == n ? 0 : i + 1];
+            P v = edge(tip, after);
+            for (std::size_t j = 2; near(v) && j < n; ++j) {
+                after = r[(i + j) % n];
+                v = edge(tip, after);
+            }
             if (u.x * v.x + u.y * v.y <= 0 || !inside(prior, after)) continue;
             const double a = static_cast<double>(squared(u)), b = static_cast<double>(squared(v));
             const double width2 = static_cast<double>(squared(edge(r[prior], after)));

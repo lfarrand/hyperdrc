@@ -61,6 +61,15 @@ TEST_CASE("segment to segment distance", "[geometry]") {
     Closest t = closest_segments({0, 0}, {10, 0}, {4, 8}, {4, 3});
     CHECK(t.dist == 3);
     CHECK(t.pb.y == 3);
+    // A point can project onto the middle of an edge. At the far
+    // endpoint, subtraction can lose the last bit of the coordinate.
+    const Closest middle = closest_segments({4, 3}, {4, 3}, {0, 0}, {10, 0});
+    CHECK(middle.dist == 3);
+    CHECK(middle.pb.x == 4);
+    CHECK(middle.pb.y == 0);
+    const Closest end = closest_segments({0.1, 0}, {0.1, 0}, {1e9, 0}, {0.1, 0});
+    CHECK(end.dist == 0);
+    CHECK(end.pb.x == 0.1);
     // both degenerate
     CHECK(closest_segments({0, 0}, {0, 0}, {3, 4}, {3, 4}).dist == 5);
 }

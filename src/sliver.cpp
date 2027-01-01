@@ -401,9 +401,15 @@ std::optional<PolySet> layer_copper(const Board& board, int layer, double max_er
                             continue;
                         }
                         const auto& points = rings[ri];
-                        Ring r;
-                        r.reserve(points.size());
-                        for (Vec p : points) append(r, p);
+                        // Convert each saved vertex once. Keep the first
+                        // point in each run of equal rounded coordinates.
+                        Ring r(points.size());
+                        auto end = r.begin();
+                        for (Vec p : points) {
+                            const Point q{nm(p.x), nm(p.y)};
+                            if (end == r.begin() || end[-1] != q) *end++ = q;
+                        }
+                        r.erase(end, r.end());
                         if (planes) {
                             cache_ids.resize(out.size(), SIZE_MAX);
                             cache_ids.push_back(r.size() == points.size() ? ring_base + ri : SIZE_MAX);

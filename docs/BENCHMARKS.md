@@ -1,5 +1,107 @@
 # Benchmarks
 
+## Copper sliver checks after the hole correction on 2027-01-01
+
+On ub-5 we compared the corrected checker at `ba28f27` with the next
+change. The correction keeps a sliver where a narrow tip on a hole
+meets a copper island. It also restores the order of multiple tips.
+The correction increased the count on vme-wren by 118.2 million
+instructions from the signed build of `0f0d60b`.
+
+We used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0 on Ubuntu 26.04
+x86-64. Each Release build used one thread, `--all-track-errors`
+and `--creepage-kicad`, with outline fonts off. All three input hashes
+matched the original budget at `95afe2b`.
+
+| Board | Instructions at `ba28f27` | Instructions after | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 603,395,817 | 602,157,944 | −0.21% | −17.47% |
+| vme-wren | 7,743,847,272 | 7,488,384,968 | −3.30% | +14.04% |
+| jetson-agx-thor-baseboard | 5,888,594,771 | 5,785,567,624 | −1.75% | −4.90% |
+
+**vme-wren still fails the 2% gate.** The change saved 255,462,304
+instructions. The count exceeds the limit of 6,697,723,455 by
+790,661,513. The full check at `95afe2b` used 6,224,085,577 instructions
+on this host. That version had no copper sliver check.
+
+The table gives millions of instructions, including calls. Rows can
+include other rows. The sliver and width checks share verified fills.
+At `95afe2b` the width check called `simplify_cached`. Now it calls
+`simplify_components` through `fracture_cached`.
+
+| Function on vme-wren | `95afe2b` | `ba28f27` | After |
+|---|---:|---:|---:|
+| `copper_slivers` | — | 1,930.5 | 1,760.0 |
+| `layer_copper` | — | 1,821.4 | 1,681.0 |
+| `simplify_cached` | 1,218.6 | 1,619.8 | 1,504.5 |
+| `slivers` | — | 95.5 | 65.4 |
+| `connection_width` | 2,074.5 | 1,563.9 | 1,552.2 |
+| `simplify_components` | — | 2,384.9 | 2,258.4 |
+| `simplify_raw` | 663.8 | 1,342.8 | 1,320.8 |
+| `combine_impl` | 622.5 | 1,261.6 | 1,239.6 |
+| `ClipperBase::ExecuteInternal` | 425.5 | 886.5 | 865.2 |
+| `ScanLines::Between` | 35.0 | 131.2 | 109.9 |
+| `closest_segments` | 185.1 | 224.4 | 208.3 |
+| `wildcard_match` | 83.9 | 83.9 | 26.5 |
+
+Two costs rose slightly from `ba28f27`. The count for
+`Clipper64::BuildTree64` rose from 164.60 to 164.96 million.
+The count for `ActivePlane::inside_hole` rose from 84.55 to 85.23
+million. We did not change either function.
+
+The checker now stores the item indices in one array and uses the
+first source index to keep groups in order. The strip index requires
+at least 4096 heights. Verified planes must supply more than half of
+them. The checker keeps every scan line. The tip search reuses the
+two edge vectors. The checker also writes rounded fill points into
+a buffer of known size. For point shapes it avoids a second identical
+projection. In a net class pattern it can search directly for the first
+literal ASCII character after a star.
+
+We recorded the inputs of all 11,420 calls to `simplify_raw`. Only
+650 calls repeated the same outlines and holes in the same order and
+at the same coordinates. They accounted for 15,102 of 1,248,070 input
+vertices. Even equal inputs can have different external scan lines.
+We did not reuse these unions. The width and sliver checks use
+different approximations of curves and different input order.
+
+In a separate profile with `--skip copper_sliver` the full board used
+6,209,998,661 instructions. The width check then used 2,033,908,835
+because it had to verify the fills. Adding slivers cost 1,278,386,307
+instructions. The limit allows 487,724,794 for that work. All gate
+measurements include slivers.
+
+On the shared host we timed the zone stage ten times per build and
+thread count. We reversed the order after each pair of runs. With all
+checks on, the median fell from 510 to 498 ms with one thread and from
+280 to 270 ms with eight. With only slivers on, it fell from 191 to
+177 ms with one thread and from 196 to 181 ms with eight.
+
+The full union and the grouped union agreed on all outer contours and
+hole shapes for the 62 demo layers, 1,161 supported fixture layers and
+2,016 generated layers. We sorted the contours for comparison and
+kept vertex order. A hole on video and holes on six generated layers
+started at a different vertex. All 50,024 outer contours and 22,079
+holes on vme-wren matched from the first vertex. Both methods left
+the same seven fixture layers unchecked.
+
+Only seed 104094224 gave a different order of tips before the full
+union restored the report order. All 2,002 Linux reports for the
+488 fixtures and 513 seeds matched `ba28f27` after removal of the run
+fields. We tested the default and KiCad modes at one and eight threads.
+The 13 demo reports also matched in both modes.
+
+Across all 1,014 boards, the grouped union also matched `ba28f27`
+byte for byte, including the order and starting vertices of all
+159,392 outlines and 38,172 holes.
+
+On 501 public boards, KiCad 10.0.9 and HyperDRC matched 11,505 findings,
+including 34 slivers. There were no missed or extra findings and no
+differences in severity in scope. KiCad's limits prevented comparison
+of 580 more findings. Reports remained incomplete on 50 fixtures and
+five demos. All 200 fixed and 313 saved seeds passed. Seven saved
+seeds needed KiCad reruns.
+
 ## Copper sliver checks after the second change on 2027-01-01
 
 We compared the second change with `61c6fa0` on ub-5. We used the

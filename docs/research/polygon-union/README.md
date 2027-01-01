@@ -192,13 +192,14 @@ that height and inserts all the local minima in the same step.
 
 A verified plane can remove most of the copper from the union. The
 checker keeps the original heights, including those of the removed
-items. If the set has a verified plane and at least 4096 heights,
-the checker divides the signed 32-bit range into 4096 strips. It visits
+items. If the set has at least 4096 heights and verified planes supply
+more than half of them, the checker divides the signed 32-bit range
+into 4096 strips. It visits
 each strip that overlaps the open interval between two local scan
 lines, then sorts the distinct heights in that interval. If repeated
 searches visit as many entries as a full pass, the next search sorts
-the full list. The full sort uses three
-stable radix passes for lists of 1024 entries or more.
+the full list. Other sets use the full sort at the first search.
+The full sort uses three stable radix passes for lists of 1024 entries or more.
 
 We compared the rings from `simplify_cached` with KiCad 10.0.9 on the same
 7,483 net sets, 12 layers and 3,000 random sets. All rings had the same

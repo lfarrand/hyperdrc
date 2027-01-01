@@ -84,6 +84,9 @@ distant contour can add a scan line that affects rounding at a crossing.
 
 The sliver check uses `simplify_cached` to process separate groups of copper
 and reuse verified zone fills. It collects the scan lines of the full layer.
+Each group of items has a span in one array of item indices. The checker
+fills the spans in input order. A plane can join two or more groups.
+The checker puts each final group at the index of its first input.
 A plane entirely inside a hole of another plane can form a separate
 group. The contours must not touch. A track that connects the two
 planes puts them back in the same group. The width check keeps nested
@@ -130,10 +133,11 @@ or `fracture` on each net. It keeps the scan lines of all copper on that
 net and layer. If all the shapes reach Clipper in one group and no
 outline splits, the local scan lines already include every height.
 Otherwise the first possible crossing starts the search for extra heights.
-For a set with a verified plane and at least 4096 heights, the
-checker first sorts only the heights in the open interval. It uses the full
-sorted list once the searches have visited as many entries as the list
-contains. See the
+If the set has at least 4096 heights and verified planes supply more
+than half of them, the checker first sorts only the heights in the open
+interval. Once the searches have visited as many entries as the list
+contains, the checker sorts the full list. For other sets it uses the
+full sort from the first search. See the
 [comparison of the two methods](research/polygon-union/README.md#scan-lines).
 `offset` sends each region to Clipper2 as a group. The wrapper throws an
 exception if a result point is outside the coordinate range. The annular width check

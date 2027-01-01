@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <random>
 #include <sstream>
@@ -705,12 +706,30 @@ TEST_CASE("simplify keeps scan lines from distant contours", "[polyset]") {
     CHECK(result == unite(shapes));
 }
 
+TEST_CASE("Separate copper groups keep the order of their first input", "[polyset]") {
+    const auto plane = make_fractured_plane(box(1000, 0, 5000, 4000), {ngon(3000, 2000, 800, 64, false)});
+    const Region first{box(0, 0, 1200, 300), {}};
+    const Region other{box(8000, 0, 8700, 300), {}};
+    const Region last{box(7000, 0, 8200, 300), {}};
+    const Region island{box(2900, 1900, 3100, 2100), {}};
+    const PolySet input{first, other, {}, {plane, {}}, island, last};
+    PlaneCache cache(1);
+    const auto actual = simplify_cached(input, &cache, {SIZE_MAX, SIZE_MAX, SIZE_MAX, 0});
+    REQUIRE(cache.slots[0].plane);
+    REQUIRE(actual.size() == 3);
+    CHECK(actual[0] == simplify({first, {plane, {}}}).front());
+    CHECK(actual[1] == simplify({other, last}).front());
+    CHECK(actual[2] == simplify({island}).front());
+}
+
 TEST_CASE("A plane keeps the scan lines of absorbed copper across zero", "[polyset]") {
     // Move the crossing above to y = 0, on the boundary between two
     // strips. The triangles touch the plane. The small rectangles are
     // entirely inside it and supply the height that changes their union.
+    // Exercise both the full sort and the strip index.
+    const int vertices = GENERATE(64, 4608);
     const auto plane = make_fractured_plane(box(89000000, -500000, 90670000, 500000),
-                                            {ngon(89500000, -300000, 100000, 64, false)});
+                                            {ngon(89500000, -300000, 100000, vertices, false)});
     PolySet input{{plane, {}},
                   {{{91693685, 231591}, {90686569, 44091}, {90666124, -32210}}, {}},
                   {{{90666125, -32209}, {90686569, 44091}, {90726065, 112500}}, {}}};
