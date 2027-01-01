@@ -532,9 +532,11 @@ jobs:
       - name: Compare (report only)
         continue-on-error: true
         run: python3 tools/private_summary.py compare >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+      # Explicit bash enables pipefail. Only the sanitised table reaches tee.
       - name: Creepage (report only)
         continue-on-error: true
-        run: python3 tools/private_summary.py creepage >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+        shell: bash
+        run: python3 tools/private_summary.py creepage 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Seeded defects (report only)
         if: hashFiles('mps/hyperdrc-defects.json') != ''
         continue-on-error: true
