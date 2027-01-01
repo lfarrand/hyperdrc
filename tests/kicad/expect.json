@@ -3326,6 +3326,13 @@
         "via_dangling/warning": 2
       }
     },
+    "mask_both_faces": {
+      "why": "Each opening exposes the same vias on both faces. KiCad reports the pair once for two vias and all three pairs once each for three vias. Its two-ID JSON witnesses can repeat for distinct pairs.",
+      "kicad": {
+        "solder_mask_bridge/error": 4,
+        "via_dangling/warning": 5
+      }
+    },
     "mask_edge_sme": {
       "why": "A custom solder_mask_expansion rule on Edge.Cuts matches a board outline gr_line without a local override and widens KiCad's m_largestClearance.",
       "kicad": {

@@ -5492,6 +5492,17 @@ def mask_bored_pad():
     return b
 
 
+def mask_both_faces():
+    """KiCad deduplicates each opening and via pair across both mask layers."""
+    b = Board("mask_both_faces").outline(0, 0, 32, 20)
+    b.mask_setup += " (tenting (front yes) (back yes))"
+    for count, x in ((2, 8), (3, 24)):
+        b.footprint(f"M{count}", x, 10, 0, [("", "smd", "rect", (0, 0), 0, '(size 9 3) (layers "*.Mask")')])
+        for i in range(count):
+            b.via(x + 2 * i - 2, 10, 0.8, 0.4, f"V{count}_{i}")
+    return b
+
+
 def mask_tertiary_via():
     """Only the drill of the nearer via reaches the pad's mask opening."""
     b = Board("mask_tertiary_via", inner=2).outline(0, 0, 30, 20)
@@ -10361,7 +10372,7 @@ BOARDS = ARC_BOARDS + [
     sliver_text,
     silk_curve_order, silk_curve_footprint, connection_rect_rotated, connection_scanline_via, connection_ring_bridge, padstack_front_radius,
     disabled_turned_box, disabled_box_lines, creep_arc_slot_wall, outline_markup, outline_dimension_label,
-    arc_pad_slice, mask_bored_pad, mask_tertiary_via, mask_disabled_via, creep_groove_arc_wall, silk_mask_round_rect,
+    arc_pad_slice, mask_bored_pad, mask_both_faces, mask_tertiary_via, mask_disabled_via, creep_groove_arc_wall, silk_mask_round_rect,
     silk_corner_arc, silk_corner_line, disabled_knockout, silk_joined_outline, outline_cutouts, courtyard_strip, silk_open_outline, silk_edges, silk_mask_ignored, silk,
     silk_footprint_hole, silk_nested_fp, silk_tiny_arc, graphic_tie_ring, mask_bored_via,
     silk_area_bounds, mask_inset_shapes, mask_arc_pads, silk_circle_inside, silk_cutout, silk_cutout_link, silk_unjoined_cutout,
