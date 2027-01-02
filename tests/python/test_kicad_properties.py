@@ -74,7 +74,8 @@ class PropertyTests(unittest.TestCase):
                 kp.registrations(root)
 
     # The later assertion and disabled-layer rules use the rule count in their names.
-    @mock.patch.multiple(parity_fuzz.Gen, assertion_rules=lambda self: None, disabled_layers=lambda self: None)
+    @mock.patch.multiple(parity_fuzz.Gen, mask=lambda self: None, saved_glyph=lambda self, r: None,
+                         assertion_rules=lambda self: None, disabled_layers=lambda self: None)
     def test_property_conditions_in_fuzzer(self):
         rules = set()
         for seed in range(200):

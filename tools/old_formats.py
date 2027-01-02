@@ -198,7 +198,7 @@ def finding_key(v, shared, upgraded_from_5=False):
         uid = bench.canonical_uuid(i["uuid"])
         if upgraded_from_5 and i["kind"] in ("text", "pad", "graphic") and uid not in shared:
             uid = ""
-        if (i["kind"] == "zone" and uid not in shared) or (i["kind"] == "edge" and v["type"] == "copper_edge_clearance"):
+        if (i["kind"] == "zone" and uid not in shared) or (i["kind"] == "edge" and v["type"] in ("copper_edge_clearance", "silk_edge_clearance")):
             uid = ""
         items.append((i["kind"], i.get("net") or "", uid))
         one_layer = one_layer or i["kind"] in ("track", "arc", "graphic") or (

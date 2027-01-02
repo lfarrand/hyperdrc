@@ -23,6 +23,9 @@
 #include "hd/project.hpp"
 #include "hd/report.hpp"
 #include "hd/sexpr.hpp"
+#include "text.hpp"
+#include "utf8.hpp"
+
 #include "sexpr_mutator.hpp"
 #include "text_vars.hpp"
 
@@ -42,6 +45,18 @@ extern "C" std::size_t LLVMFuzzerCustomMutator(std::uint8_t* data, std::size_t s
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     std::string_view text(reinterpret_cast<const char*>(data), size);
+    // Exercise the glyph decoder and markup even when a mutation breaks
+    // the surrounding board syntax. The reader validates UTF-8 first.
+    if (size && size <= 512 && hd::valid_utf8(text)) {
+        hd::Text label;
+        label.width = label.height = 1000000;
+        label.thickness = 125000;
+        label.italic = data[0] & 1;
+        label.mirrored = data[0] & 2;
+        hd::TextLayout layout;
+        layout.angle = data[0];
+        hd::stroke_text(label, text, layout);
+    }
     bool good = false;  // the whole board was read
     try {
         hd::Board b = hd::read_board(text);

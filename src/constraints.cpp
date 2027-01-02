@@ -156,7 +156,7 @@ bool ConstraintResolver::applies(const DruRule& r, Constraint c, const RuleItem&
     // KiCad: a rule whose layers don't include the layer under test is skipped, and so is one
     // naming no enabled layer at all.
     if (!r.layers.any) {
-        if (layer >= kTechnicalBase ||
+        if (layer >= kTechLayer ||
             (layer >= world_.copper_layers() && (c == Constraint::TextHeight || c == Constraint::TextThickness))) {
             if (!r.layers.non_copper) return false;
             if (layer < kTechnicalBase && !r.layers.copper && !world_.enabled_layer_matches(r.layers.source)) return false;
@@ -312,6 +312,15 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
         // minimum limits the gap until a custom rule sets a different value.
         case Constraint::DiffPairGap: res.min = rules_.min_clearance; break;
         case Constraint::ConnectionWidth: res.min = rules_.min_connection; break;
+        case Constraint::SilkClearance: {
+            // The edge provider passes UNDEFINED_LAYER. The silk provider
+            // passes the target layer. The implicit rule names silk only.
+            const auto names = world_.layer_names(layer);
+            if ((layer < 0 || (!names.empty() && (names.front() == "F.SilkS" || names.front() == "B.SilkS"))) &&
+                world_.enabled_layer_matches("*.SilkS"))
+                res.min = rules_.silk_clearance;
+            break;
+        }
         case Constraint::TextHeight:
         case Constraint::TextThickness: {
             const auto names = world_.layer_names(layer);
@@ -353,6 +362,7 @@ Resolved ConstraintResolver::resolve(Constraint c, const RuleItem& a, const Rule
             // The count provider reads both bounds from the chosen rule.
             if (c == Constraint::ViaCount) res = {};
             if (k.min) res.min = k.min;
+            if (k.opt) res.opt = k.opt;
             if (k.max) res.max = k.max;
             res.profile = nullptr;
             res.rule = static_cast<int>(applied_[i] - first_);

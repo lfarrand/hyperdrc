@@ -293,3 +293,61 @@ TEST_CASE("pad shapes: rectangles, chamfers and trapezoids as KiCad builds them"
     CHECK_FALSE(trapy.contains({1.6, -0.95}));
     CHECK(trapy.box().maxx == 2.5);
 }
+
+TEST_CASE("closest_segment_polygon matches edge-index tie breaking at double sqrt ties", "[polygon]") {
+    // 134.217728 mm = 2^27 nm: sqrt((2^27)^2 + 2^2) == 2^27 == sqrt((2^27)^2) in IEEE-754 double.
+    // Edge 0 at (+2^27, 2) must beat edge 48 at (-2^27, 0) even though cell walk visits x < 0 first.
+    constexpr double kMm = 1e6;
+    std::vector<Vec> ring;
+    ring.push_back({134.217728 * kMm, 0.000002 * kMm});
+    ring.push_back({145.0 * kMm, 0.000002 * kMm});
+    ring.push_back({145.0 * kMm, 155.0 * kMm});
+    for (int i = 0; i < 44; ++i) ring.push_back({(138.0 - 6.0 * i) * kMm, (155.0 + (i % 2)) * kMm});
+    ring.push_back({-145.0 * kMm, 155.0 * kMm});
+    ring.push_back({-145.0 * kMm, 0.0});
+    ring.push_back({-134.217728 * kMm, 0.0});
+    ring.push_back({-134.217728 * kMm, 145.0 * kMm});
+    ring.push_back({134.217728 * kMm, 145.0 * kMm});
+
+    const Polygon poly({ring});
+    REQUIRE(poly.edge_count() == 52);  // indexed (> 32 edges)
+    const Vec a{0.0, 0.0}, b{0.0, -1.0 * kMm};
+    const double limit = 135.0 * kMm;
+
+    // Reference: strict edge-index order with strict dist < best.dist.
+    Closest ref{kNoLimit, {}, {}};
+    for (std::size_t i = 0; i < poly.edge_count(); ++i) {
+        const Closest c = closest_segments(a, b, poly.edge_a(i), poly.edge_b(i));
+        if (c.dist < ref.dist) ref = c;
+    }
+
+    const Closest got = closest_segment_polygon(a, b, poly, limit);
+    CHECK(got.dist == ref.dist);
+    CHECK(got.dist == 134217728.0);
+    CHECK(got.pa.x == ref.pa.x);
+    CHECK(got.pa.y == ref.pa.y);
+    CHECK(got.pb.x == ref.pb.x);
+    CHECK(got.pb.y == ref.pb.y);
+    CHECK(got.pb.x == 134217728.0);
+    CHECK(got.pb.y == 2.0);
+    CHECK((got.pa.x + got.pb.x) * 0.5 == 67108864.0);
+    CHECK((got.pa.y + got.pb.y) * 0.5 == 1.0);
+
+    // Also verify dist == 0 crossing tie picks the lower-index edge even when visited in a later cell.
+    // (0,0)->(0,160mm) crosses edge 51 at y=145mm (earlier row) and an upper edge (~25) at y=155mm (later row).
+    const Vec ta{0.0, 0.0}, tb{0.0, 160.0 * kMm};
+    REQUIRE_FALSE(poly.contains(ta));
+    Closest ref0{kNoLimit, {}, {}};
+    for (std::size_t i = 0; i < poly.edge_count(); ++i) {
+        const Closest c = closest_segments(ta, tb, poly.edge_a(i), poly.edge_b(i));
+        if (c.dist < ref0.dist) ref0 = c;
+        if (ref0.dist == 0.0) break;
+    }
+    const Closest got0 = closest_segment_polygon(ta, tb, poly, 1.0 * kMm);
+    CHECK(got0.dist == 0.0);
+    CHECK(got0.pa.x == ref0.pa.x);
+    CHECK(got0.pa.y == ref0.pa.y);
+    CHECK(got0.pb.x == ref0.pb.x);
+    CHECK(got0.pb.y == ref0.pb.y);
+    CHECK(got0.pa.y > 150.0 * kMm);
+}

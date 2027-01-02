@@ -47,6 +47,8 @@ public:
     // Indices of the edges whose bounding boxes overlap `b` (each once; order unspecified).
     void edges_near(const BBox& b, std::vector<std::uint32_t>& out) const;
 
+    friend Closest closest_segment_polygon(Vec a, Vec b, const Polygon& poly, double limit);
+
 private:
     struct Edge {
         Vec a, b;
@@ -65,7 +67,7 @@ private:
         std::vector<std::uint32_t> band_start, band_edges;
     };
     std::shared_ptr<const Index> index_;
-    void build_index();
+    void build_index(double perimeter);
 };
 
 // Exact distances to a polygon, with the closest points (pa on the first shape, pb on the

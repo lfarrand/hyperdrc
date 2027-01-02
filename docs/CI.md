@@ -175,6 +175,12 @@ counts of unchecked work, including text variables, text thickness, disallow
 conditions, physical clearance and the outline. Both private summaries use
 the same fixed labels. A comparison error or an invalid report gives a
 fixed message. Do not copy board data or exception text into the summary.
+The creepage step also writes its summary table to the job log so a failed
+model can be identified from the downloaded log. Bash runs the pipeline
+with `pipefail` so a successful `tee` cannot hide a failed check.
+When the full report is incomplete, a fixed label can identify a silkscreen
+or mask problem. A creepage-specific reason takes precedence. Neither case
+counts as a complete run.
 
 ## Private defect table
 

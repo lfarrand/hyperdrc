@@ -192,12 +192,14 @@ that height and inserts all the local minima in the same step.
 
 A verified plane can remove most of the copper from the union. The
 checker keeps the original heights, including those of the removed
-items. For a large plane in a single group it divides the signed 32-bit
-range into 4096 strips. It visits each strip that overlaps the open
-interval between two local scan lines, then sorts the distinct heights
-in that interval. If repeated searches visit as many entries as a full
-pass, the next search sorts the full list. The full sort uses three
-stable radix passes for lists of 1024 entries or more.
+items. If the set has at least 4096 heights and verified planes supply
+more than half of them, the checker divides the signed 32-bit range
+into 4096 strips. It visits
+each strip that overlaps the open interval between two local scan
+lines, then sorts the distinct heights in that interval. If repeated
+searches visit as many entries as a full pass, the next search sorts
+the full list. Other sets use the full sort at the first search.
+The full sort uses three stable radix passes for lists of 1024 entries or more.
 
 We compared the rings from `simplify_cached` with KiCad 10.0.9 on the same
 7,483 net sets, 12 layers and 3,000 random sets. All rings had the same
@@ -209,6 +211,10 @@ In `connection_scanline` both layers have the same two straight tracks.
 Only F.Cu has a distant arc on the same net. KiCad reports a 0.2000 mm
 neck on B.Cu only. The connection width check now keeps the heights of
 all components of each net on each layer before it joins the copper.
+
+In `connection_scanline_via`, a separate via adds
+a height at the joint of two tracks. With local scan lines the reported
+width was 0.1500 mm. With the via it is 0.1529 mm, as in KiCad 10.0.9.
 
 ### Input order
 

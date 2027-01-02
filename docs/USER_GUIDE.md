@@ -390,9 +390,8 @@ you call the board clean.
 
 ### Command-line reference and exit codes
 
-Start with `hyperdrc --input FILE`. This build has 49 long options and 3 short
-aliases. Run `hyperdrc --help` for the names of the 60 finding types that you
-can select. Use separate arguments for an option and its value.
+Start with `hyperdrc --input FILE`. Run `hyperdrc --help` to list the options
+and the 64 finding types. Use separate arguments for an option and its value.
 
 | Input and output | Meaning |
 |---|---|
@@ -401,6 +400,7 @@ can select. Use separate arguments for an option and its value.
 | `--rules FILE` or `--no-custom-rules` | Use this rule file or ignore custom rules. File input normally finds the adjacent `.kicad_dru` independently of the project. |
 | `--netlist FILE` | Enable the seven schematic checks using the output of `kicad-cli sch export netlist`. |
 | `--report FILE` | Write a report. Use `-` for stdout without a summary. Input files are protected (section 6). |
+| `--creepage-table FILE` | Write one CSV row for each rule and net pair that the checker examined. See [Creepage](#5a-creepage). |
 | `--format FORMAT` | Requires `--report`. Choose `json` (default), `sarif`, `kicad-json` or `kicad-report`. |
 | `--baseline FILE` | Compare with prior HyperDRC JSON. Only new findings count. Both KiCad output formats reject this option. |
 | `-q`, `--quiet` | Suppress the stdout summary. |
@@ -842,6 +842,14 @@ project. HyperDRC ignores them too, and says so in a note.
 
 ### Text, courtyards and machined layers
 
+- `silk_overlap` checks the gap between silkscreen items. `silk_edge_clearance`
+  checks the board edge. `silk_over_copper` checks for mask openings that clip the
+  silk. The edge check includes cutouts. A positive minimum web width can
+  join adjacent openings before the check for clipped silk.
+- `solder_mask_bridge` identifies openings that expose different nets. The checker
+  applies the local margins, `solder_mask_expansion` and `bridged_mask` rules.
+  For two openings in different footprints, either footprint can permit a bridge.
+  KiCad 10.0.9 can give different results between runs if only one permits it.
 - `text_height` and `text_thickness` check visible text. The default silkscreen
   limits are 0.8 mm and 0.08 mm. Set `min_text_height` and `min_text_thickness`
   in the project or use custom minimum and maximum rules. A minimum of zero is valid.
@@ -955,8 +963,9 @@ project. HyperDRC ignores them too, and says so in a note.
   It reports a tip if the angle is less than 20 degrees and the chord is longer
   than 80 µm. KiCad also rejects angles too close to zero. The report gives
   the position of the tip and the angle. The check includes rounded rectangles
-  and treats hatched copper graphics as solid. If HyperDRC cannot read all the copper
-  on a layer, it skips that layer and increases `stats.sliver_layers_unchecked`.
+  and treats hatched copper graphics as solid. It uses the rotated bounds
+  of stroke text and the solid outline of a text box. If HyperDRC cannot read
+  all the copper on a layer, it skips that layer and increases `stats.sliver_layers_unchecked`.
 - Zone fills are checked as they are in the file: refill your zones in KiCad before checking
   (HyperDRC can't tell a stale fill from a current one). A zone with no fill at all is
   reported as not checked.
@@ -1152,10 +1161,42 @@ not applied. If no finding counts, that gives exit 3. Without a creepage rule,
 `--no-creepage` alone does not make the check incomplete. `--skip creepage` also skips creepage, but it does not change the rules:
 a rule with a clearance and a creepage constraint still applies its clearance.
 
-Creepage depends on all the copper being there, because other copper bridges a path.
-The creepage search does not use graphics and text on copper layers yet. If a board has any
-(on the board or in a footprint; hidden text doesn't count), a run with a creepage rule adds
-the note "creepage not fully checked" and exits 3 when it finds nothing, not 0.
+**Creepage table for design review.** Use `--creepage-table FILE` to write a CSV
+file. Use `-` for standard output. Both outputs use LF on all platforms.
+The table has one row for each rule and net pair that HyperDRC examined.
+It supports the physical model and `--creepage-kicad`.
+
+```csv
+rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer
+```
+
+The margin is the measured distance minus the required distance, in millimetres.
+A negative margin means that the pair fails the rule. A shortfall that rounds
+to zero is written as `-0.000000`. Check the leading minus sign before converting
+the field to a number, since a numeric comparison treats both zeros as equal.
+If the search finds no path within its limit, the table gives lower bounds for
+the distance and margin.
+For example, a 5 mm rule with an 8 mm search limit gives `more than 8.000000`
+and `more than 3.000000`. Check the report for incomplete checks before you use
+the table.
+
+For a pair on several layers or panel outlines, the table keeps the smallest
+measured margin. If no search found a path, it keeps the smallest margin bound.
+HyperDRC sorts rows by rule and net names. The output is the same for all thread
+counts. If no creepage rule applies, or you disable creepage, the file contains
+only the header.
+
+Use `--only creepage` to select this check alone. You can also write a report.
+Use a separate output path for each file. Only one can use standard output.
+Both files have the same protection against overwriting inputs. The `--format`
+option applies only to `--report`.
+
+Both models use copper graphics on the board. Only the physical model uses
+footprint drawings and plain stroke text to bridge gaps. A path can end on a rectangular board text
+box border or a verified saved glyph without holes. Gaps between separate
+glyphs count in the physical model. If a creepage rule applies and the reader
+cannot get all the copper geometry, the report says "creepage not fully checked".
+The exit code is 3 if there are no findings.
 
 Known differences from KiCad, by design or KiCad's:
 
@@ -1167,8 +1208,11 @@ Known differences from KiCad, by design or KiCad's:
   `--creepage-kicad`, HyperDRC measures these as KiCad does. The physical model (the default)
   measures the surface distance and gives 0 for touching copper. If a track misses
   the ring of an arc, KiCad 10.0.9 and HyperDRC keep the shortest candidate path.
-- From an arc round a curved board edge or a round hole, KiCad's own connection is
-  unsound. HyperDRC reports "creepage not fully checked" and exits 3 when it has
+- For a copper arc near a round hole, KiCad tests the arc against its own
+  outer circle and end caps. With a minimum groove width, HyperDRC follows
+  this test and also checks the ends of a curved board edge when necessary.
+  Without a minimum groove width, an arc near a curved edge or hole can
+  cause "creepage not fully checked". HyperDRC then exits 3 when it has
   no finding. For a full copper ring next to a round hole, HyperDRC checks
   KiCad's candidates against its outer circle and end caps. If neither
   gives a path, the check is complete for this pair. Use the physical
@@ -1490,12 +1534,17 @@ Read these limits before you use one of these reports as a sign-off:
 
 ## What it doesn't check yet
 
-- **Copper geometry of text**, on the board or inside footprints. This includes text boxes,
-  tables, dimensions, targets and barcodes. The report lists these items.
-- **Creepage along copper graphics and text**: the report says that creepage is not fully
-  checked.
-- Physical clearance if the rule needs an unsupported selector or a shape
-  that HyperDRC cannot read, including text on a selected layer.
+- **Text geometry.** The pair checks use KiCad stroke text on copper. The report
+  identifies unsupported layouts, knockout text on enabled copper and missing
+  outline geometry. Silkscreen checks handle axis-aligned stroke-font knockout
+  labels, including the cutouts. The edge check handles these labels on
+  disabled copper layers. It also checks the border and glyphs
+  of a turned stroke text box on a disabled copper layer.
+- **Creepage along unread copper text.** This includes unsupported layouts, glyphs
+  with holes and text boxes with a polygon outline, multiple layers or an
+  angle that is not a multiple of 90 degrees.
+- Physical clearance on unread shapes, including text on a selected layer.
+  The report marks the check incomplete if the rule can use these shapes.
 - Text variables in a custom drawing sheet. If the file is missing after
   expansion of project and environment variables, KiCad and HyperDRC use the
   default sheet. HyperDRC checks its title block, including the first four
@@ -1519,12 +1568,14 @@ Read these limits before you use one of these reports as a sign-off:
 - **Items of an unknown kind.** A newer KiCad can write item kinds that HyperDRC does not
   know. Each one gives the note "unknown item kind" with its name, and the exit code is 3 when
   there is no violation.
-- Silkscreen overlap and clearance and solder mask bridges.
+- Mask constraints with area conditions and custom mask openings that the checker
+  cannot construct. The report gives the number of incomplete mask faces in
+  `stats.mask_faces_unchecked`.
 
 `items_not_checked` in the report's `stats` counts unread items on copper layers, the scaled
 footprints, items of an unknown kind and unchecked KiCad 11 board fields. Of these, `copper_graphics_not_checked`
 counts individual board and footprint graphics the reader skipped on copper layers.
-It excludes copper text and graphics read for other checks but omitted from creepage.
+It excludes text and the graphics that the reader can use.
 Use a run with all checks selected, since a filtered run may skip reading graphics.
 
 See [ROADMAP.md](ROADMAP.md) for what is planned, and section 4 of [PLAN.md](PLAN.md) for the

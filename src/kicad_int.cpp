@@ -544,16 +544,17 @@ std::optional<Hit> arc_collision(const CoreShape& a, const CoreShape& b, double 
     // omits the arc width and can change the answer away from a tie.
     const bool ring_test = first != second && !q.circle && kicad_ring_sweep(p.arc)
                            && length(p.arc.s - p.arc.e) < clearance + q.r;
-    // Inside the limit a segment can select the last colliding candidate.
-    // For a circle, sliceContainsPoint can reject the nearest endpoint
-    // when the rounded start angle plus the sweep falls short of it.
-    const bool candidate = first != second && gap < clearance;
-    if (!(first && second) && !ring_test && !candidate && !kicad_large_circle(p.arc.r) && std::abs(gap) > 4 && std::abs(gap - clearance) > 4)
+    // For a segment inside the limit, the last candidate that collides can
+    // give a different actual distance from the geometric minimum.
+    // For a circle, sliceContainsPoint can reject the nearer endpoint
+    // after angle rounding, even well inside the clearance (2027026818).
+    const bool inside = first != second && gap < clearance;
+    if (!(first && second) && !ring_test && !inside && !kicad_large_circle(p.arc.r) && std::abs(gap) > 4 && std::abs(gap - clearance) > 4)
         return std::nullopt;
     // A board can contain coordinates outside KiCad's range. Bound differences
     // before multiplying them. Large circles can still use the diameter test.
     const bool chords = first != second && !q.circle && kicad_large_circle(p.arc.r);
-    if (!(clearance >= 0 && clearance + a.r + b.r <= 1e9)) return std::nullopt;
+    if (!(std::abs(clearance) + a.r + b.r <= 1e9)) return std::nullopt;
     const Vec mid = p.curved ? p.arc.mid : p.a;
     const auto [xmin, xmax] = std::minmax({p.a.x, p.b.x, q.a.x, q.b.x, mid.x});
     const auto [ymin, ymax] = std::minmax({p.a.y, p.b.y, q.a.y, q.b.y, mid.y});
@@ -606,15 +607,15 @@ Hit polygon_hit(const CoreShape& poly, const CoreShape& other, I limit) {
         const Ring arc(other);
         // A round rectangle is a compound shape. Even when a side tests
         // a disc, the inner rectangle still tests the original arc.
-        if (poly.rect && (!side || arc.disc(limit + side))) {
+        if (poly.rect && (!side || limit < 0 || arc.disc(limit + side))) {
             const I d = arc_rect_pair(arc, outline.box()).distance;
             const Hit core{!d || d < sq(limit), std::llround(std::sqrt(static_cast<double>(d)))};
-            if (!side || !d) return core;
+            if (!side || !d || (limit < 0 && core.hit)) return core;
             if (core.hit) best = core.actual;
         }
         // On a large arc a projection onto either chord can hit, even
         // for an edge outside the arc box. KiCad visits the whole chain.
-        const bool chords = kicad_large_circle(other.arc.r);
+        const bool chords = limit < 0 || kicad_large_circle(other.arc.r);
         if (!chords) outline.edges_near(core_box(other, static_cast<double>(limit + side + 4)), near);
         const auto count = chords ? outline.edge_count() : near.size();
         for (std::size_t i = 0; i < count && best; ++i) {
@@ -652,7 +653,13 @@ Hit polygon_hit(const CoreShape& poly, const CoreShape& other, I limit) {
 std::optional<Hit> collision(const CoreShape& a, const CoreShape& b, double gap, double clearance) {
     if (!a.poly && !b.poly) return arc_collision(a, b, gap, clearance);
     const double band = a.curved || b.curved ? 4 : 2;
-    const bool arc_rect = (a.rect && !a.r && b.curved && !b.arc.line) || (b.rect && !b.r && a.curved && !a.arc.line);
+    const bool arc_rect = (a.rect && (!a.r || clearance < 0) && b.curved && !b.arc.line) ||
+                          (b.rect && (!b.r || clearance < 0) && a.curved && !a.arc.line);
+    if (clearance < 0 && !arc_rect) return std::nullopt;
+    // The last colliding point of a rounded side can change the reported
+    // distance even when the gap is well below the clearance.
+    const bool arc_border = gap > 0 && gap < clearance && ((a.rect && a.r && b.curved && !b.arc.line) ||
+                                                         (b.rect && b.r && a.curved && !a.arc.line));
     const bool chords = !arc_rect && ((a.curved && !a.arc.line && kicad_large_circle(a.arc.r)) ||
                                       (b.curved && !b.arc.line && kicad_large_circle(b.arc.r)));
     // Round rectangles have four stroked sides. Each side adds its radius
@@ -664,12 +671,13 @@ std::optional<Hit> collision(const CoreShape& a, const CoreShape& b, double gap,
     // Each stroked side uses SHAPE_ARC::Collide(SEG). Its last colliding
     // candidate can leave clearance even when the nearest one overlaps.
     const bool stroked = (a.poly && a.r > 0 && b.curved) || (b.poly && b.r > 0 && a.curved);
-    if (!chords && !(arc_rect && gap < 0) && !(stroked && gap < clearance) && !disc(a, b) && !disc(b, a)) {
+    if (!chords && !arc_border && !(arc_rect && (gap < 0 || clearance < 0)) &&
+        !(stroked && gap < clearance) && !disc(a, b) && !disc(b, a)) {
         if (std::abs(gap) > band && std::abs(gap - clearance) > band) return std::nullopt;
         // A core inside the other core, or two edges that cross.
         if (!arc_rect && gap + a.r + b.r <= 0) return Hit{true, 0};
     }
-    if (!(clearance >= 0 && clearance + a.r + b.r <= 1e9)) return std::nullopt;
+    if (!(std::abs(clearance) + a.r + b.r <= 1e9)) return std::nullopt;
     // Bound all products as in kicad_tie. Use the larger polygon's edge index.
     const bool flip = !a.poly || (b.poly && a.poly->edge_count() < b.poly->edge_count());
     const CoreShape& p = flip ? b : a;

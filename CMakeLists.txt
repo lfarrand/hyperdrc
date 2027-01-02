@@ -57,7 +57,9 @@ add_library(hd_core ${hd_core_type}
   src/sliver.cpp
   src/connection_width.cpp
   src/pad.cpp
+  src/mask_curves.cpp
   src/graphic.cpp
+  src/text.cpp
   src/areas.cpp
   src/assertions.cpp
   src/courtyard.cpp
@@ -136,7 +138,9 @@ else()
   target_compile_options(hd_core PRIVATE -Wall -Wextra -Wpedantic)
   # No fused multiply-add contraction: ARM compilers contract by default, which changes
   # rounding. Results must be identical on every platform.
-  target_compile_options(hd_core PRIVATE -ffp-contract=off)
+  # Consumers also compile inline geometry. The linker may select their
+  # EdgeOrder::split instead of the copy compiled in hd_core.
+  target_compile_options(hd_core PUBLIC -ffp-contract=off)
   if(HD_WERROR)
     target_compile_options(hd_core PRIVATE -Werror)
   endif()

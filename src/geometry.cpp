@@ -149,6 +149,14 @@ Closest closest_segments(Vec a0, Vec a1, Vec b0, Vec b1) {
             }
         }
     };
+    // A round pad or hole has a point for its centre line. The
+    // second projection is identical. Keep both endpoint tests because
+    // rounding the projection can move it past the nearest endpoint.
+    if (a0.x == a1.x && a0.y == a1.y) {
+        offer(a0, b0);
+        offer(a0, b1);
+        return best;
+    }
     offer(a1, proj(a1, b0, cd, cd_len2));
     const double ab_len2 = dot(ab, ab);
     offer(proj(b0, a0, ab, ab_len2), b0);

@@ -511,7 +511,8 @@ std::vector<Connection> copper_wall_paths(const Copper& x, const Wall& w, double
         if (x.kind == K::Arc) return arc_point(*x.arc, w.at, max_weight);
         return x.kind == K::Circle ? circle_point(x.circle, w.at, max_weight) : segment_point(x.segment, w.at, max_weight);
     }
-    if (x.kind == K::Arc) return {};  // GrooveNetwork::unreached
+    if (x.kind == K::Arc)
+        return w.kind == Wall::Kind::Arc ? arc_rim(*x.arc, w.arc, max_weight) : arc_hole(*x.arc, max_weight);
     if (w.kind == Wall::Kind::Arc) return x.kind == K::Circle ? circle_rim(x.circle, w.arc, max_weight) : segment_rim(x.segment, w.arc, max_weight);
     auto out = x.kind == K::Circle ? circle_hole(x.circle, {w.at, w.r}, max_weight) : segment_hole(x.segment, {w.at, w.r}, max_weight);
     for (Connection& c : out) {
@@ -532,7 +533,7 @@ struct GrooveNetwork::Impl {
     std::vector<std::optional<LineGrid>> copper_grid;
     double limit = 0;
     bool one_target = false;
-    std::size_t unreached = 0, unsettled = 0;
+    std::size_t unsettled = 0;
 
     // A step from a net to the board's edge.
     struct Leg {
@@ -719,14 +720,6 @@ GrooveNetwork::GrooveNetwork(std::shared_ptr<const GrooveEdge> edge, std::vector
     for (std::size_t i = 0; i < m.barriers.size(); ++i) m.barrier_grid.add_line(static_cast<std::uint32_t>(i), m.barriers[i].first, m.barriers[i].second);
     for (const auto& c : m.conductors) m.copper.push_back(copper_of(c));
     m.copper_grid.resize(m.conductors.size());
-    for (const auto& c : m.copper)
-        for (const Copper& k : c)
-            if (k.kind == Copper::Kind::Arc)
-                for (const Wall& w : m.edge->impl().walls)
-                    if (w.kind != Wall::Kind::Point && in_reach(k.at, k.r + k.arc->width / 2, w.at, w.r, limit)) {
-                        ++m.unreached;
-                        break;
-                    }
 }
 GrooveNetwork::~GrooveNetwork() = default;
 
@@ -741,7 +734,6 @@ Result GrooveNetwork::shortest(std::size_t a, std::size_t b, double target) {
     return other.distance < r.distance ? other : r;
 }
 
-std::size_t GrooveNetwork::unreached() const { return impl_->unreached; }
 std::size_t GrooveNetwork::unsettled() const { return impl_->unsettled; }
 
 }  // namespace hd::creep::kicad

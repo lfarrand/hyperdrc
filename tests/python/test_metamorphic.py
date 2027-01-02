@@ -293,6 +293,25 @@ class CompareTests(unittest.TestCase):
         swapped = finding(items=(("v1", "B"), ("s1", "A")))
         self.assertEqual(self.diff([f], [swapped]), ([], 0))
 
+    def test_shuffle_selects_another_edge_of_the_same_silk_item(self):
+        def hit(edge, silk="s", required=0.2):
+            return finding("silk_edge_clearance", items=((edge, ""), (silk, "")), required=required)
+        change = mm.Change(None, reordered=True)
+        self.assertEqual(self.diff([hit("e")], [hit("f")], change), ([], 1))
+        self.assertTrue(self.diff([hit("e")], [hit("f")])[0])
+        for after in ([], [hit("f", "t")], [hit("f", required=0.1)], [hit("f"), hit("f")]):
+            self.assertTrue(self.diff([hit("e")], after, change)[0])
+
+    def test_overlapping_mask_openings_have_more_than_one_contact(self):
+        a = finding("solder_mask_bridge", actual=0, gap=-0.05)
+        b = dict(a, pos=[-2, 2])
+        for place in (mm.Placement(mirror=True), mm.Placement(quarters=1)):
+            change = mm.Change(None, place)
+            self.assertEqual(self.diff([a], [b], change), ([], 1))
+            self.assertTrue(self.diff([a], [dict(b, gap=-0.06)], change)[0])
+            self.assertTrue(self.diff([dict(a, gap=0.05)], [dict(b, gap=0.05)], change)[0])
+        self.assertTrue(self.diff([a], [b])[0])
+
     def test_each_part_of_a_finding_counts(self):
         for other in (finding("shorting_items"), finding(actual=0.10001), finding(required=0.21), finding(gap=0.05),
                       finding(rule="r"), finding(layer="B.Cu"), finding(pos=(1.0, 2.00001)),

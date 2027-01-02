@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <iomanip>
@@ -11,10 +12,12 @@
 #include <regex>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <tuple>
 
 #include "fixtures.hpp"
 #include "hd/cli.hpp"
+#include "hd/json.hpp"
 #include "hd/input.hpp"
 
 using namespace hd;
@@ -648,6 +651,22 @@ TEST_CASE("cli applies custom rules, and says when it can't", "[cli]") {
     CHECK_THAT(ok.err, ContainsSubstring("custom rules in dru_board.kicad_dru: 2 applied, 0 not applied, 0 only with constraints"));
     CHECK(run({"--input", in.string(), "--no-custom-rules"}).rc == kExitViolations);
 
+    // Solder mask constraints are applied without leaving the check incomplete.
+    for (const std::string mask : {"bridged_mask", "solder_mask_expansion (opt 0.2mm)", "solder_mask_sliver (min 0.1mm)"}) {
+        rules("(version 1) (rule mixed (constraint clearance (min 0.1mm)) (constraint " + mask + "))");
+        Run ok_mask = run({"--input", in.string(), "--report", "-"});
+        CHECK(ok_mask.rc == kExitClean);
+        CHECK_THAT(ok_mask.out, ContainsSubstring("\"status\": \"applied\""));
+        CHECK_THAT(ok_mask.out, ContainsSubstring("\"complete\": true"));
+    }
+    // Area conditions on solder mask constraints still fail closed.
+    rules("(version 1) (rule relax (constraint clearance (min 0.1mm)))"
+          " (rule mask_area (condition \"A.intersectsArea('Z')\") (constraint solder_mask_expansion (opt 0.2mm)))");
+    Run area_mask = run({"--input", in.string(), "--report", "-"});
+    CHECK(area_mask.rc == kExitIncomplete);
+    CHECK_THAT(area_mask.out, ContainsSubstring("\"status\": \"not applied\""));
+    CHECK_THAT(area_mask.out, ContainsSubstring("\"complete\": false"));
+
     // a rule tightening it: the violation names the rule, with the rule's severity
     rules("(version 1)\n(rule tight (severity warning) (constraint clearance (min 0.3mm)))\n");
     Run tight = run({"--input", in.string(), "--report", "-"});
@@ -848,6 +867,11 @@ TEST_CASE("cli: assertions, and an assertion that isn't fully checked", "[cli]")
     CHECK_THAT(report(), ContainsSubstring("\"complete\": false") && ContainsSubstring("\"status\": \"partly applied\", \"why\": [\"the assertion"));
     CHECK(rules(tracks, "A.Bogus == 1").rc == kExitIncomplete);
     CHECK_THAT(report(), ContainsSubstring("\"status\": \"not applied\""));
+
+    p.raw("(gr_line (start 2 3) (end 3 4) (layer Eco1.User) (solder_mask_margin 0.1))");
+    write_board("assert_board.kicad_pcb", p.str());
+    CHECK(rules("(condition \"A.Type == 'Graphic' && A.Layer == 'Eco1.User'\")", "1 == 2").rc == kExitIncomplete);
+    CHECK_THAT(report(), ContainsSubstring("\"complete\": false") && ContainsSubstring("\"status\": \"partly applied\""));
 }
 
 TEST_CASE("cli: a closed loop of four graphics has one net-tie outline", "[cli]") {
@@ -889,14 +913,17 @@ TEST_CASE("cli: groove paths and incomplete creepage searches on the compared bo
     const auto walls = check("creep_groove_walls", true);
     CHECK_THAT(walls, ContainsSubstring("\"actual\": 6.1754"));
     CHECK_THAT(walls, ContainsSubstring("\"actual\": 7.7613"));  // The nearer side of P4 wins.
+    CHECK_THAT(check("creep_unflashed_hole", true), ContainsSubstring("\"type\": \"creepage\", \"severity\": \"error\", \"actual\": 0.000000"));
+    CHECK_THAT(check("creep_bored_box", true), ContainsSubstring("\"actual\": 1.393248"));
+    CHECK_THAT(check("creep_groove_arc_wall", true), ContainsSubstring("\"actual\": 7.426977"));
+    CHECK_THAT(check("creep_groove_guard", true), ContainsSubstring("\"actual\": 1.800000"));
     // A direct finding still takes precedence over the incomplete search in the exit code.
-    CHECK_THAT(check("creep_groove_guard", true, "1 arc(s) within reach of a curved board edge or hole"), ContainsSubstring("\"actual\": 1.800000"));
     CHECK_THAT(check("creep_groove_open", true, "the board outline is not closed"), ContainsSubstring("\"actual\": 1.000000"));
     CHECK_THAT(check("creep_groove_round", true, "the groove width check does not support rectangles with round corners"), ContainsSubstring("\"actual\": 1.000000"));
     CHECK_THAT(check("creep_arc_hole", false), ContainsSubstring("\"actual\": 1.800000"));
     CHECK_THAT(check("creep_outline_overlap", false, "1 board outline or cutout overlap(s) cannot be modelled fully"), ContainsSubstring("\"actual\": 1.000000"));
     CHECK_THAT(check("creep_panel_outside", false), ContainsSubstring("\"actual\": 1.000000"));
-    CHECK_THAT(check("creep_copper_text", false, "1 graphics or text item(s) on copper layers are not in the creepage search"), ContainsSubstring("\"actual\": 1.000000"));
+    CHECK_THAT(check("creep_copper_text", false), ContainsSubstring("\"actual\": 1.000000"));
 }
 
 TEST_CASE("cli: a minimum groove width in the project", "[cli][groove]") {
@@ -1040,9 +1067,10 @@ TEST_CASE("cli: malformed board outlines fail closed in creepage", "[cli][creepa
     CHECK(run({"--input", in.string(), "--skip", "invalid_outline"}).rc == kExitIncomplete);
 }
 
-TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphics or text", "[cli][review]") {
-    // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint: that
-    // line isn't in the creepage search, so the 6 mm rule finds nothing, and the run must not say clean.
+TEST_CASE("cli: only unread copper items make the creepage check incomplete", "[cli][review]") {
+    // Two pads 9 mm apart with a floating copper line between them, drawn in a footprint:
+    // the physical path crosses that line and reports a creepage violation, while KiCad's model
+    // excludes footprint drawings and stays clean. Neither reports "creepage not fully checked".
     auto board = [](bool graphic) {
         Pcb p(false);
         p.edge_rect(0, 0, 40, 30);
@@ -1060,12 +1088,12 @@ TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphic
     const std::string hv = "(version 1)\n(rule hv (condition \"A.NetName == 'HV'\") (constraint creepage (min 6mm)))\n";
     auto in = hd::test::write_tmp("creep_unread.kicad_pcb", board(true));
     hd::test::write_tmp("creep_unread.kicad_dru", hv);
-    for (const char* model : {"--creepage-kicad", "-q"}) {
-        INFO(model);
-        Run r = run({"--input", in.string(), "--no-project", "-v", model});
-        CHECK(r.rc == kExitIncomplete);
-        CHECK_THAT(r.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s) on copper layers are not in the creepage search"));
-    }
+    const Run physical = run({"--input", in.string(), "--no-project", "-v"});
+    CHECK(physical.rc == kExitViolations);
+    CHECK_THAT(physical.err, !ContainsSubstring("creepage not fully checked"));
+    const Run kicad = run({"--input", in.string(), "--no-project", "-v", "--creepage-kicad"});
+    CHECK(kicad.rc == kExitClean);
+    CHECK_THAT(kicad.err, !ContainsSubstring("creepage not fully checked"));
     // No creepage note when creepage isn't asked for: no creepage rule, one that asks nothing, or
     // one that is not applied. The clearance check includes this graphic.
     hd::test::write_tmp("creep_unread.kicad_dru", "(version 1)\n(rule c (constraint clearance (min 0.1mm)))\n");
@@ -1088,6 +1116,26 @@ TEST_CASE("cli: creepage is not fully checked while it leaves out copper graphic
     auto clean = hd::test::write_tmp("creep_read.kicad_pcb", board(false));
     hd::test::write_tmp("creep_read.kicad_dru", hv);
     CHECK(run({"--input", clean.string(), "--no-project"}).rc == kExitClean);
+    // Unsupported text and graphics keep the check incomplete.
+    for (const auto* item : {
+             R"((gr_text "I" (at 15 15) (layer F.Cu knockout) (uuid "txt")))",
+             R"((gr_rect (start 13 14) (end 17 16) (stroke (width 0.2)) (fill) (layer F.Cu) (uuid "bad")))"}) {
+        auto unread = board(false);
+        unread.insert(unread.rfind(')'), item);
+        hd::test::write_tmp("creep_read.kicad_pcb", unread);
+        for (const auto* option : {"--creepage-kicad", "--all-track-errors"}) {
+            const Run result = run({"--input", clean.string(), "--no-project", "-v", option});
+            CHECK(result.rc == kExitIncomplete);
+            CHECK_THAT(result.err, ContainsSubstring("creepage not fully checked: 1 graphics or text item(s)"));
+        }
+    }
+    // A stroke label can shorten the physical creepage path.
+    auto label = board(false);
+    label.insert(label.rfind(')'), R"((gr_text "I" (at 15 15) (layer F.Cu)))");
+    hd::test::write_tmp("creep_read.kicad_pcb", label);
+    const Run text = run({"--input", clean.string(), "--no-project", "-v"});
+    CHECK(text.rc == kExitViolations);
+    CHECK_THAT(text.err, !ContainsSubstring("creepage not fully checked: 1 graphics or text item(s)"));
 }
 
 TEST_CASE("cli protects the netlist and other inputs from both report paths", "[cli]") {
@@ -1206,7 +1254,7 @@ TEST_CASE("cli: a pad or a net tie that can't be fully checked keeps the exit co
     const Run clean = check(pads);
     CHECK(clean.rc == kExitClean);
     CHECK_THAT(clean.err, !ContainsSubstring("not fully checked"));
-    const Run text = check(pads + " (fp_text user \"X\" (at 0 0) (layer \"F.Cu\"))");
+    const Run text = check(pads + " (fp_text user \"X\" (at 6 0) (layer \"F.Cu\"))");
     CHECK(text.rc == kExitIncomplete);
     CHECK_THAT(text.err, ContainsSubstring("net-tie pad groups not fully checked: 1 net-tie footprint(s)"));
     const std::string curve = "(pad \"1\" smd custom (at 0 0) (size 1 1) (layers \"F.Cu\") (options (anchor circle)) "
@@ -2043,9 +2091,9 @@ TEST_CASE("cli emits pair_gaps_unchecked and pair_lengths_unchecked in JSON stat
     CHECK_THAT(inc.out, !ContainsSubstring("\"pair_lengths_unchecked\": 0"));
 }
 
-TEST_CASE("cli: sliver check cannot clear a layer with copper text", "[cli][sliver]") {
+TEST_CASE("cli: sliver check cannot clear a layer with unread copper text", "[cli][sliver]") {
     Pcb p(false);
-    p.raw(R"((gr_text "RF" (layer "B.Cu")))");
+    p.raw(R"((gr_text "RF" (layer "B.Cu" knockout)))");
     auto in = hd::test::write_tmp("sliver_text.kicad_pcb", p.str());
     Run r = run({"--input", in.string(), "--no-project", "--only", "copper_sliver", "-v"});
     CHECK(r.rc == kExitIncomplete);
@@ -2269,11 +2317,11 @@ TEST_CASE("cli: KiCad 11 notes survive --only", "[cli][kicad11]") {
         const Run checked = run(once);
         REQUIRE(checked.rc == kExitIncomplete);
         CHECK_THAT(checked.out, ContainsSubstring("\"complete\": false"));
-        CHECK_THAT(checked.out, ContainsSubstring("\"items_not_checked\": 9"));
+        CHECK_THAT(checked.out, ContainsSubstring("\"items_not_checked\": 11"));
     }
 }
 
-TEST_CASE("cli: KiCad 11 generated tables on disabled copper or Edge.Cuts make the check incomplete", "[cli][kicad11]") {
+TEST_CASE("cli: KiCad 11 generated tables on disabled copper, Edge.Cuts or silk make the check incomplete", "[cli][kicad11]") {
     for (const std::string layer : {"In1.Cu", "Edge.Cuts", "F.SilkS"}) {
         CAPTURE(layer);
         Pcb p(false);
@@ -2281,14 +2329,529 @@ TEST_CASE("cli: KiCad 11 generated tables on disabled copper or Edge.Cuts make t
         p.raw("(drill_chart (layer " + layer + "))"
               "(stackup_table (layer F.SilkS) (cells (table_cell x (layer " + layer + "))))");
         const auto r = run_stdin({"--input", "-", "--no-project", "--report", "-"}, p.str());
-        if (layer == "F.SilkS") {
-            CHECK(r.rc == kExitClean);
-            CHECK_THAT(r.out, ContainsSubstring("\"complete\": true"));
-        } else {
-            CHECK(r.rc == kExitIncomplete);
-            CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
-            CHECK_THAT(r.out, ContainsSubstring("\"items_not_checked\": 2"));
+        CHECK(r.rc == kExitIncomplete);
+        CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+        CHECK_THAT(r.out, ContainsSubstring("\"items_not_checked\": 2"));
+    }
+}
+
+TEST_CASE("cli: --creepage-table writes deterministic CSV across thread counts and agrees with report", "[cli][creepage_table]") {
+    const auto board = fs::path(HD_TEST_KICAD) / "creep_gap.kicad_pcb";
+    const auto csv_path = hd::test::tmp_dir() / "creep_table_out.csv";
+    const auto rep_path = hd::test::tmp_dir() / "creep_table_rep.json";
+
+    for (const char* mode : {"", "--creepage-kicad"}) {
+        CAPTURE(mode);
+        std::string baseline_csv;
+        for (const char* threads : {"1", "2", "4", "8"}) {
+            fs::remove(csv_path);
+            fs::remove(rep_path);
+            std::vector<std::string> args{"--input", board.string(), "--threads", threads,
+                                          "--report", rep_path.string(), "--creepage-table", csv_path.string()};
+            if (*mode) args.push_back(mode);
+            const Run r = run(args);
+            CHECK(r.rc == kExitViolations);
+            const std::string text = hd::test::read_file(csv_path);
+            CHECK_THAT(text, ContainsSubstring("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n"));
+            CHECK(text.find('\r') == std::string::npos);
+            if (baseline_csv.empty()) {
+                baseline_csv = text;
+                // Every creepage violation distance in the JSON report must appear in the table.
+                const Json rep = parse_json(hd::test::read_file(rep_path));
+                std::size_t found = 0;
+                for (const Json& v : rep.object.at("violations").array) {
+                    if (v.object.at("type").string != "creepage") continue;
+                    ++found;
+                    const auto& items = v.object.at("items").array;
+                    REQUIRE(items.size() == 2);
+                    auto a = items[0].object.at("net").string, b = items[1].object.at("net").string;
+                    if (b < a) std::swap(a, b);
+                    const double required = v.object.at("required").number, actual = v.object.at("actual").number;
+                    std::ostringstream row;
+                    row << v.object.at("rule").string << ',' << a << ',' << b << ',' << std::fixed << std::setprecision(6)
+                        << required << ',' << actual << ',' << actual - required << ',';
+                    CHECK_THAT(text, ContainsSubstring(row.str()));
+                }
+                CHECK(found > 0);
+            } else {
+                CHECK(text == baseline_csv);
+            }
         }
+        // The choice of report format and the selection of creepage alone leave the table unchanged.
+        for (const char* format : {"json", "sarif", "kicad-json", "kicad-report"}) {
+            CAPTURE(format);
+            std::vector<std::string> args{"--input", board.string(), "--only", "creepage", "--report", "-",
+                                          "--format", format, "--creepage-table", csv_path.string()};
+            if (*mode) args.push_back(mode);
+            fs::remove(csv_path);
+            const Run r = run(args);
+            CHECK(r.rc == kExitViolations);
+            CHECK_FALSE(r.out.empty());
+            CHECK_THAT(r.out, !ContainsSubstring("rule,net_a,net_b,"));
+            CHECK(hd::test::read_file(csv_path) == baseline_csv);
+        }
+        // Writing to stdout ("-") suppresses summary and matches the file byte for byte.
+        std::vector<std::string> stdout_args{"--input", board.string(), "--threads", "1", "--creepage-table", "-"};
+        if (*mode) stdout_args.push_back(mode);
+        const Run std_run = run(stdout_args);
+        CHECK(std_run.rc == kExitViolations);
+        CHECK(std_run.out == baseline_csv);
+    }
+
+    // Header-only CSV when creepage is disabled or not selected; exit code is unchanged.
+    fs::remove(csv_path);
+    const Run no_creep = run({"--input", board.string(), "--no-creepage", "--creepage-table", csv_path.string()});
+    CHECK(hd::test::read_file(csv_path) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+    CHECK(no_creep.rc == run({"--input", board.string(), "--no-creepage"}).rc);
+
+    fs::remove(csv_path);
+    const Run only_clr = run({"--input", board.string(), "--only", "clearance", "--creepage-table", csv_path.string()});
+    CHECK(hd::test::read_file(csv_path) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+    CHECK(only_clr.rc == run({"--input", board.string(), "--only", "clearance"}).rc);
+
+    // --help mentions --creepage-table.
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-table FILE"));
+    fs::remove(csv_path);
+    fs::remove(rep_path);
+}
+
+TEST_CASE("cli: creepage margins keep the sign of a sub-nm shortfall", "[cli][creepage_table]") {
+    const auto board = fs::path(HD_TEST_KICAD) / "creep_ties.kicad_pcb";
+    for (bool kicad : {false, true}) {
+        CAPTURE(kicad);
+        std::vector<std::string> args{"--input", board.string(), "--creepage-table", "-"};
+        if (kicad) args.push_back("--creepage-kicad");
+        const Run r = run(args);
+        REQUIRE(r.rc == kExitViolations);
+        // Only the KiCad model rounds the centre distance for circles and segment ends.
+        const std::string margin = kicad ? "0.000000" : "-0.000000";
+        CHECK_THAT(r.out, ContainsSubstring("all,A1,B1,0.400000,0.400000," + margin + ",B.Cu\n"));
+        CHECK_THAT(r.out, ContainsSubstring("all,C1,D1,0.400000,0.400000," + margin + ",F.Cu\n"));
+        CHECK_THAT(r.out, ContainsSubstring("all,E1,F1,0.400000,0.400000,-0.000000,F.Cu\n"));
+        CHECK_THAT(r.out, ContainsSubstring("all,E0,F0,0.400000,0.399999,-0.000001,F.Cu\n"));
+        args.insert(args.end(), {"--threads", "1"});
+        CHECK(run(args).out == r.out);
+    }
+}
+
+TEST_CASE("cli: --creepage-table - reports write and flush failures", "[cli][creepage_table]") {
+    const auto board = write_board("cli_table_clean.kicad_pcb", Pcb{}.str());
+    const std::vector<std::string> args{"--input", board.string(), "--creepage-table", "-"};
+    const Run clean = run(args);
+    REQUIRE(clean.rc == kExitClean);
+    struct FailedFlush : std::stringbuf {
+        int sync() override { return -1; }
+    } buffer;
+    std::ostream out(&buffer);
+    std::ostringstream err;
+    SECTION("buffered output fails only at flush") {
+        CHECK(run_cli(args, out, err) == kExitError);
+        CHECK(buffer.str() == clean.out);
+    }
+    SECTION("the first write fails") {
+        struct Blocked : std::streambuf {} blocked;
+        out.rdbuf(&blocked);
+        CHECK(run_cli(args, out, err) == kExitError);
+    }
+    CHECK_THAT(err.str(), ContainsSubstring("cannot write --creepage-table to stdout"));
+}
+
+TEST_CASE("cli: --creepage-table protects inputs, report, baseline and temporary files", "[cli][creepage_table]") {
+    const auto board = hd::test::write_tmp("ct_guard.kicad_pcb", bad_board());
+    const auto pro = hd::test::write_tmp("ct_guard.kicad_pro", "{}");
+    const auto dru = hd::test::write_tmp("ct_guard.kicad_dru", "(version 1)\n(rule g (constraint creepage (min 2mm)))\n");
+    const auto alt_pro = hd::test::write_tmp("ct_alt.kicad_pro", "{}");
+    const auto alt_dru = hd::test::write_tmp("ct_alt.kicad_dru", "(version 1)\n(rule g (constraint creepage (min 2mm)))\n");
+    const auto base = hd::test::write_tmp("ct_base.json", "baseline must not be overwritten");
+    const auto rep = hd::test::tmp_dir() / "ct_rep.json";
+    const auto table = hd::test::tmp_dir() / "ct_table.csv";
+    const fs::path table_tmp = table.string() + ".hyperdrc-tmp";
+    fs::remove(rep);
+    fs::remove(table);
+    fs::remove(table_tmp);
+
+    // Missing or empty argument.
+    CHECK(run({"--input", board.string(), "--creepage-table"}).rc == kExitUsage);
+    CHECK(run({"--input", board.string(), "--creepage-table", ""}).rc == kExitUsage);
+
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {"--input", board.string(), "--format", "json", "--creepage-table", table.string()}}) {
+        const Run r = run(args);
+        CHECK(r.rc == kExitUsage);
+        CHECK(r.out.empty());
+        CHECK_FALSE(fs::exists(table));
+    }
+    // Cannot share stdout with --report -.
+    {
+        const Run r = run({"--input", board.string(), "--report", "-", "--creepage-table", "-"});
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("cannot both write to stdout"));
+    }
+
+    const Run collision = run({"--input", board.string(), "--report", rep.string(), "--creepage-table", rep.string()});
+    CHECK(collision.rc == kExitUsage);
+    CHECK_THAT(collision.err, ContainsSubstring("must not name the same file as --report"));
+    CHECK_FALSE(fs::exists(rep));
+
+    // The writer appends a process ID and sequence number. The old fixed suffix is a valid name.
+    for (const auto& flag : {"--report", "--creepage-table"}) {
+        hd::test::write_tmp(table_tmp.filename().string(), "(version 1)\n");
+        CHECK(run({"--input", board.string(), "--rules", table_tmp.string(), flag, table.string()}).rc == kExitViolations);
+        CHECK(hd::test::read_file(table_tmp) == "(version 1)\n");
+        fs::remove(table);
+        fs::remove(table_tmp);
+    }
+
+    // Filesystem-level aliasing (ASCII case, Unicode case, Unicode NFD/NFC) must be rejected before
+    // writing when the OS treats the two paths as the same file, while distinct names continue to work.
+    struct AliasPair {
+        const char* first;
+        const char* second;
+    };
+    const AliasPair alias_pairs[] = {
+        {"CaseOut", "caseout"},
+        {"R\xC3\x89SUM\xC3\x89", "r\xC3\xA9sum\xC3\xA9"},         // RÉSUMÉ vs résumé (UTF-8)
+        {"caf\xC3\xA9", "cafe\xCC\x81"},                          // café (NFC) vs cafe + U+0301 (NFD)
+    };
+    for (const auto& pair : alias_pairs) {
+        CAPTURE(pair.first, pair.second);
+        const auto a = hd::test::tmp_dir() / pair.first;
+        const auto b = hd::test::tmp_dir() / pair.second;
+        fs::remove(a);
+        fs::remove(b);
+        const auto probe_a = hd::test::write_tmp(std::string("p_") + pair.first, "x");
+        const auto probe_b = hd::test::tmp_dir() / (std::string("p_") + pair.second);
+        std::error_code pec;
+        const bool aliases = fs::exists(probe_b, pec) && !pec && fs::equivalent(probe_a, probe_b, pec) && !pec;
+        fs::remove(probe_a, pec);
+
+        const Run r = run({"--input", board.string(), "--report", a.string(), "--creepage-table", b.string()});
+        if (aliases) {
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("must not name the same file as --report"));
+            CHECK_FALSE(fs::exists(a));
+            CHECK_FALSE(fs::exists(b));
+
+            // An existing file at one alias must stay untouched when the other alias collides with it.
+            hd::test::write_tmp(pair.first, "keep existing");
+            const Run r_keep = run({"--input", board.string(), "--report", a.string(), "--creepage-table", b.string()});
+            CHECK(r_keep.rc == kExitUsage);
+            CHECK_THAT(r_keep.err, ContainsSubstring("must not name the same file as --report"));
+            CHECK(hd::test::read_file(a) == "keep existing");
+            fs::remove(a);
+        } else {
+            CHECK(r.rc == kExitViolations);
+            CHECK(fs::exists(a));
+            CHECK(fs::exists(b));
+            CHECK_THAT(hd::test::read_file(a), ContainsSubstring("\"violations\""));
+            CHECK_THAT(hd::test::read_file(b), ContainsSubstring("rule,net_a,net_b,"));
+            fs::remove(a);
+            fs::remove(b);
+        }
+    }
+
+    // Distinct non-existent names in the same directory still write both JSON and CSV cleanly.
+    {
+        const auto a = hd::test::tmp_dir() / "ct_distinct_a";
+        const auto b = hd::test::tmp_dir() / "ct_distinct_b";
+        fs::remove(a);
+        fs::remove(b);
+        const Run r = run({"--input", board.string(), "--report", a.string(), "--creepage-table", b.string()});
+        CHECK(r.rc == kExitViolations);
+        CHECK_THAT(hd::test::read_file(a), ContainsSubstring("\"violations\""));
+        CHECK_THAT(hd::test::read_file(b), ContainsSubstring("rule,net_a,net_b,"));
+        fs::remove(a);
+        fs::remove(b);
+    }
+
+#if !defined(_WIN32)
+    // A dangling symlink at --creepage-table pointing to --report must be caught at preflight
+    // without touching either path.
+    {
+        const auto target = hd::test::tmp_dir() / "ct_sym_target.json";
+        const auto link = hd::test::tmp_dir() / "ct_sym_link.csv";
+        fs::remove(target);
+        fs::remove(link);
+        fs::create_symlink(target, link);
+        const Run r = run({"--input", board.string(), "--report", target.string(), "--creepage-table", link.string()});
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring("must not name the same file as --report"));
+        CHECK_FALSE(fs::exists(target));
+        CHECK(fs::is_symlink(fs::symlink_status(link)));
+        fs::remove(link);
+        fs::remove(target);
+    }
+
+    // Dangling sidecar symlinks (.kicad_pro and .kicad_dru) must be protected against exact names,
+    // filesystem case aliases, missing targets in another directory, and symlinked parent directories.
+    {
+        const auto sdir = hd::test::tmp_dir() / "ct_dangling_sidecars";
+        fs::remove_all(sdir);
+        fs::create_directories(sdir / "sub");
+        fs::create_directory_symlink("sub", sdir / "alias");
+        const auto sboard = sdir / "demo.kicad_pcb";
+        {
+            std::ofstream os(sboard, std::ios::binary);
+            os << bad_board();
+        }
+        const auto probe_u = sdir / "CaseProbe";
+        {
+            std::ofstream os(probe_u, std::ios::binary);
+            os << "x";
+        }
+        std::error_code pec;
+        const bool ci = fs::exists(sdir / "caseprobe", pec) && !pec && fs::equivalent(probe_u, sdir / "caseprobe", pec) && !pec;
+        fs::remove(probe_u, pec);
+
+        for (const char* ext : {"kicad_pro", "kicad_dru"}) {
+            const auto sidecar = sdir / (std::string("demo.") + ext);
+            const auto target = sdir / "sub" / (std::string("saved.") + ext);
+            fs::remove(sidecar);
+            fs::remove(target);
+            fs::create_symlink(fs::path("sub") / (std::string("saved.") + ext), sidecar);
+
+            std::vector<fs::path> blocked{
+                sidecar,
+                target,
+                sdir / "alias" / (std::string("saved.") + ext),
+            };
+            if (ci) {
+                std::string upper = std::string("DEMO.") + ext;
+                for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                blocked.push_back(sdir / upper);
+                std::string tupper = std::string("SAVED.") + ext;
+                for (char& c : tupper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                blocked.push_back(sdir / "sub" / tupper);
+            }
+            for (const char* flag : {"--report", "--creepage-table"}) {
+                for (const auto& out_path : blocked) {
+                    CAPTURE(ext, flag, out_path);
+                    const Run r = run({"--input", sboard.string(), flag, out_path.string()});
+                    CHECK(r.rc == kExitUsage);
+                    CHECK_THAT(r.err, ContainsSubstring("must not name"));
+                    CHECK(fs::is_symlink(fs::symlink_status(sidecar)));
+                    CHECK_FALSE(fs::exists(sidecar));
+                    CHECK_FALSE(fs::exists(target));
+                }
+            }
+            fs::remove(sidecar);
+        }
+
+        // Symlink loop fails closed for both output paths and sidecars.
+        const auto loop_a = sdir / "loop_a";
+        const auto loop_b = sdir / "loop_b";
+        fs::create_symlink("loop_b", loop_a);
+        fs::create_symlink("loop_a", loop_b);
+        for (const char* flag : {"--report", "--creepage-table"}) {
+            const Run r = run({"--input", sboard.string(), flag, loop_a.string()});
+            CHECK(r.rc == kExitError);
+            CHECK_THAT(r.err, ContainsSubstring("cannot resolve symbolic link"));
+        }
+        // Symlink loop on a sidecar also fails closed without writing output.
+        const auto loop_dru = sdir / "demo.kicad_dru";
+        const auto out_ok = sdir / "out_loop.csv";
+        fs::create_symlink("loop_a", loop_dru);
+        const Run r_side = run({"--input", sboard.string(), "--creepage-table", out_ok.string()});
+        CHECK(r_side.rc == kExitError);
+        CHECK_THAT(r_side.err, ContainsSubstring("cannot resolve symbolic link"));
+        CHECK_FALSE(fs::exists(out_ok));
+        fs::remove(loop_dru);
+        fs::remove(loop_a);
+        fs::remove(loop_b);
+        fs::remove_all(sdir);
+    }
+
+    // POSIX ".." after a directory symlink (alias/../file where alias -> real/sub) must resolve
+    // alias before applying ".." for board, project, rules, output-vs-output, and dangling link targets.
+    {
+        const auto ddir = hd::test::tmp_dir() / "ct_dotdot_symlink";
+        fs::remove_all(ddir);
+        fs::create_directories(ddir / "real" / "sub");
+        fs::create_directory_symlink(fs::path("real") / "sub", ddir / "alias");
+        const auto dboard = ddir / "real" / "via.kicad_pcb";
+        const auto dpro = ddir / "real" / "via.kicad_pro";
+        const auto ddru = ddir / "real" / "via.kicad_dru";
+        {
+            std::ofstream os(dboard, std::ios::binary);
+            os << bad_board();
+        }
+        {
+            std::ofstream os(dpro, std::ios::binary);
+            os << "{}";
+        }
+        {
+            std::ofstream os(ddru, std::ios::binary);
+            os << "(version 1)\n(rule g (constraint creepage (min 2mm)))\n";
+        }
+        const auto dboard_orig = hd::test::read_file(dboard);
+        const auto dpro_orig = hd::test::read_file(dpro);
+        const auto ddru_orig = hd::test::read_file(ddru);
+
+        for (const char* flag : {"--report", "--creepage-table"}) {
+            for (const char* ext : {"kicad_pcb", "kicad_pro", "kicad_dru"}) {
+                const auto dest = ddir / "alias" / ".." / (std::string("via.") + ext);
+                CAPTURE(flag, ext, dest);
+                const Run r = run({"--input", dboard.string(), flag, dest.string()});
+                CHECK(r.rc == kExitUsage);
+                CHECK_THAT(r.err, ContainsSubstring("must not name"));
+            }
+        }
+        CHECK(hd::test::read_file(dboard) == dboard_orig);
+        CHECK(hd::test::read_file(dpro) == dpro_orig);
+        CHECK(hd::test::read_file(ddru) == ddru_orig);
+
+        // Output-vs-output collision through alias/..
+        {
+            const auto rep_real = ddir / "real" / "via.json";
+            const auto tbl_alias = ddir / "alias" / ".." / "via.json";
+            const Run r = run({"--input", dboard.string(), "--report", rep_real.string(), "--creepage-table", tbl_alias.string()});
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("must not name the same file as --report"));
+            CHECK_FALSE(fs::exists(rep_real));
+        }
+
+        // Dangling rules symlink whose target uses ../alias/../via.link
+        {
+            fs::remove(ddru);
+            fs::create_symlink("../alias/../via.link", ddru);
+            const auto link_target = ddir / "real" / "via.link";
+            for (const char* flag : {"--report", "--creepage-table"}) {
+                CAPTURE(flag);
+                const Run r = run({"--input", dboard.string(), flag, link_target.string()});
+                CHECK(r.rc == kExitUsage);
+                CHECK_THAT(r.err, ContainsSubstring("must not name"));
+                CHECK_FALSE(fs::exists(link_target));
+                CHECK(fs::is_symlink(fs::symlink_status(ddru)));
+            }
+        }
+        fs::remove_all(ddir);
+    }
+#endif
+
+    // Protect the board, both sets of project and rule files, the netlist and the baseline.
+    const auto netlist = hd::test::write_tmp("ct_netlist.net", "do not overwrite");
+    for (bool pipe : {false, true}) {
+        const std::vector<std::string> args{"--input", pipe ? "-" : board.string(), "--netlist", netlist.string(),
+                                            "--project", alt_pro.string(),
+                                            "--rules", alt_dru.string(), "--baseline", base.string(),
+                                            "--creepage-table", table.string()};
+        for (const auto& file : {board, pro, dru, alt_pro, alt_dru, base, netlist}) {
+            if (pipe && (file == board || file == pro || file == dru)) continue;
+            const auto original = hd::test::read_file(file);
+            CAPTURE(pipe, file);
+            fs::create_hard_link(file, table);
+            const Run r = pipe ? run_stdin(args, bad_board()) : run(args);
+            CHECK(r.rc == kExitUsage);
+            CHECK_THAT(r.err, ContainsSubstring("--creepage-table must not name"));
+            CHECK(hd::test::read_file(file) == original);
+            fs::remove(table);
+        }
+    }
+
+    hd::test::write_tmp(table_tmp.filename().string(), "keep me");
+    CHECK(run({"--input", board.string(), "--creepage-table", table.string()}).rc == kExitViolations);
+    CHECK(hd::test::read_file(table_tmp) == "keep me");
+    CHECK(fs::exists(table));
+    fs::remove(table);
+    fs::remove(table_tmp);
+
+    // Unwritable destination (an existing directory) fails cleanly and removes its temp file.
+    const auto dir = hd::test::tmp_dir() / "ct_is_a_dir";
+    fs::create_directories(dir);
+    const Run bad_dest = run({"--input", board.string(), "--creepage-table", dir.string()});
+    CHECK(bad_dest.rc == kExitError);
+    CHECK_THAT(bad_dest.err, ContainsSubstring("cannot write"));
+    bool leftover = false;
+    for (const auto& entry : fs::directory_iterator(dir.parent_path()))
+        if (entry.path().filename().string().starts_with("ct_is_a_dir.hyperdrc-tmp-")) leftover = true;
+    CHECK_FALSE(leftover);
+    fs::remove(dir);
+}
+
+TEST_CASE("cli applies silk rules for extra target layers and fails closed on unsupported targets", "[cli][silk]") {
+    const auto in = hd::test::write_tmp("silk_rule.kicad_pcb", R"((kicad_pcb
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (35 F.Fab user))
+        (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 0 0) (end 1 1) (width 0.1) (layer F.SilkS))
+        (footprint X (layer F.Cu) (at 5 0)
+            (fp_line (start 0 0) (end 1 0) (width 0.1) (layer F.Fab)))))");
+    hd::test::write_tmp("silk_rule.kicad_dru", "(version 1)(rule fab (layer F.Fab) (constraint silk_clearance (min 0.2mm)))");
+    CHECK(run({"--input", in.string(), "--no-project"}).rc == kExitClean);
+    const auto bad = hd::test::write_tmp("silk_rule_bad.kicad_pcb", R"((kicad_pcb
+        (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (35 F.Fab user))
+        (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 0 0) (end 1 1) (width 0.1) (layer F.SilkS))
+        (gr_text "A" (at 5 0) (layer F.Fab) (effects (font (face "outline"))))))");
+    hd::test::write_tmp("silk_rule_bad.kicad_dru", "(version 1)(rule fab (layer F.Fab) (constraint silk_clearance (min 0.2mm)))");
+    const Run report = run({"--input", bad.string(), "--no-project", "-v"});
+    CHECK(report.rc == kExitIncomplete);
+    CHECK_THAT(report.err, ContainsSubstring("silk overlap with unsupported items on F.Fab not fully checked"));
+    hd::test::write_tmp("silk_rule_bad.kicad_dru", "(version 1)(rule front (layer F.SilkS) (constraint silk_clearance (min 0.2mm)))");
+    CHECK(run({"--input", bad.string(), "--no-project"}).rc == kExitClean);
+}
+
+TEST_CASE("The shared arc converter completes a healed mask without a contact", "[cli][silk][mask]") {
+    const auto input = hd::test::write_tmp("cli_mask_arcs.kicad_pcb", R"(
+        (kicad_pcb (version 20241229)
+          (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user))
+          (setup (solder_mask_min_width 0.2))
+          (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 1 1) (end 2 1) (width 0.2) (layer F.SilkS))
+          (gr_arc (start 10 0) (mid 11 1) (end 12 0) (width 0.2) (layer F.Mask))
+          (gr_arc (start 14 0) (mid 15 1) (end 16 0) (width 0.2) (layer F.Mask))))");
+    const auto r = run({"--input", input.string(), "--report", "-", "-q"});
+    CHECK(r.rc == kExitClean);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": true"));
+    CHECK_THAT(r.out, ContainsSubstring("\"mask_faces_unchecked\": 0"));
+    CHECK(r.out.find("could not construct the healed mask") == std::string::npos);
+}
+
+TEST_CASE("A custom cubic without a silk contact still needs a geometry check", "[cli][silk][mask]") {
+    const auto input = hd::test::write_tmp("cli_mask_cubic.kicad_pcb", R"(
+        (kicad_pcb (version 20241229)
+          (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user))
+          (setup (solder_mask_min_width 0.2))
+          (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 1 1) (end 2 1) (width 0.2) (layer F.SilkS))
+          (footprint X (layer F.Cu) (at 10 10)
+            (pad 1 smd custom (at 0 0) (size 0.4 0.4) (layers F.Cu F.Mask)
+              (options (anchor circle))
+              (primitives (gr_curve (pts (xy 0 0) (xy 1 1) (xy 1 2) (xy 2 1)) (width 0.1)))))))");
+    const auto r = run({"--input", input.string(), "--report", "-", "-q"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.out, ContainsSubstring("\"mask_faces_unchecked\": 1"));
+    CHECK_THAT(r.out, ContainsSubstring("custom pad Bezier curve read as its control points"));
+}
+
+TEST_CASE("An out-of-range mask opening keeps the report incomplete", "[cli][silk][mask]") {
+    const auto in = hd::test::write_tmp("cli_mask_range.kicad_pcb", R"(
+        (kicad_pcb (version 20241229)
+          (layers (0 F.Cu signal) (2 B.Cu signal) (5 F.SilkS user) (1 F.Mask user))
+          (setup (solder_mask_min_width 0.2))
+          (gr_line (start 1 1) (end 2 1) (width 0.2) (layer F.SilkS))
+          (gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05))
+          (gr_line (start 2146 1) (end 2147.4 1) (width 0.2) (layer F.Mask))))");
+    const auto r = run({"--input", in.string(), "--report", "-", "-q"});
+    CHECK(r.rc == kExitIncomplete);
+    CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
+    CHECK_THAT(r.out, ContainsSubstring("\"mask_faces_unchecked\": 1"));
+    CHECK_THAT(r.out, ContainsSubstring("could not construct the healed mask"));
+    CHECK_THAT(r.out, ContainsSubstring("silk_over_copper not fully checked"));
+}
+
+TEST_CASE("cli reports missing copper text geometry as incomplete", "[cli][text]") {
+    for (const auto& item : {
+             R"((gr_text "A" (at 5 5) (layer F.Cu knockout)))",
+             R"((gr_text "A" (at 5 5) (layer F.Cu) (effects (font (face "outline") (size 1 1)))))",
+             R"((gr_text_box "A" (start 1 1) (end 6 6) (angle 30) (layer F.Cu)))"}) {
+        Pcb p(false);
+        p.raw(R"((gr_rect (start -5 -5) (end 25 25) (layer Edge.Cuts) (width 0.05)))");
+        p.raw(item);
+        const auto in = hd::test::write_tmp("incomplete_text.kicad_pcb", p.str());
+        const auto r = run({"--input", in.string(), "--no-project", "--report", "-", "-q"});
+        CHECK(r.rc == kExitIncomplete);
+        CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
     }
 }
 
@@ -2307,6 +2870,8 @@ TEST_CASE("cli: KiCad 11 generated documentation tables run text and disallow-te
                                          "(rule no_text (layer \"F.Fab\") (condition \"A.Type == 'Table'\") (constraint disallow text))\n");
     const auto full = run_stdin({"--input", "-", "--no-project", "--rules", dru.string(), "--report", "-"}, pcb);
     CHECK(full.rc == kExitViolations);
+    CHECK_THAT(full.out, ContainsSubstring("\"items_not_checked\": 1"));
+    CHECK_THAT(full.out, ContainsSubstring("stackup_table on F.SilkS: silkscreen clearance not fully checked"));
     CHECK_THAT(full.out, ContainsSubstring("\"text_height\": 2"));
     CHECK_THAT(full.out, ContainsSubstring("\"items_not_allowed\": 1"));
 
@@ -2333,4 +2898,121 @@ TEST_CASE("cli: KiCad 11 footprint line endings count unchecked courtyards and n
     CHECK_THAT(r.out, ContainsSubstring("\"complete\": false"));
     CHECK_THAT(r.out, ContainsSubstring("\"courtyards_not_checked\": 1"));
     CHECK_THAT(r.out, ContainsSubstring("\"net_ties_not_checked\": 1"));
+}
+
+TEST_CASE("cli: --creepage-table writes deterministic CSV matching findings and handles errors", "[cli][creepage][creepage_table]") {
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-table"));
+
+    // Usage errors.
+    auto usage = [](std::vector<std::string> a, const std::string& msg) {
+        Run r = run(a);
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring(msg));
+    };
+    usage({"--input", "x", "--creepage-table"}, "--creepage-table needs a file");
+    usage({"--input", "x", "--report", "-", "--creepage-table", "-"}, "cannot both write to stdout");
+
+    Pcb p(false);
+    p.edge_rect(0, 0, 60, 30);
+    p.segment(5, 5, 15, 5, 0.2, "F.Cu", "HV").segment(5, 10, 15, 10, 0.2, "F.Cu", "LV");  // 4.8 < 6 (fail)
+    p.segment(25, 5, 35, 5, 0.2, "F.Cu", "A").segment(25, 10, 35, 10, 0.2, "F.Cu", "B");  // 4.8 >= 2 (pass)
+    p.raw("(footprint \"L:S1\" (layer \"F.Cu\") (at 45 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"S1\")))");
+    p.raw("(footprint \"L:S2\" (layer \"F.Cu\") (at 50 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"S2\")))");
+    p.raw("(gr_rect (start 47 5) (end 48 25) (layer \"Edge.Cuts\") (uuid \"slot\"))");
+    auto in = hd::test::write_tmp("cli_ctable.kicad_pcb", p.str());
+    auto dru = hd::test::write_tmp(
+        "cli_ctable.kicad_dru",
+        "(version 1)\n"
+        "(rule base (constraint creepage (min 2mm)))\n"
+        "(rule hv (condition \"A.NetName == 'HV' || B.NetName == 'HV'\") (constraint creepage (min 6mm)))\n"
+        "(rule pads (condition \"A.Type == 'Pad' && (A.NetName == 'A' || A.NetName == 'S1')\") (constraint creepage (min 6mm)))\n");
+    auto rep = hd::test::tmp_dir() / "cli_ctable.json";
+    auto tbl = hd::test::tmp_dir() / "cli_ctable.csv";
+    fs::remove(rep);
+    fs::remove(tbl);
+
+    // Overwrite guards: input, project, dru, and report.
+    usage({"--input", in.string(), "--creepage-table", in.string()}, "must not name the input");
+    usage({"--input", in.string(), "--creepage-table", hd::test::project_path(in).string()}, "must not name the input");
+    usage({"--input", in.string(), "--creepage-table", dru.string()}, "must not name the input");
+    usage({"--input", in.string(), "--report", rep.string(), "--creepage-table", rep.string()}, "same file as --report");
+
+    // Unwritable target: missing directory and directory in the way.
+    auto bad = hd::test::tmp_dir() / "no-such-ctable-dir" / "t.csv";
+    Run w = run({"--input", in.string(), "--no-project", "--creepage-table", bad.string()});
+    CHECK(w.rc == kExitError);
+    CHECK_THAT(w.err, ContainsSubstring("cannot write"));
+    auto dir = hd::test::tmp_dir() / "ctable-is-a-dir";
+    fs::create_directories(dir / "child");
+    Run d = run({"--input", in.string(), "--no-project", "--creepage-table", dir.string()});
+    CHECK(d.rc == kExitError);
+    CHECK_FALSE(fs::exists(dir.string() + ".hyperdrc-tmp"));
+
+    // Run with both --report and --creepage-table in physical and KiCad models.
+    for (const bool kicad : {false, true}) {
+        INFO(kicad);
+        std::vector<std::string> base_args{"--input", in.string(), "--no-project", "--report", rep.string(), "-q"};
+        if (kicad) base_args.push_back("--creepage-kicad");
+        Run without = run(base_args);
+        CHECK(without.rc == kExitViolations);
+        const std::string json_without = hd::test::read_file(rep);
+
+        std::vector<std::string> with_args = base_args;
+        with_args.push_back("--creepage-table");
+        with_args.push_back(tbl.string());
+        Run with = run(with_args);
+        CHECK(with.rc == kExitViolations);
+        CHECK_FALSE(fs::exists(tbl.string() + ".hyperdrc-tmp"));
+        const std::string csv = hd::test::read_file(tbl);
+        CHECK_THAT(csv, ContainsSubstring("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n"));
+        CHECK_THAT(csv, ContainsSubstring("base,A,B,2.000000,4.800000,2.800000,F.Cu\n"));
+        CHECK_THAT(csv, ContainsSubstring("hv,HV,LV,6.000000,4.800000,-1.200000,F.Cu\n"));
+        CHECK_THAT(csv, ContainsSubstring("pads,S1,S2,6.000000,more than 6.000000,more than 0.000000,F.Cu\n"));
+        // Verify fixed row sequence: base comes before hv, which comes before pads.
+        CHECK(csv.find("base,A,B,") < csv.find("hv,HV,LV,"));
+        CHECK(csv.find("hv,HV,LV,") < csv.find("pads,S1,S2,"));
+        // Findings in JSON report are unchanged.
+        const std::string json_with = hd::test::read_file(rep);
+        CHECK(json_with.find("\"violations\": [") != std::string::npos);
+        CHECK(json_with.substr(json_with.find("\"violations\": [")) ==
+              json_without.substr(json_without.find("\"violations\": [")));
+    }
+
+    // Stdout mode ("-") writes only the CSV table and no summary.
+    Run to_stdout = run({"--input", in.string(), "--no-project", "--creepage-table", "-"});
+    CHECK(to_stdout.rc == kExitViolations);
+    CHECK(to_stdout.out == hd::test::read_file(tbl));
+    CHECK_THAT(to_stdout.out, !ContainsSubstring("violation"));
+
+    // Board with no creepage rules (or --no-creepage): writes header only and keeps normal exit codes.
+    // The four standalone tracks produce dangling-track findings (exit 2) with or without CSV output.
+    Run no_cr_plain = run({"--input", in.string(), "--no-project", "--no-creepage", "-q"});
+    Run no_cr = run({"--input", in.string(), "--no-project", "--no-creepage", "--creepage-table", tbl.string(), "-q"});
+    CHECK(no_cr.rc == kExitViolations);
+    CHECK(no_cr.rc == no_cr_plain.rc);
+    CHECK(hd::test::read_file(tbl) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+    Run no_dru_plain = run({"--input", in.string(), "--no-project", "--no-custom-rules", "-q"});
+    Run no_dru = run({"--input", in.string(), "--no-project", "--no-custom-rules", "--creepage-table", tbl.string(), "-q"});
+    CHECK(no_dru.rc == kExitViolations);
+    CHECK(no_dru.rc == no_dru_plain.rc);
+    CHECK(hd::test::read_file(tbl) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+
+    // 1 vs 8 threads byte-identical table output on a real fixture board, in both models.
+    const fs::path fixture = fs::path(__FILE__).parent_path() / "kicad" / "creep_layers.kicad_pcb";
+    auto t1 = hd::test::tmp_dir() / "fixture_ctable_1.csv";
+    auto t8 = hd::test::tmp_dir() / "fixture_ctable_8.csv";
+    for (const bool kicad : {false, true}) {
+        INFO(kicad);
+        std::vector<std::string> a1{"--input", fixture.string(), "--threads", "1", "--creepage-table", t1.string(), "-q"};
+        std::vector<std::string> a8{"--input", fixture.string(), "--threads", "8", "--creepage-table", t8.string(), "-q"};
+        if (kicad) {
+            a1.push_back("--creepage-kicad");
+            a8.push_back("--creepage-kicad");
+        }
+        CHECK(run(a1).rc == run(a8).rc);
+        const std::string c1 = hd::test::read_file(t1);
+        const std::string c8 = hd::test::read_file(t8);
+        CHECK(c1 == c8);
+        CHECK(c1.size() > std::string("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n").size());
+    }
 }

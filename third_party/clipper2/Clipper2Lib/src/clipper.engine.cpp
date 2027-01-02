@@ -51,13 +51,13 @@ namespace Clipper2Lib {
   };
 
   struct LocMinSorter {
-    inline bool operator()(const LocalMinima_ptr& locMin1,
-      const LocalMinima_ptr& locMin2)
+    inline bool operator()(const LocalMinima& locMin1,
+      const LocalMinima& locMin2)
     {
-      if (locMin2->vertex->pt.y != locMin1->vertex->pt.y)
-        return locMin2->vertex->pt.y < locMin1->vertex->pt.y;
+      if (locMin2.vertex->pt.y != locMin1.vertex->pt.y)
+        return locMin2.vertex->pt.y < locMin1.vertex->pt.y;
       else
-        return locMin2->vertex->pt.x > locMin1->vertex->pt.x;
+        return locMin2.vertex->pt.x > locMin1.vertex->pt.x;
     }
   };
 
@@ -838,7 +838,7 @@ namespace Clipper2Lib {
     if ((VertexFlags::LocalMin & vert.flags) != VertexFlags::Empty) return;
 
     vert.flags = (vert.flags | VertexFlags::LocalMin);
-    list.emplace_back(std::make_unique <LocalMinima>(&vert, polytype, is_open));
+    list.emplace_back(&vert, polytype, is_open);
   }
 
   void AddPaths_(const Paths64& paths, PathType polytype, bool is_open,
@@ -955,7 +955,7 @@ namespace Clipper2Lib {
     if ((VertexFlags::LocalMin & vert.flags) != VertexFlags::Empty) return;
 
     vert.flags = (vert.flags | VertexFlags::LocalMin);
-    minima_list_.emplace_back(std::make_unique <LocalMinima>(&vert, polytype, is_open));
+    minima_list_.emplace_back(&vert, polytype, is_open);
   }
 
   void ReuseableDataContainer64::AddPaths(const Paths64& paths,
@@ -986,10 +986,10 @@ namespace Clipper2Lib {
   }
 
   // HyperDRC: reuse the storage of edges removed from the active list.
-  // Each sweep owns its list and releases it in CleanUp.
+  // Each sweep owns its pool and releases it in CleanUp.
   inline Active* ClipperBase::NewEdge()
   {
-    if (!free_edges_) return new Active();
+    if (!free_edges_) return &edge_pool_.emplace_back();
     Active* edge = free_edges_;
     free_edges_ = edge->next_in_ael;
     *edge = Active();
@@ -998,19 +998,16 @@ namespace Clipper2Lib {
 
   void ClipperBase::DeleteEdges(Active*& e)
   {
-    while (e)
-    {
-      Active* e2 = e;
-      e = e->next_in_ael;
-      delete e2;
-    }
+    e = nullptr;
   }
 
   void ClipperBase::CleanUp()
   {
     DeleteEdges(actives_);
     DeleteEdges(free_edges_);
-    scanline_list_ = std::priority_queue<int64_t>();
+    edge_pool_.clear();
+    scanline_list_.clear();
+    scanline_heap_ = false;
     intersect_nodes_.clear();
     DisposeAllOutRecs();
     horz_seg_list_.clear();
@@ -1090,54 +1087,74 @@ namespace Clipper2Lib {
     LocalMinimaList::const_iterator i;
     for (i = reuseable_data.minima_list_.cbegin(); i != reuseable_data.minima_list_.cend(); ++i)
     {
-      minima_list_.emplace_back(std::make_unique <LocalMinima>((*i)->vertex, (*i)->polytype, (*i)->is_open));
-      if ((*i)->is_open) has_open_paths_ = true;
+      minima_list_.emplace_back(i->vertex, i->polytype, i->is_open);
+      if (i->is_open) has_open_paths_ = true;
     }
   }
 
   void ClipperBase::InsertScanline(int64_t y)
   {
-    scanline_list_.push(y);
+    // HyperDRC: most sweeps have few distinct edge tops. Keep one
+    // entry per height and take the largest from the back. Switch to
+    // a heap for the rest of a large sweep to bound insertion cost.
+    if (!scanline_heap_)
+    {
+      auto pos = scanline_list_.end();
+      while (pos != scanline_list_.begin() && pos[-1] > y) --pos;
+      if (pos != scanline_list_.begin() && pos[-1] == y) return;
+      scanline_list_.insert(pos, y);
+      if (scanline_list_.size() <= 64) return;
+      std::make_heap(scanline_list_.begin(), scanline_list_.end());
+      scanline_heap_ = true;
+      return;
+    }
+    scanline_list_.push_back(y);
+    std::push_heap(scanline_list_.begin(), scanline_list_.end());
   }
 
 
   bool ClipperBase::PopScanline(int64_t& y)
   {
-    // HyperDRC: the minima are already sorted by descending y. Merge
-    // their next height with the heap of active edge tops. A tie needs
-    // only one scan line. InsertLocalMinimaIntoAEL consumes all ties.
-    if (current_locmin_iter_ != minima_list_.end())
+    // HyperDRC: merge sorted local minima with the queued edge tops.
+    // InsertLocalMinimaIntoAEL consumes all minima at y on the next
+    // iteration. On a tie, remove the edge tops at this height here.
+    if (scanline_list_.empty())
     {
-      const int64_t next = (*current_locmin_iter_)->vertex->pt.y;
-      if (scanline_list_.empty() || next > scanline_list_.top())
-      {
-        y = next;
-        return true;
-      }
+      if (current_locmin_iter_ == minima_list_.end()) return false;
+      y = current_locmin_iter_->vertex->pt.y;
+      return true;
     }
-    else if (scanline_list_.empty()) return false;
-    y = scanline_list_.top();
-    scanline_list_.pop();
-    while (!scanline_list_.empty() && y == scanline_list_.top())
-      scanline_list_.pop();  // Pop duplicates.
+    y = scanline_heap_ ? scanline_list_.front() : scanline_list_.back();
+    if (current_locmin_iter_ != minima_list_.end() && current_locmin_iter_->vertex->pt.y > y)
+    {
+      y = current_locmin_iter_->vertex->pt.y;
+      return true;
+    }
+    if (!scanline_heap_)
+      scanline_list_.pop_back();
+    else
+    {
+      do
+      {
+        std::pop_heap(scanline_list_.begin(), scanline_list_.end());
+        scanline_list_.pop_back();
+      } while (!scanline_list_.empty() && scanline_list_.front() == y);
+    }
     return true;
   }
 
 
   bool ClipperBase::PopLocalMinima(int64_t y, LocalMinima*& local_minima)
   {
-    if (current_locmin_iter_ == minima_list_.end() || (*current_locmin_iter_)->vertex->pt.y != y) return false;
-    local_minima = (current_locmin_iter_++)->get();
+    if (current_locmin_iter_ == minima_list_.end() || current_locmin_iter_->vertex->pt.y != y) return false;
+    local_minima = &(*current_locmin_iter_++);
     return true;
   }
 
   void ClipperBase::DisposeAllOutRecs()
   {
-    for (auto outrec : outrec_list_)
-    {
-      delete outrec;
-    }
     outrec_list_.resize(0);
+    outrec_pool_.clear();
     points_.clear();
   }
 
@@ -1155,7 +1172,7 @@ namespace Clipper2Lib {
     if ((VertexFlags::LocalMin & vert.flags) != VertexFlags::Empty) return;
 
     vert.flags = (vert.flags | VertexFlags::LocalMin);
-    minima_list_.emplace_back(std::make_unique <LocalMinima>(&vert, polytype, is_open));
+    minima_list_.emplace_back(&vert, polytype, is_open);
   }
 
   bool ClipperBase::IsContributingClosed(const Active& e) const
@@ -1735,7 +1752,7 @@ namespace Clipper2Lib {
 
   OutRec* ClipperBase::NewOutRec()
   {
-    OutRec* result = new OutRec();
+    OutRec* result = &outrec_pool_.emplace_back();
     result->idx = outrec_list_.size();
     outrec_list_.emplace_back(result);
     result->pts = nullptr;
@@ -2412,6 +2429,60 @@ namespace Clipper2Lib {
     return true;
   }
 
+  // HyperDRC: read-only check of SeparatedScanline between bot_y and top_y.
+  static bool SeparatedInterval(const Active* edge, int64_t bot_y, int64_t top_y)
+  {
+    int64_t prev_x = INT64_MIN, prev_bot = INT64_MIN;
+    for (; edge; edge = edge->next_in_ael)
+    {
+      const int64_t bot = TopX(*edge, bot_y);
+      const int64_t x = TopX(*edge, top_y);
+      if (x < prev_x + 2 || bot < prev_bot + 2)
+      {
+        const auto& left = *edge->prev_in_ael;
+        if (x < prev_x || bot < prev_bot) return false;
+        if (!(left.dx == 0 && edge->dx == 0) &&
+            !(left.bot == edge->bot && left.dx >= edge->dx) &&
+            !(left.top == edge->top && left.top.y == top_y && edge->dx - left.dx > 1e-5))
+          return false;
+      }
+      prev_x = x;
+      prev_bot = bot;
+    }
+    return true;
+  }
+
+  // HyperDRC: conservative lower bound on the next height where two adjacent
+  // active edges can come within 2 units. Validated by SeparatedInterval.
+  static int64_t NextCloseY(const Active* first, int64_t bot_y, int64_t top_y)
+  {
+    int64_t z_jump = top_y;
+    for (const Active* e = first; e && e->next_in_ael; e = e->next_in_ael)
+    {
+      const Active* r = e->next_in_ael;
+      const int64_t ex = TopX(*e, bot_y);
+      const int64_t rx = TopX(*r, bot_y);
+      const int64_t gap = rx - ex;
+      if (gap < 2)
+      {
+        if (!(e->dx == 0 && r->dx == 0) && !(e->bot == r->bot && e->dx >= r->dx))
+          return bot_y;
+      }
+      else if (r->dx > e->dx)
+      {
+        const double avail = static_cast<double>(gap - 3);
+        if (avail <= 0.0) return bot_y;
+        const double dy_d = avail / (r->dx - e->dx);
+        if (dy_d < static_cast<double>(bot_y - z_jump))
+        {
+          const int64_t cand = bot_y - static_cast<int64_t>(dy_d);
+          if (cand > z_jump) z_jump = cand;
+        }
+      }
+    }
+    return z_jump;
+  }
+
   bool ClipperBase::ExecuteInternal(ClipType ct, FillRule fillrule, bool use_polytrees)
   {
     cliptype_ = ct;
@@ -2445,8 +2516,27 @@ namespace Clipper2Lib {
         first_top = nullptr;
         const auto& lines = extra_lines_->Between(bot_y_, y);
         auto it = std::lower_bound(lines.begin(), lines.end(), bot_y_);
-        while (it != lines.begin() && *--it > y)
+        while (it != lines.begin() && it[-1] > y)
         {
+          if (it - lines.begin() >= 6 && it[-6] > y)
+          {
+            const int64_t z_jump = NextCloseY(actives_, bot_y_, y);
+            if (z_jump == y)
+            {
+              if (SeparatedInterval(actives_, bot_y_, y)) break;
+            }
+            else if (z_jump < bot_y_)
+            {
+              auto land = std::lower_bound(lines.begin(), it, z_jump);
+              if (land < it && it - land >= 3 && SeparatedInterval(actives_, bot_y_, *land))
+              {
+                it = land;
+                bot_y_ = *land;
+                continue;
+              }
+            }
+          }
+          --it;
           Active* unused = nullptr;
           if (!OrderedScanline(actives_, *it, unused))
           {
@@ -3272,6 +3362,15 @@ namespace Clipper2Lib {
     // nb: use indexing (not an iterator) in case 'splits' is modified inside this loop (#1029)
     for (size_t idx = 0; idx < splits->size(); ++idx)
     {
+      // HyperDRC: reject a whole block only if no subtree in it can
+      // contain the ring. Keep the original order within each block.
+      constexpr size_t block = SplitList::block_size;
+      if (idx % block == 0 && idx / block < splits->block_bounds.size() &&
+        !splits->block_bounds[idx / block].Contains(outrec->bounds))
+      {
+        idx += block - 1;
+        continue;
+      }
       if (idx < splits->subtree_bounds.size() &&
         !splits->subtree_bounds[idx].Contains(outrec->bounds)) continue;
       OutRec* split = (*splits)[idx];
@@ -3306,6 +3405,17 @@ namespace Clipper2Lib {
         if (!SplitBounds(candidate, box, remaining))
           box = Rect64(INT64_MIN, INT64_MIN, INT64_MAX, INT64_MAX);
         splits->subtree_bounds.push_back(box);
+      }
+      // Only complete blocks are stable if CheckBounds appends more splits.
+      Rect64 group(false);
+      for (size_t i = 0; i < splits->subtree_bounds.size(); ++i)
+      {
+        group += splits->subtree_bounds[i];
+        if ((i + 1) % SplitList::block_size == 0)
+        {
+          splits->block_bounds.push_back(group);
+          group = Rect64(false);
+        }
       }
     }
     return false;

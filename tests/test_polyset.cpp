@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <random>
 #include <sstream>
@@ -130,6 +131,35 @@ TEST_CASE("a ring that crosses itself is filled where its winding is not 0", "[p
     CHECK_FALSE(oracle::inside(u, 10, 17));
 }
 
+TEST_CASE("Local minima and edge tops share one scan line", "[polyset]") {
+    // Two minima meet four edge tops at y = 10. Another minimum meets
+    // the next row at zero. Keep the vertex order from KiCad 10.0.9.
+    const PolySet input{{box(0, 10, 10, 20), {}}, {box(20, 10, 30, 20), {}},
+                        {box(-5, 0, 15, 10), {}}, {box(15, 0, 35, 10), {}}, {box(5, -10, 25, 0), {}}};
+    const PolySet expected{{{{30, 20}, {20, 20}, {20, 10}, {15, 10}, {10, 10}, {10, 20}, {0, 20},
+                             {0, 10}, {-5, 10}, {-5, 0}, {5, 0}, {5, -10}, {25, -10}, {25, 0},
+                             {35, 0}, {35, 10}, {30, 10}}, {}}};
+    CHECK(unite(input) == expected);
+    CHECK(simplify_cached(input, nullptr, {}) == expected);
+}
+
+TEST_CASE("A sweep keeps the same contour order across the scan line queue limit", "[polyset]") {
+    // The rectangles in each row start together. Both sides of each
+    // one end at the same height. The next row starts with an empty queue.
+    for (int count : {63, 64, 65, 128}) {
+        CAPTURE(count);
+        PolySet input, expected;
+        for (int y : {10, -200}) {
+            for (int i = 0; i < count; ++i) {
+                const int x = 20 * i, top = y - 10 - i;
+                input.push_back({box(x, top, x + 10, y), {}});
+                expected.push_back({{{x + 10, y}, {x, y}, {x, top}, {x + 10, top}}, {}});
+            }
+        }
+        CHECK(unite(input) == expected);
+    }
+}
+
 TEST_CASE("An ordered scan line can precede a crossing", "[polyset]") {
     // The rectangles set scan lines at y = 15, 10, 8 and 4. The diagonals
     // have equal x at 10 and change order at 8. Keep the contour order
@@ -158,7 +188,7 @@ TEST_CASE("An ordered scan line keeps the x positions for a later horizontal edg
 TEST_CASE("Horizontal splits keep the holes of a slotted outline in order", "[polyset]") {
     // The path goes from the left edge to each hole and back on the same
     // segment. Pin the full output from Clipper2 in KiCad 10.0.9.
-    for (int count : {31, 32, 96}) {
+    for (int count : {31, 32, 33, 47, 48, 49, 96}) {
         CAPTURE(count);
         const int height = 20 * count + 20;
         PolySet input{{box(0, 0, 1000, height), {}}};
@@ -653,6 +683,17 @@ TEST_CASE("simplify keeps scan lines from distant contours", "[polyset]") {
     REQUIRE(result[0].outline.size() == 6);
     CHECK(simplify_cached(shapes, nullptr, {}) == result);
     CHECK(result[0].outline[4] == Point{90674755, 154681380});
+    CHECK(fracture(shapes) == std::vector<Ring>{result[0].outline, result[1].outline});
+
+    // The large-layer sort must keep the distant height even if
+    // hundreds of other contours supply the same scan lines.
+    auto rows = shapes;
+    for (int x = 0; x < 300; ++x)
+        rows.push_back({box(x * 100, -200, x * 100 + 50, -100), {}});
+    const auto sorted = simplify_cached(rows, nullptr, {});
+    REQUIRE(sorted.size() == 302);
+    CHECK(sorted[0] == result[0]);
+    CHECK(sorted[1] == result[1]);
 
     // A flat contour or a repeated point does not supply a scan line.
     auto flat = shapes;
@@ -665,12 +706,30 @@ TEST_CASE("simplify keeps scan lines from distant contours", "[polyset]") {
     CHECK(result == unite(shapes));
 }
 
+TEST_CASE("Separate copper groups keep the order of their first input", "[polyset]") {
+    const auto plane = make_fractured_plane(box(1000, 0, 5000, 4000), {ngon(3000, 2000, 800, 64, false)});
+    const Region first{box(0, 0, 1200, 300), {}};
+    const Region other{box(8000, 0, 8700, 300), {}};
+    const Region last{box(7000, 0, 8200, 300), {}};
+    const Region island{box(2900, 1900, 3100, 2100), {}};
+    const PolySet input{first, other, {}, {plane, {}}, island, last};
+    PlaneCache cache(1);
+    const auto actual = simplify_cached(input, &cache, {SIZE_MAX, SIZE_MAX, SIZE_MAX, 0});
+    REQUIRE(cache.slots[0].plane);
+    REQUIRE(actual.size() == 3);
+    CHECK(actual[0] == simplify({first, {plane, {}}}).front());
+    CHECK(actual[1] == simplify({other, last}).front());
+    CHECK(actual[2] == simplify({island}).front());
+}
+
 TEST_CASE("A plane keeps the scan lines of absorbed copper across zero", "[polyset]") {
     // Move the crossing above to y = 0, on the boundary between two
     // strips. The triangles touch the plane. The small rectangles are
     // entirely inside it and supply the height that changes their union.
+    // Exercise both the full sort and the strip index.
+    const int vertices = GENERATE(64, 4608);
     const auto plane = make_fractured_plane(box(89000000, -500000, 90670000, 500000),
-                                            {ngon(89500000, -300000, 100000, 64, false)});
+                                            {ngon(89500000, -300000, 100000, vertices, false)});
     PolySet input{{plane, {}},
                   {{{91693685, 231591}, {90686569, 44091}, {90666124, -32210}}, {}},
                   {{{90666125, -32209}, {90686569, 44091}, {90726065, 112500}}, {}}};
@@ -691,6 +750,202 @@ TEST_CASE("A plane keeps the scan lines of absorbed copper across zero", "[polys
 namespace {
 PolySet layer_union(PolySet input) { return simplify_cached(std::move(input), nullptr, {}); }
 }  // namespace
+
+TEST_CASE("A track can meet a diagonal hole edge at either end or along its closing edge", "[polyset]") {
+    const Ring hole{{-1000, 0}, {0, 1000}, {1000, 0}, {0, -1000}};
+    const Ring plane = make_fractured_plane(ngon(0, 0, 5000, 80, true), {hole});
+    for (int sign : {-1, 1}) {
+        for (int gap : {-1, 0, 1}) {
+            CAPTURE(sign, gap);
+            Ring track = box(200, 200, 500, 500 - gap);
+            for (auto& p : track) p.x *= sign;
+            for (int i = 0; i < 4; ++i) {
+                std::rotate(track.begin(), track.begin() + 1, track.end());
+                const PolySet in{{plane, {}}, {track, {}}};
+                PlaneCache cache(1);
+                const auto got = simplify_cached(in, &cache, {0});
+                REQUIRE(cache.slots[0].plane);
+                const auto expected = unite(in);
+                CHECK(got.size() == expected.size());
+                CHECK(area(got) == area(expected));
+                CHECK(point_count(got) == point_count(expected));
+            }
+        }
+    }
+}
+
+TEST_CASE("A thin tip inside a plane hole cannot hide an island sliver", "[polyset][sliver]") {
+    // KiCad 10.0.9 Simplify removes the two vertices at the end of the
+    // thin tip. The island then has no connection to the plane.
+    Ring plane;
+    for (int i = 0; i < 64; ++i) plane.push_back({i * 25000, 0});
+    plane.insert(plane.end(), {{1600000, 0}, {1600000, 1600000}, {0, 1600000}, {0, 800000},
+                               {400000, 800000}, {400000, 1200000}, {799998, 1200000}, {799641, 1198571},
+                               {799645, 1198572}, {800002, 1200000}, {1200000, 1200000}, {1200000, 400000},
+                               {400000, 400000}, {400000, 800000}, {0, 800000}});
+    const Ring island{{600000, 850000}, {650000, 800000}, {1000000, 800000}, {1000000, 900000},
+                      {850000, 900000}, {799675, 1198700}, {750000, 900000}, {600000, 900000}};
+    const PolySet in{{plane, {}}, {island, {}}};
+    auto expected = simplify(in);
+    REQUIRE(expected.size() == 2);
+    const auto tips = slivers(expected);
+    REQUIRE(tips.size() == 1);
+    REQUIRE(tips.front().tip == Point{799675, 1198700});
+    PlaneCache cache(1);
+    auto actual = simplify_cached(in, &cache, {0});
+    CHECK(slivers(actual) == tips);
+    std::ranges::sort(actual, {}, &Region::outline);
+    std::ranges::sort(expected, {}, &Region::outline);
+    CHECK(actual == expected);
+}
+
+TEST_CASE("A plane with a narrow copper tip still needs the exterior waist test", "[polyset][sliver]") {
+    // The two long sides do not touch. KiCad treats them as collinear.
+    // The probes 10 nm from their midpoint both land outside the plane.
+    Ring plane{{0, 0}, {100000, 0}, {100000, 100000}, {50004, 100000},
+               {49647, 101429}, {49643, 101428}, {50000, 100000}, {0, 100000}, {0, 50000}};
+    Ring hole = ngon(50000, 50000, 10000, 64, false);
+    std::rotate(hole.begin(), hole.begin() + 32, hole.end());
+    plane.insert(plane.end(), hole.begin(), hole.end());
+    plane.push_back(hole.front());
+    plane.push_back({0, 50000});
+    const PolySet in{{plane, {}}};
+    const auto expected = simplify(in);
+    REQUIRE(expected.size() == 1);
+    REQUIRE(std::ranges::find(expected[0].outline, Point{49647, 101429}) == expected[0].outline.end());
+    PlaneCache cache(1);
+    CHECK(simplify_cached(in, &cache, {0}) == expected);
+}
+
+TEST_CASE("A plane tip splits at the rounded overlap and distance limits", "[polyset][sliver]") {
+    // KiCad 10.0.9 Simplify. The first two overlaps have squared lengths
+    // of 650 and 653 nm². The other two squared distances round to 101
+    // and 100 nm² when both ends of the tip move 1 nm to the left.
+    struct Case { int dx, dy, width; bool split; };
+    for (Case c : {Case{7, 23, 4, false}, {9, 22, 4, true}, {1718, 3805, 11, false}, {1719, 3805, 11, true}}) {
+        CAPTURE(c.dx, c.dy, c.width);
+        Ring plane;
+        for (int i = 0; i < 64; ++i) plane.push_back({i * 25000, 0});
+        const Point tip{800000 - c.dx, 1600000 + c.dy};
+        plane.insert(plane.end(), {{1600000, 0}, {1600000, 1600000}, {800000 + c.width, 1600000},
+                                   {tip.x + c.width, tip.y}, tip, {800000, 1600000}, {0, 1600000},
+                                   {0, 800000}, {400000, 800000}, {400000, 1200000}, {1200000, 1200000},
+                                   {1200000, 400000}, {400000, 400000}, {400000, 800000}, {0, 800000}});
+        for (bool start_at_tip : {false, true}) {
+            CAPTURE(start_at_tip);
+            if (start_at_tip) std::rotate(plane.begin(), std::ranges::find(plane, tip), plane.end());
+            const PolySet in{{plane, {}}};
+            const auto expected = simplify(in);
+            REQUIRE(expected.size() == 1);
+            const auto& outline = expected.front().outline;
+            REQUIRE((std::ranges::find(outline, tip) == outline.end()) == c.split);
+            PlaneCache cache(1);
+            CHECK(simplify_cached(in, &cache, {0}) == expected);
+            // The next layer supplies an empty ring for each stored plane.
+            if (cache.slots[0].plane) CHECK(simplify_cached({{}}, &cache, {0}) == expected);
+        }
+    }
+}
+
+TEST_CASE("A disc inside a hole must clear every edge of the hole", "[polyset][sliver]") {
+    // The nearest point on the sloping side is (30000, 40000).
+    // Check an exact tangent and a 1 nm change on either side.
+    const Ring hole{{-100000, -100000}, {-100000, 137500}, {150000, -50000}, {150000, -100000}};
+    const Ring plane = make_fractured_plane(ngon(0, 0, 5000000, 80), {hole});
+    for (int delta : {-1, 0, 1}) {
+        CAPTURE(delta);
+        const Ring island{{30000, 40000 + delta}, {-40000 - delta, 30000},
+                          {-30000, -40000 - delta}, {40000 + delta, -30000}};
+        const PolySet in{{plane, {}}, {island, {}}};
+        PlaneCache cache(1);
+        auto actual = simplify_cached(in, &cache, {0});
+        REQUIRE(cache.slots[0].plane);
+        auto expected = simplify(in);
+        std::ranges::sort(actual, {}, &Region::outline);
+        std::ranges::sort(expected, {}, &Region::outline);
+        CHECK(actual == expected);
+    }
+}
+
+TEST_CASE("A plane must have separate holes and clear bridges", "[polyset]") {
+    // Use explicit bridges so that the test can supply invalid contours.
+    Ring plane;
+    for (int i = 0; i < 64; ++i) plane.push_back({i * 25000, 0});
+    plane.insert(plane.end(), {{1600000, 0}, {1600000, 1600000}, {0, 1600000}});
+    auto hole = [&](int x, int y) {
+        plane.insert(plane.end(), {{0, y}, {x - 100000, y}, {x, y + 100000}, {x + 100000, y},
+                                   {x, y - 100000}, {x - 100000, y}, {0, y}});
+    };
+    bool valid = false;
+    SECTION("Two holes have overlapping boxes and separate edges") {
+        hole(950000, 750000);
+        hole(800000, 600000);
+        valid = true;
+    }
+    SECTION("Two holes touch on diagonal edges") {
+        hole(900000, 700000);
+        hole(800000, 600000);
+    }
+    SECTION("A star makes two clockwise turns about its centre") {
+        plane.insert(plane.end(), {{0, 600000}, {700000, 600000}, {881000, 659000},
+                                   {769000, 505000}, {769000, 695000}, {881000, 541000},
+                                   {700000, 600000}, {0, 600000}});
+    }
+    SECTION("A bridge crosses a separate hole") {
+        hole(1200000, 650000);
+        hole(800000, 600000);
+    }
+    SECTION("A hole starts one strip before both long edges of a notch") {
+        plane.insert(plane.end() - 1, {{800000, 650000}, {750000, 1600000}});
+        hole(800000, 600000);
+    }
+    const PolySet in{{plane, {}}};
+    PlaneCache cache(1);
+    auto actual = simplify_cached(in, &cache, {0});
+    REQUIRE(cache.slots[0].tried);
+    CHECK(static_cast<bool>(cache.slots[0].plane) == valid);
+    CHECK(actual == simplify(in));
+}
+
+TEST_CASE("A copper island in a plane hole keeps its sliver until copper covers the tip", "[polyset][sliver]") {
+    const Ring island = make_fractured_plane(pointed(500000, 90000), {ngon(-500000, 0, 50000, 64, false)});
+    struct Case { int right; bool track; bool tip; };
+    for (auto [right, track, tip] : {Case{1500000, false, true}, Case{500000, false, true},
+                                     Case{400000, false, false}, Case{-1100000, false, false},
+                                     Case{1500000, true, false}}) {
+        CAPTURE(right, track);
+        const Ring outer = make_fractured_plane(box(-3000000, -3000000, 3000000, 3000000),
+            {reversed(box(-1500000, -1000000, right, 1000000)), ngon(0, 2000000, 200000, 64, false)});
+        PolySet shapes{{outer, {}}, {island, {}}};
+        if (track) shapes.push_back({box(200000, -60000, 1800000, 60000), {}});
+        for (int order = 0; order < 2; ++order) {
+            CAPTURE(order);
+            PlaneCache cache(2);
+            auto actual = simplify_cached(shapes, &cache, {0, 1});
+            REQUIRE(cache.slots[0].plane);
+            REQUIRE(cache.slots[1].plane);
+            auto expected = unite(shapes);
+            // Compare each contour in vertex order. Independent components
+            // and holes can arrive in either order.
+            std::ranges::sort(actual, {}, &Region::outline);
+            std::ranges::sort(expected, {}, &Region::outline);
+            REQUIRE(actual.size() == expected.size());
+            for (std::size_t k = 0; k < actual.size(); ++k) {
+                CAPTURE(k);
+                CHECK(actual[k].outline == expected[k].outline);
+                CHECK(std::ranges::is_permutation(actual[k].holes, expected[k].holes));
+            }
+            const auto tips = slivers(actual);
+            if (tip) {
+                REQUIRE(tips.size() == 1);
+                CHECK(tips[0].tip == Point{500000, 0});
+            } else {
+                CHECK(tips.empty());
+            }
+            std::swap(shapes[0], shapes[1]);
+        }
+    }
+}
 
 TEST_CASE("simplify un-fractures verified planes and handles every interaction phase", "[polyset]") {
     // Concave notched outer contour (>= 80 vertices along jagged edge) with small, tall, and >48-vertex holes.

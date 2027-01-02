@@ -30,11 +30,19 @@ const std::string kEmpty;
 
 using scan::is_space;
 
+// A quote in a bare atom is data. Only whitespace and parentheses end it.
+constexpr auto atom_end = [] {
+    std::array<bool, 256> ends{};
+    for (unsigned i = 0; i < ends.size(); ++i)
+        ends[i] = is_space(static_cast<char>(i)) || i == '(' || i == ')';
+    return ends;
+}();
+
 class Reader {
 public:
     Reader(std::string_view t, const KeepFn& keep) : text_(t), keep_(keep) {}
     Reader(std::string_view t, const ParseFilter& f, std::pmr::memory_resource* arena = nullptr)
-        : text_(t), keep_(f.top), nested_(f.nested), nested_kw_(f.nested_kw), fast_skip_(f.fast_skip),
+        : text_(t), keep_(f.top), nested_(f.nested), nested_kw_(f.nested_kw), fast_skip_(f.fast_skip), direct_(f.direct),
           keep_drawing_ids_(f.keep_drawing_ids), arena_(arena) {
         for (int i = 0; i < 4; ++i) parents_[i] = f.parents[i];
     }
@@ -70,7 +78,8 @@ public:
                 pos_ = e.begin;
                 line_ = e.line;
             }
-            into.items.push_back(text_[pos_] == '(' ? read_list() : read_atom());
+            if (text_[pos_] == '(') into.items.push_back(read_list());
+            else read_atom(into.items.emplace_back());
             // An unquoted word with a quote in it (KiCad writes none): the scan took the rest for
             // a string, so the elements may not be the ones the plain reader finds.
             if (pos_ != e.end) throw ParseError("a quote inside an unquoted word", e.line);
@@ -82,7 +91,8 @@ public:
         for (++pos_; n < out.size(); ++n) {
             skip_space();
             if (pos_ >= text_.size() || text_[pos_] == '(' || text_[pos_] == ')') break;
-            out[n] = read_atom();
+            out[n] = SNode{};
+            read_atom(out[n]);
         }
         return n;
     }
@@ -94,6 +104,7 @@ private:
     NestedKeepFn nested_;
     NestedKwFn nested_kw_;
     FastSkipFn fast_skip_ = nullptr;
+    NestedKeepFn direct_;
     bool keep_drawing_ids_ = false;
 
     std::pmr::memory_resource* arena_ = nullptr;
@@ -193,15 +204,25 @@ private:
                 std::size_t save = pos_;
                 int save_line = line_;
                 std::string_view kw = peek_keyword();
-                if (fast_skip_ && arena_ && parent_is_fp && node.size() >= 2 &&
-                    fast_skip_(parent_kw, kw, text_, pos_, line_))
-                    return;
+                if (fast_skip_ && arena_ && parent_is_fp && node.size() >= 2 && pos_ == save + 1 + kw.size()) {
+                    const int fast = fast_skip_(parent_kw, kw, text_, pos_, line_);
+                    if (fast == 1) return;
+                    if (fast == 2) {
+                        node.items.push_back(skipped_list(kw, save_line, save, pos_));
+                        return;
+                    }
+                }
                 const int quick = nested_kw_ ? nested_kw_(parent_kw, kw) : 0;
                 if (quick > 0) {
                     pos_ = save;
                     line_ = save_line;
                 } else {
                     skip_list(save_line);
+                    if (!quick && direct_ && direct_(parent_kw, kw, text_.substr(save, pos_ - save))) {
+                        node.items.push_back(skipped_list(kw, save_line, save, pos_));
+                        node.items.back().direct = true;
+                        return;
+                    }
                     if (quick < 0 || !nested_(parent_kw, kw, text_.substr(save, pos_ - save))) {
                         // The board loader needs no placeholder for ignored graphics.
                         // Keep position 1 for the library name even on malformed input.
@@ -225,7 +246,7 @@ private:
             node.items.push_back(read_list());
             return;
         }
-        node.items.push_back(read_atom());
+        read_atom(node.items.emplace_back());
     }
 
     // At '(': the unquoted keyword that follows (possibly empty). Moves past it.
@@ -245,17 +266,18 @@ private:
     }
 
     // A list that isn't built: its keyword, and where it is in the text.
-    static SNode skipped_list(std::string_view kw, int line, std::size_t begin, std::size_t end) {
-        SNode node;
-        node.is_list = true;
-        node.skipped = true;
-        node.line = line;
-        node.raw_begin = begin;
-        node.raw_end = end;
-        SNode head;
+    SNode skipped_list(std::string_view kw, int line, std::size_t begin, std::size_t end) const {
+        SNode node{.is_list = true,
+                   .skipped = true,
+                   .line = line,
+                   .raw_begin = begin,
+                   .raw_end = end,
+                   .atom = {},
+                   .items = arena_ ? std::pmr::vector<SNode>(arena_) : std::pmr::vector<SNode>()};
+        node.items.reserve(1);
+        SNode& head = node.items.emplace_back();
         head.line = line;
-        head.atom = std::string(kw);
-        node.items.push_back(std::move(head));
+        head.atom.assign(kw);
         return node;
     }
 
@@ -279,12 +301,13 @@ private:
         int ln = line_;
         constexpr std::size_t kChunk = scan::kBlock;
 #if defined(HD_SCAN_SSE2)
-        const __m128i kMaskFE = _mm_set1_epi8(static_cast<char>(0xfe));
         const __m128i kLParen = _mm_set1_epi8('(');
+        const __m128i kRParen = _mm_set1_epi8(')');
         const __m128i kQuote = _mm_set1_epi8('"');
         const __m128i kNewline = _mm_set1_epi8('\n');
 #endif
-        auto load_masks = [&](std::size_t b, std::uint64_t& m_tok, std::uint64_t& m_nl) {
+        auto load_masks = [&](std::size_t b, std::uint64_t& m_lp, std::uint64_t& m_rp, std::uint64_t& m_q,
+                              std::uint64_t& m_nl) {
             const std::size_t left = n - b;
             char tail[kChunk];
             const char* p = d + b;
@@ -294,29 +317,36 @@ private:
                 p = tail;
             }
 #if defined(HD_SCAN_SSE2)
-            m_tok = 0;
-            m_nl = 0;
+            m_lp = m_rp = m_q = m_nl = 0;
             for (int k = 0; k < 4; ++k) {
                 const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 16 * k));
-                const __m128i paren = _mm_cmpeq_epi8(_mm_and_si128(v, kMaskFE), kLParen);
+                const __m128i lp = _mm_cmpeq_epi8(v, kLParen);
+                const __m128i rp = _mm_cmpeq_epi8(v, kRParen);
                 const __m128i q = _mm_cmpeq_epi8(v, kQuote);
                 const __m128i nl = _mm_cmpeq_epi8(v, kNewline);
-                m_tok |= std::uint64_t{static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_or_si128(paren, q)))} << (16 * k);
+                m_lp |= std::uint64_t{static_cast<std::uint32_t>(_mm_movemask_epi8(lp))} << (16 * k);
+                m_rp |= std::uint64_t{static_cast<std::uint32_t>(_mm_movemask_epi8(rp))} << (16 * k);
+                m_q |= std::uint64_t{static_cast<std::uint32_t>(_mm_movemask_epi8(q))} << (16 * k);
                 m_nl |= std::uint64_t{static_cast<std::uint32_t>(_mm_movemask_epi8(nl))} << (16 * k);
             }
 #else
             const std::uint64_t all = scan::mask_wide(p);
-            m_tok = 0;
-            m_nl = 0;
+            m_lp = m_rp = m_q = m_nl = 0;
             for (std::uint64_t m = all; m; m &= m - 1) {
                 const unsigned bit = static_cast<unsigned>(std::countr_zero(m));
-                if (p[bit] == '\n') m_nl |= std::uint64_t{1} << bit;
-                else m_tok |= std::uint64_t{1} << bit;
+                const std::uint64_t b1 = std::uint64_t{1} << bit;
+                if (p[bit] == '\n') m_nl |= b1;
+                else if (p[bit] == '(') m_lp |= b1;
+                else if (p[bit] == ')') m_rp |= b1;
+                else m_q |= b1;
             }
 #endif
         };
-        std::uint64_t m_tok = 0, m_nl = 0;
-        if (base < n) load_masks(base, m_tok, m_nl);
+        std::uint64_t m_lp = 0, m_rp = 0, m_q = 0, m_nl = 0, m_tok = 0;
+        if (base < n) {
+            load_masks(base, m_lp, m_rp, m_q, m_nl);
+            m_tok = m_lp | m_rp | m_q;
+        }
         while (depth > 0) {
             while (m_tok == 0) {
                 ln += count_bits(m_nl);
@@ -325,49 +355,100 @@ private:
                     throw ParseError("unterminated list (opened on line " + std::to_string(line) + ")", line_);
                 }
                 base += kChunk;
-                load_masks(base, m_tok, m_nl);
+                load_masks(base, m_lp, m_rp, m_q, m_nl);
+                // Fast path for quote-free deep chunks (e.g., filled_polygon (xy ...) lists):
+                // if depth stays >= 1 across all ')' in this 64-byte chunk, update depth & line count in bulk.
+                while (m_q == 0 && depth >= 2 && n - base > kChunk) {
+                    if (m_rp == 0) {
+                        depth += count_bits(m_lp);
+                        ln += count_bits(m_nl);
+                        base += kChunk;
+                        load_masks(base, m_lp, m_rp, m_q, m_nl);
+                        continue;
+                    }
+                    const std::uint64_t b0 = m_rp & (~m_rp + 1);
+                    const std::uint64_t r1 = m_rp ^ b0;
+                    if (r1 == 0) {
+                        depth += count_bits(m_lp) - 1;
+                        ln += count_bits(m_nl);
+                        base += kChunk;
+                        load_masks(base, m_lp, m_rp, m_q, m_nl);
+                        continue;
+                    }
+                    const std::uint64_t b1 = r1 & (~r1 + 1);
+                    const std::uint64_t r2 = r1 ^ b1;
+                    if (r2 == 0) {
+                        if (depth >= 3 || (m_lp & (b1 - 1)) != 0) {
+                            depth += count_bits(m_lp) - 2;
+                            ln += count_bits(m_nl);
+                            base += kChunk;
+                            load_masks(base, m_lp, m_rp, m_q, m_nl);
+                            continue;
+                        }
+                        break;
+                    }
+                    const std::uint64_t b2 = r2 & (~r2 + 1);
+                    if ((r2 ^ b2) == 0) {
+                        const bool ok = depth >= 4 || (depth == 3 && (m_lp & (b2 - 1)) != 0) ||
+                                        ((m_lp & (b1 - 1)) != 0 &&
+                                         (((m_lp & (b2 - 1)) & ((m_lp & (b2 - 1)) - 1)) != 0));
+                        if (ok) {
+                            depth += count_bits(m_lp) - 3;
+                            ln += count_bits(m_nl);
+                            base += kChunk;
+                            load_masks(base, m_lp, m_rp, m_q, m_nl);
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                m_tok = m_lp | m_rp | m_q;
             }
             const unsigned bit = static_cast<unsigned>(std::countr_zero(m_tok));
+            const std::uint64_t bmask = std::uint64_t{1} << bit;
             m_tok &= m_tok - 1;
-            const std::size_t at = base + bit;
-            const char ch = d[at];
-            if (ch == '(') {
+            if (m_lp & bmask) {
                 ++depth;
-            } else if (ch == ')') {
+            } else if (m_rp & bmask) {
                 if (--depth == 0) {
-                    const std::uint64_t before = bit ? ((std::uint64_t{1} << bit) - 1) : 0;
+                    const std::uint64_t before = bmask - 1;
                     line_ = ln + count_bits(m_nl & before);
-                    pos_ = at + 1;
+                    pos_ = base + bit + 1;
                     return;
                 }
-            } else if (at == 0 || d[at - 1] == ' ' || scan::starts_string(d, at, string_end)) {
-                const std::size_t open = at;
-                const int open_ln = ln;
-                const std::uint64_t open_nl = m_nl;
-                const unsigned open_bit = bit;
-                for (;;) {
-                    while (m_tok == 0) {
-                        ln += count_bits(m_nl);
-                        if (n - base <= kChunk) {
-                            const std::uint64_t before = open_bit ? ((std::uint64_t{1} << open_bit) - 1) : 0;
-                            line_ = ln;
-                            throw ParseError("unterminated quoted string", open_ln + count_bits(open_nl & before));
+            } else {
+                const std::size_t at = base + bit;
+                if (at == 0 || d[at - 1] == ' ' || scan::starts_string(d, at, string_end)) {
+                    const std::size_t open = at;
+                    const int open_ln = ln;
+                    const std::uint64_t open_nl = m_nl;
+                    const unsigned open_bit = bit;
+                    // Inside a quoted string only '"' matters; drop paren bits in this chunk.
+                    std::uint64_t mq = m_q & ~((bmask << 1) - 1);
+                    for (;;) {
+                        while (mq == 0) {
+                            ln += count_bits(m_nl);
+                            if (n - base <= kChunk) {
+                                const std::uint64_t before = open_bit ? ((std::uint64_t{1} << open_bit) - 1) : 0;
+                                line_ = ln;
+                                throw ParseError("unterminated quoted string", open_ln + count_bits(open_nl & before));
+                            }
+                            base += kChunk;
+                            load_masks(base, m_lp, m_rp, m_q, m_nl);
+                            mq = m_q;
                         }
-                        base += kChunk;
-                        load_masks(base, m_tok, m_nl);
-                    }
-                    const unsigned qbit = static_cast<unsigned>(std::countr_zero(m_tok));
-                    m_tok &= m_tok - 1;
-                    const std::size_t qat = base + qbit;
-                    if (d[qat] == '"') {
-                        if (qat == open + 1 || d[qat - 1] != '\\') {
-                            string_end = qat + 1;
-                            break;
+                        const unsigned qbit = static_cast<unsigned>(std::countr_zero(mq));
+                        mq &= mq - 1;
+                        const std::size_t qat = base + qbit;
+                        bool end_str = (qat == open + 1 || d[qat - 1] != '\\');
+                        if (!end_str) {
+                            std::size_t k = qat;
+                            while (k > open + 1 && d[k - 1] == '\\') --k;
+                            end_str = (qat - k) % 2 == 0;
                         }
-                        std::size_t k = qat;
-                        while (k > open + 1 && d[k - 1] == '\\') --k;
-                        if ((qat - k) % 2 == 0) {
+                        if (end_str) {
                             string_end = qat + 1;
+                            m_tok = qbit == 63 ? 0 : ((m_lp | m_rp | m_q) & (~std::uint64_t{0} << (qbit + 1)));
                             break;
                         }
                     }
@@ -376,29 +457,47 @@ private:
         }
     }
 
-    SNode read_atom() {
-        SNode a;
+    // Fill a fresh node in place. Most atoms fit in the string itself.
+    void read_atom(SNode& a) {
         a.line = line_;
         const char* d = text_.data();
         const std::size_t n = text_.size();
         if (d[pos_] == '"') {
             ++pos_;
-            // Fast path: plain ASCII quoted string with no escapes or newlines (99.9%+ of KiCad strings).
-            const std::size_t fast_start = pos_;
-            std::size_t p = fast_start;
-            while (p < n) {
-                const unsigned char ch = static_cast<unsigned char>(d[p]);
-                if (ch == '"') {
-                    a.atom.assign(d + fast_start, p - fast_start);
-                    a.quoted = true;
-                    pos_ = p + 1;
-                    return a;
+            a.quoted = true;
+            // Most strings are layer names or UUIDs. Copy the whole span
+            // once. Leave escapes and line counts to the decoder below.
+            const auto start = pos_;
+            auto end = start;
+#if defined(HD_SCAN_SSE2)
+            const __m128i kQuote = _mm_set1_epi8('"');
+            const __m128i kSlash = _mm_set1_epi8('\\');
+            const __m128i kNl = _mm_set1_epi8('\n');
+            while (end + 16 <= n) {
+                const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + end));
+                const __m128i bad = _mm_or_si128(
+                    _mm_or_si128(_mm_cmpeq_epi8(v, kQuote), _mm_cmpeq_epi8(v, kSlash)),
+                    _mm_cmpeq_epi8(v, kNl));
+                const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(bad, v)));
+                if (mask) {
+                    end += static_cast<std::size_t>(std::countr_zero(mask));
+                    break;
                 }
-                if (ch == '\\' || ch == '\n' || ch >= 0x80) break;
-                ++p;
+                end += 16;
             }
-            std::string s(d + fast_start, p - fast_start);
-            pos_ = p;
+#endif
+            while (end < n) {
+                const auto c = static_cast<unsigned char>(d[end]);
+                if (c == '"' || c == '\\' || c == '\n' || c >= 0x80) break;
+                ++end;
+            }
+            auto& s = a.atom;
+            s.assign(text_.substr(start, end - start));
+            pos_ = end;
+            if (pos_ < text_.size() && text_[pos_] == '"') {
+                ++pos_;
+                return;
+            }
             bool ascii = true;
             for (;;) {
                 if (pos_ >= n) throw ParseError("unterminated quoted string", a.line);
@@ -427,9 +526,9 @@ private:
                                 const auto remaining = n - pos_;
                                 const auto count = std::min<std::size_t>(remaining, hex ? 2 : 3);
                                 unsigned value = 0;
-                                const auto end = std::from_chars(first, first + count, value, hex ? 16 : 8).ptr;
-                                pos_ += static_cast<std::size_t>(end - first);
-                                s += end == first ? 'x' : static_cast<char>(value & 255u);
+                                const auto escape_end = std::from_chars(first, first + count, value, hex ? 16 : 8).ptr;
+                                pos_ += static_cast<std::size_t>(escape_end - first);
+                                s += escape_end == first ? 'x' : static_cast<char>(value & 255u);
                                 ascii = ascii && value < 0x80;
                                 continue;
                             }
@@ -440,33 +539,19 @@ private:
                 s += c;
             }
             if (!ascii && !valid_utf8(s)) throw ParseError("invalid UTF-8 in a string", a.line);
-            a.atom = std::move(s);
-            a.quoted = true;
-            return a;
+            return;
         }
-        static constexpr auto kAtom = [] {
-            std::array<std::uint8_t, 256> t{};
-            for (int i = 0; i < 256; ++i) {
-                const char ch = static_cast<char>(i);
-                if (i >= 0x80) t[static_cast<std::size_t>(i)] = 2;
-                else if (is_space(ch) || ch == '(' || ch == ')') t[static_cast<std::size_t>(i)] = 0;
-                else t[static_cast<std::size_t>(i)] = 1;
-            }
-            return t;
-        }();
-        const std::size_t start = pos_;
-        std::size_t p = start;
-        while (p < n && kAtom[static_cast<unsigned char>(d[p])] == 1) ++p;
-        if (p < n && kAtom[static_cast<unsigned char>(d[p])] == 2) {
-            while (p < n && kAtom[static_cast<unsigned char>(d[p])] != 0) ++p;
-            a.atom.assign(d + start, p - start);
-            pos_ = p;
-            if (!valid_utf8(a.atom)) throw ParseError("invalid UTF-8 in a string", a.line);
-            return a;
+        auto end = pos_;
+        unsigned char bits = 0;
+        while (end < text_.size()) {
+            const auto c = static_cast<unsigned char>(text_[end]);
+            if (atom_end[c]) break;
+            bits |= c;
+            ++end;
         }
-        a.atom.assign(d + start, p - start);
-        pos_ = p;
-        return a;
+        a.atom.assign(text_.substr(pos_, end - pos_));
+        pos_ = end;
+        if (bits >= 0x80 && !valid_utf8(a.atom)) throw ParseError("invalid UTF-8 in a string", a.line);
     }
 };
 }  // namespace

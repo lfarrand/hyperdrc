@@ -15,6 +15,10 @@ TEST_CASE("wildcard matching is whole-name and case-sensitive", "[rules]") {
     CHECK(wildcard_match("*DQ*", "/CPU/DDR_DQ0"));
     CHECK(wildcard_match("a*b*c", "aXXbYYc"));
     CHECK(wildcard_match("a**c", "abc"));
+    CHECK(wildcard_match("*AB", "ΔAAB"));
+    CHECK(wildcard_match("*?B", "ΔB"));
+    CHECK(wildcard_match("*Δ?", "AΔλ"));
+    CHECK_FALSE(wildcard_match("*A*Z", "ΔAA"));
     CHECK_FALSE(wildcard_match("a*b*c", "aXXbYY"));
     CHECK_FALSE(wildcard_match("USB_D?", "USB_D"));
     CHECK_FALSE(wildcard_match("", "x"));

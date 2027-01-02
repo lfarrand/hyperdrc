@@ -124,9 +124,9 @@ def witness_count(kind, n):
         return n in (1, 2)
     if kind == "duplicate_footprints":
         return n == 2
-    if kind == "shorting_items":
+    if kind in ("shorting_items", "solder_mask_bridge"):
         return n in (2, 3)
-    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED):
+    if kind in ("invalid_outline", "length_out_of_range", bench.UNCOUPLED, "silk_over_copper"):
         return n in (1, 2)
     return n == (2 if kind in bench.PAIR_TYPES else 1)
 
@@ -203,6 +203,7 @@ def unfiltered(report):
 
 # Keys to validate and the only labels allowed in a private failure report.
 UNCHECKED = {
+    "mask_faces_unchecked": "Unchecked mask faces",
     "sliver_layers_unchecked": "Unchecked sliver layers",
     "connection_width_unchecked": "Unchecked connection width",
     "zone_pairs_unchecked": "Unchecked zone pairs",
@@ -297,6 +298,23 @@ def complete(report, code):
             and (code == 2) == bool(active) and {k: n for k, n in counts.items() if n} == dict(active))
 
 
+def surface_status(notes):
+    """Identify a surface check that blocked a full report without copying board text."""
+    for note in notes if isinstance(notes, list) else []:
+        if not isinstance(note, str):
+            continue
+        if "on solder mask not checked" in note:
+            return "solder mask"
+        if ": silkscreen clearance" not in note:
+            continue
+        for prefix in ("outline font text", "text with variables", "knockout text", "zone on silk or mask",
+                       "rotated or incomplete text box", "dimension", "table"):
+            if note.startswith(prefix):
+                return "surface check, " + prefix
+        return "surface check"
+    return None
+
+
 def checked_row(label, mode, code, report, seconds, peak, *, show_resources=False, require_search=False):
     """Return success and a row. Both entry points require the same complete report."""
     def failed(reason):
@@ -324,6 +342,8 @@ def checked_row(label, mode, code, report, seconds, peak, *, show_resources=Fals
                 reason = "incomplete (groove width)"
             elif "arc(s) within reach of a curved board edge or hole" in note:
                 reason = "incomplete (arc near curved wall)"
+        if reason == "incomplete" and (surface := surface_status(notes)):
+            reason += " (" + surface + ")"
         if unfiltered(report):
             reason += unchecked_detail(report.get("stats")) or ""
     elif not complete(report, code):

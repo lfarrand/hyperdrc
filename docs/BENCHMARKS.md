@@ -1,5 +1,508 @@
 # Benchmarks
 
+## Pass 5 PR #72 review fixes on 2027-01-02
+
+On ub-5 we measured the three review fixes on top of `6923a3b` (pass 4 +
+PR #34 CSV tests):
+
+- Require no leading whitespace between `(` and the child keyword before
+  taking `fast_skip_` in `src/sexpr.cpp`, and fall back to
+  `parse_sexpr_at` in `Loader::read_field` (`src/board.cpp`) if a skipped
+  property ever fails `SimpleFields`.
+- Compare against `best_tie_sq = nextafter(dist, +inf)^2` with a
+  `max(dist + 1.0, dist * (1.0 + 1e-12))` box margin in
+  `closest_segment_polygon` (`src/polygon.cpp`) so IEEE-754 `double`
+  `sqrt` ties always select the lowest edge index as `3826c8b` does.
+- Replace `Path32View`'s `const int32_t*` cross-member indexing with a
+  typed `Path32View<Pt>` template in `clipper.engine.h` and
+  `src/polyset.cpp` (`constexpr`-verified, zero C++20 UB).
+
+We used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0 on Ubuntu 26.04
+x86-64. Each Release build used one thread for the checker,
+`--all-track-errors` and `--creepage-kicad`, with outline fonts off.
+All three input hashes matched the unchanged budget at `95afe2b`.
+
+| Board | Instructions at `6923a3b` | Instructions after | Change | Change from budget | Gate |
+|---|---:|---:|---:|---:|---|
+| video | 544,611,383 | 544,178,537 | −0.08% | −25.42% | Pass |
+| vme-wren | 6,597,924,995 | 6,601,658,190 | +0.06% | +0.54% | Pass |
+| jetson-agx-thor-baseboard | 5,267,129,378 | 5,265,668,060 | −0.03% | −13.44% | Pass |
+
+**All three demo boards remain under the unchanged `95afe2b` 2% Callgrind
+gate.** `vme-wren` is 96,065,265 instructions below the limit of
+6,697,723,455. The budget self-test detected a +5.02% slowdown added to
+video.
+
+Verification on native Ubuntu with KiCad 10.0.9:
+
+- All 1,570 Release CTest cases passed (`-DHD_WERROR=ON`).
+- Scalar `-DHD_NO_SIMD -DHD_WERROR=ON` build compiled cleanly, passed
+  `[sexpr],[board],[scan],[polygon],[polyset]`, and matched SSE2 output
+  byte-for-byte on `vme-wren` at 1 and 8 threads.
+- ASan/UBSan (`Debug`, `-DHD_WERROR=ON`, 102,753 assertions in 434 cases)
+  and TSan (102,231 assertions in 434 cases, plus `vme-wren` at 8 threads
+  race-free and byte-identical to Release 1-thread) all passed.
+- On 501 public boards (13 demos and 488 fixtures), KiCad 10.0.9 and
+  HyperDRC matched 11,505 findings with 0 missed, 0 extra, and 0
+  severity differences (580 beyond KiCad's limits), and `check_report.py`
+  matched 9,500 findings with 0 differences. Live KiCad 10.0.9 also
+  matched `items_not_allowed` on the leading-whitespace
+  `( property "Value" "10k" ...)` disallow repro.
+- All 200 fixed seeds (198 ok, 2 `kicad_varies`) and 313 saved seeds
+  (308 ok, 5 `kicad_varies`) passed with 0 failures.
+- GCC 13 compared coverage stayed at 2,727 uncovered lines of 37,827
+  (baseline 2,760), and `gcovr` changed-line coverage reached 18/18
+  (100.00%).
+
+## Pass 4 optimization across parsing, zones, geometry, and Clipper2 on 2027-01-02
+
+On ub-5 we measured pass 4 on top of `6fa0d35`. All three demo boards
+now pass the original 2% Callgrind gate from `95afe2b` without changing
+`tools/perf_budget.json`, `tools/parity_fuzz_ignore.json`, or any check.
+
+We used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0 on Ubuntu 26.04
+x86-64. Each Release build used one thread for the checker,
+`--all-track-errors` and `--creepage-kicad`, with outline fonts off.
+All three input hashes matched the original budget at `95afe2b`.
+
+| Board | Instructions at `6fa0d35` | Instructions after | Change | Change from budget | Gate |
+|---|---:|---:|---:|---:|---|
+| video | 602,157,909 | 544,626,433 | −9.55% | −25.36% | Pass |
+| vme-wren | 7,488,384,962 | 6,597,961,348 | −11.89% | +0.48% | Pass |
+| jetson-agx-thor-baseboard | 5,785,567,647 | 5,267,047,914 | −8.96% | −13.42% | Pass |
+
+**vme-wren now passes the original 2% gate.** The count fell by
+890,423,614 instructions from `6fa0d35` and is 99,762,107 below the
+limit of 6,697,723,455. The budget self-test detected a +5.02% slowdown
+added to video.
+
+The table gives millions of instructions on vme-wren, including calls.
+Rows can include other rows.
+
+| Function on vme-wren | `95afe2b` | `6fa0d35` | Pass 4 | Change from `6fa0d35` |
+|---|---:|---:|---:|---:|
+| `load_board` | 1,901.4 | 1,908.3 | 1,545.5 | −362.8 |
+| `parse_board_tree` | 829.4 | 792.9 | 550.3 | −242.6 |
+| `keep_nested` | 250.4 | 259.2 | 78.4 | −180.8 |
+| `Reader::skip_list` | 166.4 | 168.8 | 128.5 | −40.3 |
+| `Loader::read_footprint` | 283.7 | 322.2 | 285.0 | −37.2 |
+| `Loader::read_fill` | 211.2 | 211.4 | 198.6 | −12.8 |
+| `Polygon::Polygon` | 257.9 | 266.4 | 217.9 | −48.5 |
+| `Polygon::edges_near` | 153.4 | 167.9 | 14.7 | −153.2 |
+| `closest_segment_polygon` | 489.4 | 513.0 | 403.1 | −110.0 |
+| `compute_connectivity` | 335.6 | 337.0 | 227.5 | −109.5 |
+| `Checker::test_zone` | 578.7 | 561.6 | 399.7 | −161.9 |
+| `copper_slivers` | — | 1,760.0 | 1,650.5 | −109.5 |
+| `connection_width` | 2,074.5 | 1,552.2 | 1,461.6 | −90.7 |
+| `simplify_components` | — | 2,258.4 | 2,086.0 | −172.4 |
+| `ClipperBase::ExecuteInternal` | 425.5 | 865.2 | 820.9 | −44.3 |
+
+The main changes preserve exact results:
+
+- In `src/board.cpp` and `src/sexpr.cpp`, fast-skip standard hidden
+  KiCad 8/9 footprint properties in one pass, allocate skipped list
+  placeholders in the parser arena, advance quote-free deep chunks in
+  `skip_list` in bulk, scan quoted atoms with SSE2, decode standard
+  fill coordinates with SWAR, and filter footprint field lookups with
+  a 64-bit mask.
+- In `src/drc.cpp` and `src/connectivity.cpp`, iterate per-layer item
+  and shape lists directly for large zone fills, avoid division on
+  interior cell checks in `Grid` and `BoxGrid`, compute `span_mask`
+  with bit shifts, and construct bored hole shapes only when needed.
+- In `src/polygon.cpp`, scan grid cells directly in
+  `closest_segment_polygon` with exact lowest-edge tie-breaking and
+  dynamic box shrinking, shrink `Span` to 16-bit bin indices, and skip
+  out-of-range edges in `Polygon::contains`.
+- In `third_party/clipper2` and `src/polyset.cpp`, pool `OutRec` and
+  `Active` nodes in deques, store `LocalMinima` by value, import 32-bit
+  rings without copies, reuse a thread-local `Clipper64`, skip
+  separated scanline intervals, fuse collinearity/area/box checks in
+  `try_unfracture`, scan `fracture_cached` bins right-to-left with
+  exact first-edge tie-breaking, and simplify `strictly_convex` and
+  `slivers` pre-checks.
+
+Verification on native Ubuntu with KiCad 10.0.9:
+
+- All 1,565 Release CTest cases passed.
+- On 501 public boards (13 demos and 488 fixtures), KiCad 10.0.9 and
+  HyperDRC matched 11,505 findings with zero missed findings, zero
+  extra findings, and zero severity differences (580 findings beyond
+  KiCad's limits).
+- All 200 fixed seeds and 313 saved seeds passed (1 fixed and 4 saved
+  had KiCad repeat-run variation matching HyperDRC).
+- All 13 demos and seed 104094224 gave identical reports at 1 and 8
+  threads in default and KiCad modes, and matched `ba28f27` across
+  `platform_reports` modes and full-union contours/holes.
+- C++ coverage reached 96.4% overall and 100.0% across all 725 changed
+  executable lines in `src/`. Python coverage reached 99%. Compared
+  coverage fell from 2,734 to 2,727 uncovered lines against the
+  unchanged baseline of 2,760.
+
+## Copper sliver checks after the hole correction on 2027-01-01
+
+On ub-5 we compared the corrected checker at `ba28f27` with the next
+change. The correction keeps a sliver where a narrow tip on a hole
+meets a copper island. It also restores the order of multiple tips.
+The correction increased the count on vme-wren by 118.2 million
+instructions from the signed build of `0f0d60b`.
+
+We used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0 on Ubuntu 26.04
+x86-64. Each Release build used one thread, `--all-track-errors`
+and `--creepage-kicad`, with outline fonts off. All three input hashes
+matched the original budget at `95afe2b`.
+
+| Board | Instructions at `ba28f27` | Instructions after | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 603,395,817 | 602,157,944 | −0.21% | −17.47% |
+| vme-wren | 7,743,847,272 | 7,488,384,968 | −3.30% | +14.04% |
+| jetson-agx-thor-baseboard | 5,888,594,771 | 5,785,567,624 | −1.75% | −4.90% |
+
+**vme-wren still fails the 2% gate.** The change saved 255,462,304
+instructions. The count exceeds the limit of 6,697,723,455 by
+790,661,513. The full check at `95afe2b` used 6,224,085,577 instructions
+on this host. That version had no copper sliver check.
+
+The table gives millions of instructions, including calls. Rows can
+include other rows. The sliver and width checks share verified fills.
+At `95afe2b` the width check called `simplify_cached`. Now it calls
+`simplify_components` through `fracture_cached`.
+
+| Function on vme-wren | `95afe2b` | `ba28f27` | After |
+|---|---:|---:|---:|
+| `copper_slivers` | — | 1,930.5 | 1,760.0 |
+| `layer_copper` | — | 1,821.4 | 1,681.0 |
+| `simplify_cached` | 1,218.6 | 1,619.8 | 1,504.5 |
+| `slivers` | — | 95.5 | 65.4 |
+| `connection_width` | 2,074.5 | 1,563.9 | 1,552.2 |
+| `simplify_components` | — | 2,384.9 | 2,258.4 |
+| `simplify_raw` | 663.8 | 1,342.8 | 1,320.8 |
+| `combine_impl` | 622.5 | 1,261.6 | 1,239.6 |
+| `ClipperBase::ExecuteInternal` | 425.5 | 886.5 | 865.2 |
+| `ScanLines::Between` | 35.0 | 131.2 | 109.9 |
+| `closest_segments` | 185.1 | 224.4 | 208.3 |
+| `wildcard_match` | 83.9 | 83.9 | 26.5 |
+
+Two costs rose slightly from `ba28f27`. The count for
+`Clipper64::BuildTree64` rose from 164.60 to 164.96 million.
+The count for `ActivePlane::inside_hole` rose from 84.55 to 85.23
+million. We did not change either function.
+
+The checker now stores the item indices in one array and uses the
+first source index to keep groups in order. The strip index requires
+at least 4096 heights. Verified planes must supply more than half of
+them. The checker keeps every scan line. The tip search reuses the
+two edge vectors. The checker also writes rounded fill points into
+a buffer of known size. For point shapes it avoids a second identical
+projection. In a net class pattern it can search directly for the first
+literal ASCII character after a star.
+
+We recorded the inputs of all 11,420 calls to `simplify_raw`. Only
+650 calls repeated the same outlines and holes in the same order and
+at the same coordinates. They accounted for 15,102 of 1,248,070 input
+vertices. Even equal inputs can have different external scan lines.
+We did not reuse these unions. The width and sliver checks use
+different approximations of curves and different input order.
+
+In a separate profile with `--skip copper_sliver` the full board used
+6,209,998,661 instructions. The width check then used 2,033,908,835
+because it had to verify the fills. Adding slivers cost 1,278,386,307
+instructions. The limit allows 487,724,794 for that work. All gate
+measurements include slivers.
+
+On the shared host we timed the zone stage ten times per build and
+thread count. We reversed the order after each pair of runs. With all
+checks on, the median fell from 510 to 498 ms with one thread and from
+280 to 270 ms with eight. With only slivers on, it fell from 191 to
+177 ms with one thread and from 196 to 181 ms with eight.
+
+The full union and the grouped union agreed on all outer contours and
+hole shapes for the 62 demo layers, 1,161 supported fixture layers and
+2,016 generated layers. We sorted the contours for comparison and
+kept vertex order. A hole on video and holes on six generated layers
+started at a different vertex. All 50,024 outer contours and 22,079
+holes on vme-wren matched from the first vertex. Both methods left
+the same seven fixture layers unchecked.
+
+Only seed 104094224 gave a different order of tips before the full
+union restored the report order. All 2,002 Linux reports for the
+488 fixtures and 513 seeds matched `ba28f27` after removal of the run
+fields. We tested the default and KiCad modes at one and eight threads.
+The 13 demo reports also matched in both modes.
+
+Across all 1,014 boards, the grouped union also matched `ba28f27`
+byte for byte, including the order and starting vertices of all
+159,392 outlines and 38,172 holes.
+
+On 501 public boards, KiCad 10.0.9 and HyperDRC matched 11,505 findings,
+including 34 slivers. There were no missed or extra findings and no
+differences in severity in scope. KiCad's limits prevented comparison
+of 580 more findings. Reports remained incomplete on 50 fixtures and
+five demos. All 200 fixed and 313 saved seeds passed. Seven saved
+seeds needed KiCad reruns.
+
+## Copper sliver checks after the second change on 2027-01-01
+
+We compared the second change with `61c6fa0` on ub-5. We used the
+same Release build options, tools and public boards as in the first
+test below. All three input hashes matched the original budget.
+
+| Board | Instructions at `61c6fa0` | Instructions after | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 603,394,447 | 603,385,584 | −0.0015% | −17.30% |
+| vme-wren | 7,860,192,227 | 7,625,465,828 | −2.99% | +16.13% |
+| jetson-agx-thor-baseboard | 5,903,335,962 | 5,873,404,812 | −0.51% | −3.45% |
+
+**vme-wren still fails the 2% gate.** The count fell by 234,726,399
+instructions. It exceeds the limit of 6,697,723,455 by 927,742,373.
+The two changes together reduced the count by 13.41% from `3826c8b`.
+
+We timed the zone stage on the shared host. We ran each build ten
+times per thread count and reversed the order after each pair.
+With all checks on, the median fell from 459 to 440 ms with one
+thread and from 255 to 251 ms with eight threads. With only the
+sliver check on, it fell from 174 to 157 ms with one thread and
+from 179 to 161 ms with eight threads.
+
+The checker now tests a disc around a small copper item before it
+compares the edges of the item with the edges of a hole. During fill
+verification, it can also index a small hole as one box. The two
+functions below include calls from the sliver and width checks.
+
+| Function on vme-wren | Instructions at `61c6fa0` | Instructions after |
+|---|---:|---:|
+| `ActivePlane::inside_hole` | 225,167,655 | 84,548,610 |
+| `try_unfracture` | 399,853,344 | 308,057,226 |
+
+The sliver check used 1,812,399,813 instructions, including
+1,501,649,234 in `simplify_cached`. The cost of the two functions in
+the table is less than the remaining excess. A change to these two
+functions alone cannot bring the full check below the limit.
+
+We compared all 62 copper layers of the 13 demos with the full union.
+On RoyalBlue54L-Feather, the first change kept two vertices at a narrow
+tip that the full union removed. The second change sends possible
+exterior waists on the outer contour through the usual split test.
+All 90,284 outer contours now match in vertex order and coordinates
+after we sort the contours. All 36,767 holes match in shape and direction.
+One hole on video starts two vertices later. The sliver check uses
+only the outer contours. On vme-wren all 50,024 outer contours and
+22,079 holes match, including the first vertex of each ring.
+
+On the 487 fixtures, the two union methods agreed on all 1,159 layers
+that they could process. Seven layers remained unchecked. All demo
+layers ran. The reports still marked 50 fixtures and five demos
+incomplete. On vme-wren the reason was an ambiguous `fromTo()` path.
+
+KiCad 10.0.9 and HyperDRC matched 11,502 findings, including 33 copper
+slivers. There were no missed or extra findings and no differences in
+severity in scope. KiCad's limits prevented comparison of 580 more
+findings. All 200 fixed seeds and 313 saved seeds passed. Five saved
+seeds needed KiCad reruns. The 1,374 Linux reports matched `61c6fa0`.
+The demo reports also matched with one and eight threads in both modes.
+These comparisons exclude the run fields.
+
+## Copper sliver checks on 2027-01-01
+
+We restored the instruction budgets from `95afe2b` and kept the 2% limit.
+We compared the change with `3826c8b` on ub-5, Ubuntu 26.04 x86-64.
+Both Release builds used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0.
+We disabled outline fonts and used one thread, `--all-track-errors` and
+`--creepage-kicad`. All three input hashes matched the budget.
+The original budget used GCC 13.3.0, glibc 2.39 and Callgrind 3.22.0.
+
+| Board | Instructions before | Instructions after | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 603,389,852 | 603,394,447 | +0.0008% | −17.30% |
+| vme-wren | 8,806,053,269 | 7,860,192,227 | −10.74% | +19.70% |
+| jetson-agx-thor-baseboard | 6,024,994,195 | 5,903,335,962 | −2.02% | −2.96% |
+
+**vme-wren still fails the gate.** The limit is 6,697,723,455 instructions.
+The full check used 1,162,468,772 more. The count for `copper_slivers`,
+including its calls, fell from 2,991,229,611 to 2,046,705,324. Of the
+remaining count, 1,735,915,357 instructions went to `simplify_cached`.
+This includes checks of zone fills that the connection width check reuses.
+
+To measure that shared work, we ran a separate profile with
+`--skip copper_sliver`. The connection width check then used
+2,035,006,457 instructions, up from 1,563,759,413. The full board
+without slivers used 6,284,819,890 instructions. This left 412,903,565
+instructions for slivers under the limit. The measured cost of adding
+slivers was 1,575,372,337 instructions. The gate uses all checks.
+
+We also timed the zone stage on the shared host. We ran each build
+ten times per thread count and reversed the order after each pair.
+With all checks on, the median fell from 607 to 424 ms with one thread
+and from 339 to 231 ms with eight threads. With only `copper_sliver`
+on and one thread, the median fell from 349 to 165 ms.
+
+The sliver check now separates copper islands inside plane holes. It keeps
+the scan lines of all groups on a layer. Layers with identical fills and
+different text reuse the verified planes. Each layer with text still has
+its own union. On all 12 layers of vme-wren, the 50,024 outer contours
+matched the full union in HyperDRC. We sorted the contours for this test
+and compared all 899,759 vertices in order within each contour.
+
+With KiCad 10.0.9, the 487 fixtures and 13 demos matched 11,502 findings,
+including 33 copper slivers. There were no missed or extra findings and
+no severity differences in scope. KiCad stopped before we could compare
+580 more findings. HyperDRC marked 50 fixture reports and five demo reports
+incomplete. On vme-wren, the report identified an ambiguous `fromTo()`
+path. The sliver check ran on all 12 layers.
+The reports matched the parent with one and eight threads in
+both modes after removal of the run fields. All 200 fixed seeds and
+313 saved seeds passed. Eight seeds required KiCad reruns.
+
+## Car 5 polygon sweep on 2027-01-01
+
+We measured four Release builds on ub-5 with Ubuntu 26.04 x86-64,
+GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0. We disabled outline fonts
+and used one thread, `--all-track-errors` and `--creepage-kicad`.
+The three input hashes matched the instruction budgets.
+
+| Board | `0855b543` | `8e6858ac` | `5db15a75` | New instructions | Change from `0855b543` | Change from `5db15a75` | Change from budget |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| video | 599,407,602 | 600,704,580 | 600,717,157 | 600,717,401 | +0.219% | +244 instructions | -17.669% |
+| vme-wren | 8,851,999,378 | 8,980,045,864 | 8,981,079,736 | 8,786,639,981 | -0.738% | -2.165% | -1.447% |
+| jetson-agx-thor-baseboard | 5,965,252,505 | 6,079,415,934 | 6,080,935,814 | 5,927,367,216 | -0.635% | -2.525% | -2.568% |
+
+From `0855b543` to `5db15a75`, `fracture_cached` added 112.5 million instructions
+on Jetson and 118.5 million on vme-wren. The connection width check
+started to share scan lines across each net. In the full profiles,
+collecting and sorting heights in `layer_scanlines` added 67.9 million
+and 80.3 million instructions. The sweep in `ClipperBase::ExecuteInternal`
+added 44.4 million and 38.1 million. These counts include calls from
+each function. Video did not use this sweep.
+
+We kept all shared heights and delayed the sort until the first possible
+crossing. The sweep now reads the sorted local minima directly. It queues
+only edge tops. The queue held up to 41 distinct heights on Jetson and
+42 on vme-wren. We tested the change to a heap above 64 heights with
+up to 128 distinct heights.
+
+The normalized reports matched `5db15a75` on 461 fixtures and 13 demos
+in both the default and KiCad modes with one and eight threads. Union
+and simplification matched KiCad 10.0.9 in vertex order and coordinates
+on 7,483 net sets, 12 layers and 3,000 random sets. The 474 boards
+left 2,760 of 37,134 source lines untested. The limit stayed at 2,760.
+
+KiCad and HyperDRC matched 9,097 findings on the fixtures and 2,329
+on the demos. There were no missed findings, extra findings or severity
+differences in scope. KiCad stopped before we could compare 580 more
+findings. HyperDRC marked 51 fixture reports and five demo reports
+incomplete. All 200 fixed seeds and 262 saved seeds matched. Four
+saved seeds required KiCad reruns.
+
+## Car 5 third parity run on 2027-01-01
+
+We compared `8e6858ac` with the fixes on Ubuntu 26.04 x86-64. Both
+Release builds used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0.
+We disabled outline fonts and used one thread, `--all-track-errors`
+and `--creepage-kicad`. All three input hashes matched the budget.
+
+| Board | Parent instructions | After fixes | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 600,773,144 | 600,796,782 | +0.004% | -17.659% |
+| vme-wren | 8,979,968,454 | 8,981,031,879 | +0.012% | +0.734% |
+| jetson-agx-thor-baseboard | 6,079,592,629 | 6,080,102,007 | +0.008% | -0.057% |
+
+All three counts increased. Each stayed within the existing 2% limit.
+The 461 fixtures and 13 demos left 2,760 of 37,125 source lines
+untested with GCC 13.4.0. The previous limit was 2,763.
+
+KiCad 10.0.9 and HyperDRC matched 9,097 findings on the fixtures and
+2,329 on the demos. There were no missed findings, extra findings or
+severity differences in scope. KiCad stopped before we could compare
+580 more findings. HyperDRC marked 51 fixture reports and five demo
+reports incomplete. The report check matched 9,427 entries.
+
+We ran seeds 2027040100 through 2027045099 in five batches of 1,000.
+The parent had 4,952 direct matches, 38 matches after KiCad reruns and
+10 differences in 1,796.74 s. The final build had 4,961 direct matches
+and 39 matches after KiCad reruns in 1,784.78 s. Both runs used 12 jobs.
+
+An earlier silkscreen sample included 445 seeds in this range.
+We also ran 2027047574 through 2027048018. With those 445 seeds in
+place of the repeated ones, the parent had 10 differences. The final
+build had 4,959 direct matches and 41 matches after KiCad reruns.
+
+## Car 5 second parity run on 2027-01-01
+
+We compared `0855b543` with the fixes on Ubuntu 26.04 x86-64. Both
+Release builds used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0. We
+disabled outline fonts and used one thread, `--all-track-errors` and
+`--creepage-kicad`. All three input hashes matched the budget.
+
+| Board | Parent instructions | After fixes | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 599,408,405 | 600,696,133 | +0.215% | -17.672% |
+| vme-wren | 8,852,445,127 | 8,980,223,728 | +1.443% | +0.725% |
+| jetson-agx-thor-baseboard | 5,965,246,086 | 6,079,424,299 | +1.914% | -0.068% |
+
+The connection width check now collects scan lines across each net on
+a layer. A trial build also repeated the polygon union for every hole
+with a vertical left side at the bridge and more than one local top.
+That build took 8,287,593,349 instructions on Jetson. The final check
+repeats that union when the bridge ends at a pointed local top.
+All three boards stayed within the existing 2% limit.
+
+KiCad 10.0.9 and HyperDRC matched 9,061 findings on 451 fixtures
+and 2,329 on 13 demos. There were no missed findings, extra findings
+or severity differences in scope. KiCad stopped before we could compare
+580 more findings. Both builds marked the same 51 fixture reports and
+five demo reports incomplete. The report check matched 9,395 entries.
+The 464 boards left 2,763 of 37,053 source lines untested with GCC
+13.4.0. The previous limit was 2,769.
+
+## Car 5 parity fixes on 2027-01-01
+
+We measured the original Car 5 commit `e1f6e5bc` and the parity fixes
+on the same Ubuntu 26.04 x86-64 host. Both Release builds used GCC
+13.4.0, glibc 2.43 and Callgrind 3.26.0. We switched outline fonts off
+and used one thread, `--all-track-errors` and `--creepage-kicad`.
+The input hashes matched the budget on all three boards.
+
+| Board | Original instructions | After fixes | Change | Change from budget |
+|---|---:|---:|---:|---:|
+| video | 599,038,461 | 599,436,813 | +0.066% | -17.845% |
+| vme-wren | 8,851,263,251 | 8,851,992,479 | +0.008% | -0.714% |
+| jetson-agx-thor-baseboard | 5,961,969,950 | 5,965,835,232 | +0.065% | -1.935% |
+
+All three instruction counts increased. Each stayed below its budget.
+We kept the budgets and the 2% limit.
+
+## Copper text and surface checks with routing on 2027-01-01
+
+We compared the combined changes with `f46a21f7` on Ubuntu 26.04 x86-64.
+Both Release builds used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0.
+We switched outline fonts off. We used one thread, `--all-track-errors`
+and `--creepage-kicad`. All three input hashes matched the budget.
+
+| Board | Parent instructions | Combined instructions | Change | Budget | Change from budget |
+|---|---:|---:|---:|---:|---:|
+| video | 584,626,754 | 599,246,332 | +2.501% | 729,641,082 | -17.871% |
+| vme-wren | 6,230,885,400 | 8,851,681,916 | +42.061% | 8,915,611,326 | -0.717% |
+| jetson-agx-thor-baseboard | 5,974,846,741 | 5,961,774,587 | -0.219% | 6,083,579,883 | -2.002% |
+
+The sliver check now runs on all 12 copper layers of vme-wren.
+With `--skip copper_sliver`, the combined build used 6,257,134,228
+instructions. The check added 2,594,547,688 instructions.
+We kept the [budget from the previous measurement](#copper-text-silkscreen-and-solder-mask-on-2026-12-31)
+and the 2% limit.
+
+On the original `bore_routes` fixture, KiCad 10.0.9 reported 6.2837 mm
+or 6.2838 mm for the same arc. The matched length check sorts the pads
+by memory address. Each pad cuts the arc that the previous cut left.
+We added a 1 mm straight segment at J2. Only U2 now cuts the arc.
+KiCad reported 7.2837 mm in both pad orders and in 18 runs with different
+folder names or memory settings. The 14 findings stayed the same.
+
+KiCad 10.0.9 and HyperDRC matched 8,972 findings on 428 fixtures
+and 2,329 on 13 demos. We found no missed findings, extra findings
+or severity differences in scope. KiCad stopped before we could
+compare 580 more findings. The report check matched 9,309 entries.
+The 441 boards left 2,769 of 36,884 source lines untested with GCC
+13.4.0. The previous limit was 2,783.
+
 ## Three nightly parity fixes on 2027-01-01
 
 We compared the changes for seeds 104097207, 104099124 and 104099818
@@ -195,6 +698,81 @@ Median process CPU time (user plus system) rose from 50.961 to 51.555 ms
 (+1.17%). Median elapsed time in the report rose from 218.554 to 230.659 ms
 (+5.54%). Other builds and tests shared the machine. These measurements
 include scheduling and load effects.
+
+## Copper text, silkscreen and solder mask on 2026-12-31
+
+We ran Callgrind 3.26.0 on `ub-5` (Ubuntu 26.04 x86-64, glibc 2.43).
+All three Release builds used GCC 13.4.0 with outline fonts off. Each run
+used one checker thread, `--all-track-errors` and `--creepage-kicad`.
+The KiCad 10.0.9 input hashes matched the budget. The old counts used
+GCC 13.3.0, glibc 2.39 and Callgrind 3.22.0 on Ubuntu 24.04.
+
+| Board | Parent (`72b5ff0a`) | Before optimisation (`9b5c77fc`) | After optimisation | From parent | From before | From old budget |
+|---|---:|---:|---:|---:|---:|---:|
+| video | 587,297,318 | 612,545,817 | 606,917,748 | +3.341% | −0.919% | −16.820% |
+| vme-wren | 6,260,057,516 | 9,700,866,684 | 8,915,611,326 | +42.421% | −8.095% | +35.776% |
+| jetson-agx-thor-baseboard | 5,974,299,883 | 6,121,804,396 | 5,984,326,605 | +0.168% | −2.246% | −1.631% |
+
+We used `--skip` to omit five checks from the optimised build. We then
+enabled one more check in each run, in the order below. Each change includes
+the work that the check first requires. The three silk checks share work.
+Small changes include run variation. The negative change on vme-wren
+does not show a saving from that check.
+
+| Checks enabled | vme-wren instructions | Change | Jetson instructions | Change |
+|---|---:|---:|---:|---:|
+| All except the five below | 6,121,401,649 | — | 4,599,510,257 | — |
+| Add `solder_mask_bridge` | 6,272,198,145 | +150,796,496 | 4,650,418,355 | +50,908,098 |
+| Add `silk_overlap` | 6,321,102,185 | +48,904,040 | 4,728,006,101 | +77,587,746 |
+| Add `silk_edge_clearance` | 6,321,362,002 | +259,817 | 4,728,153,709 | +147,608 |
+| Add `silk_over_copper` | 6,321,030,774 | −331,228 | 4,728,418,279 | +264,570 |
+| Add `copper_sliver` | 8,915,611,326 | +2,594,580,552 | 5,984,326,605 | +1,255,908,326 |
+
+The parent skipped slivers on all 12 layers of vme-wren. Each layer has
+copper text. The text adds a box around the strokes. Its presence also
+requires a union of all copper on each layer. The labels differ between
+layers. In this revision the width check could reuse identical planes.
+It joined copper per net with different curve tolerances and local scan lines.
+
+An earlier run of `9b5c77fc` took 9,700,592,292 instructions with slivers
+and 6,380,397,865 without them. The difference was 3,320,194,427.
+In the new profile of that revision, `callgrind_annotate` attributed
+3,816,911,381 instructions to `copper_slivers`. This included
+3,707,819,325 in `layer_copper` and 95,475,619 in the tip search.
+The width check reused verified planes. Its count fell from 2,050,657,403
+on the parent to 1,552,793,536. This shared work explains why the cost of
+enabling slivers is smaller than the inclusive count.
+
+The checker now rejects disjoint diagonal spans before it walks a ring.
+Clipper2 can exclude 16 split subtrees with one bounds test. The checker
+also removes repeated scan heights before it sorts them and reuses circles
+when via and pad sizes alternate. On vme-wren the inclusive count for
+`layer_scanlines` fell from 179,348,600 to 100,190,325. The count for
+`circle_polygon` fell from 201,249,646 to 32,786,670. The full sliver
+check fell to 3,090,106,249. These counts overlap.
+
+Jetson already ran the sliver check on the parent. In `9b5c77fc` the silk
+and mask checks took 80,287,940 and 52,207,558 instructions. The changes
+to the polygon operations cut the sliver count from 1,659,612,157 to
+1,564,182,330. Both boards also use fewer conversions for grid searches
+and store the width search links with the vertices.
+
+At that time, only vme-wren exceeded the limit. With all four new silk
+and mask checks and no slivers it stayed below 6,566,395,545 instructions.
+The 12 layer unions took the full run above the 2% limit. That revision
+set the budget to the measured 8,915,611,326 instructions. We later
+[restored the original budget](#copper-sliver-checks-on-2027-01-01).
+
+KiCad 10.0.9 and HyperDRC matched 11,288 findings on 425 fixtures and
+13 demos. There were no missed findings, extras or severity differences
+in scope. KiCad's limits prevented comparison of 580 more findings.
+HyperDRC reported 387 boards as complete. Jetson still has mask text
+with variables and knockout text on the silkscreen. On vme-wren the
+path for `fromTo()` can change with the search order.
+The report check matched 9,297 entries. The cluster check matched 2,186
+clusters on split nets. We checked the 438 boards and 200 generated
+boards in both default and KiCad modes. All 1,276 reports agreed at
+one and eight threads after removal of the run fields.
 
 ## Text and physical clearances on 2026-12-31
 
@@ -576,9 +1154,22 @@ The full report for `backdrill` flags copper near machined holes in both
 models. Physical creepage also flags possible paths down bores on that board
 and on `creep_backdrill`. Only KiCad's model is compared with KiCad.
 
-The pinned MPS snapshot still needs a complete physical run against both
-references and measurements of elapsed time and peak memory on the two-core
-benchmark VM. The target is under 5 s.
+## Private creepage checks on 2027-01-01
+
+The [private job on 1d407de](https://github.com/lfarrand/hyperdrc/actions/runs/53146504391/job/164575957683)
+completed all four checks. Every custom rule applied. Both rows for the
+pinned snapshot agree with the sharded KiCad reference count of zero.
+
+| Snapshot | Model | Rules | Pairs | Searches | Findings | Creepage (s) | Run (s) | Peak (MB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Pinned | KiCad | 33 | 6,668 | 53,000 | 0 | 30.15 | 30.64 | 262 |
+| Pinned | Physical | 33 | 43,365 | 323,452 | 0 | 122.33 | 122.82 | 318 |
+| Live | KiCad | 31 | 6,673 | 53,060 | 0 | 32.76 | 33.29 | 282 |
+| Live | Physical | 31 | 43,365 | 323,452 | 0 | 114.93 | 115.47 | 333 |
+
+These measurements come from GitHub Actions. The raster lower-bound comparison
+and the two-core benchmark VM measurements remain open. The target on that VM
+is under 5 s.
 
 ## Physical creepage at a blocked corner on 2026-12-28
 
@@ -1987,6 +2578,12 @@ pairs that KiCad reported as clearances. The JSON field `clearances_after_short_
 lists their UUIDs. The comparison reads the pad number, type and footprint reference
 from the board. It checks the full pad description with the displayed net name.
 A missing identity or an ambiguous net name leaves the clearance unmatched. The test generates this board in a temporary directory.
+
+For a track and a copper text box, the comparison asks KiCad to confirm
+the short with a point on the original track. It accepts JSON distances
+in exponent form only when they represent whole nanometres. The CI test
+includes 210 contacts with 1 nm of overlap. A missing confirmation leaves
+the clearance unmatched.
 
 On each pull request the CI job compares 200 generated boards and then checks the seeds
 in `tools/parity_seeds.json`. The nightly job compares

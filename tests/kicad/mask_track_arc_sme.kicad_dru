@@ -1,0 +1,2 @@
+(version 1)
+(rule "big" (layer "B.Cu") (condition "A.Type == 'Track'") (constraint solder_mask_expansion (opt 1mm)))

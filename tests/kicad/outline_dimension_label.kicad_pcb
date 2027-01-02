@@ -1,0 +1,28 @@
+(kicad_pcb
+	(version 20241229)
+	(generator "hyperdrc-tests")
+	(generator_version "9.0")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(25 "Edge.Cuts" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+		(33 "B.Fab" user)
+	)
+	(setup
+		(pad_to_mask_clearance 0)
+	)
+	(net 0 "")
+	(dimension (type aligned) (layer "Edge.Cuts") (uuid "0c796955-e29a-55dc-aabf-2662d1a2e5cf") (pts (xy 5 5) (xy 8 5)) (height 1) (format (units 3) (units_format 1) (precision 4)) (style (thickness 0.1) (arrow_length 1) (text_position_mode 0) (extension_height 0.5) (extension_offset 0.5) (keep_text_aligned yes)) (gr_text "stale" (at 5 4) (layer "Edge.Cuts") (effects (font (size 1 1) (thickness 0.15)))))
+)

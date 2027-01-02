@@ -1,0 +1,3 @@
+(version 1)
+(rule all (constraint creepage (min 3mm)))
+(rule drawing (condition "A.Type == 'Graphic'") (constraint creepage (min 3.5mm)))

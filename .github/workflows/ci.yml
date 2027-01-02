@@ -346,6 +346,8 @@ jobs:
         run: python3 tests/kicad/check_severity.py --hyperdrc build/hyperdrc
       - name: Check the 199-short limit on 230 overlapping pad pairs
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_short_limit_on_overlapping_pads
+      - name: Check the 199-short limit on copper text boxes including 1 nm overlaps
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_short_limit_on_copper_text_boxes
       - name: Check complete reports on the arc fixtures
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py RunTests.test_arc_geometry
       - name: Check creepage with project tolerances of 0.001 mm and 0.05 mm
@@ -353,7 +355,7 @@ jobs:
       - name: Check seeded defects on a public board with both tools
         run: HD_BIN=build/hyperdrc python3 tests/python/test_tools.py SeededTests.test_public_defects
       - name: Check incomplete creepage with a clearance finding
-        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_graphic_creepage_with_clearance
+        run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_unread_text_creepage_with_clearance
       - name: Check net-tie pads joined by a footprint zone
         run: HD_BIN=build/hyperdrc python3 tests/python/test_parity_fuzz.py EndToEndTests.test_net_tie_zone
       - name: Randomised parity (200 fixed seeds)
@@ -532,9 +534,11 @@ jobs:
       - name: Compare (report only)
         continue-on-error: true
         run: python3 tools/private_summary.py compare >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+      # Explicit bash enables pipefail. Only the sanitised table reaches tee.
       - name: Creepage (report only)
         continue-on-error: true
-        run: python3 tools/private_summary.py creepage >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+        shell: bash
+        run: python3 tools/private_summary.py creepage 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Seeded defects (report only)
         if: hashFiles('mps/hyperdrc-defects.json') != ''
         continue-on-error: true

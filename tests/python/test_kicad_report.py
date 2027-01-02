@@ -101,6 +101,79 @@ class SchemaTests(unittest.TestCase):
 
 
 class CheckReportTests(unittest.TestCase):
+    def test_clipped_silk_text(self):
+        item = finding("silk_over_copper", (1,), "Clipped", "warning")
+        text = ("** Found 1 DRC violations **\n[silk_over_copper]: Clipped\n    Local override; warning\n"
+                "    @(1.0000 mm, 0.5000 mm): Track [N1] on F.Cu\n\n** Found 0 unconnected pads **")
+        check_report.check_silk_text(report(item), text)
+        for changed in ("", text.replace("warning", "error"), text.replace("0.5000", "0.5001")):
+            with self.assertRaises(ValueError):
+                check_report.check_silk_text(report(item), changed)
+        with self.assertRaises(RuntimeError):
+            bench.silk_text_report("hd", "b.kicad_pcb", lambda *a, **kw: subprocess.CompletedProcess([], 1))
+
+    def test_text_limits(self):
+        board = os.path.join(ROOT, "tests", "kicad", "text_copper.kicad_pcb")
+
+        def run(cmd, input, **kwargs):
+            self.assertIn("(gr_text", input)
+            known = "--baseline" in cmd
+            data = dict(counts={"clearance": 3}, removed={"clearance": 2},
+                        violations=[dict(type="clearance", known=known)])
+            with open(cmd[cmd.index("--report") + 1], "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            summary = "0 new violations, 3 known in the baseline" if known else "3 violations (clearance: 3)"
+            return subprocess.CompletedProcess(cmd, 3 if known else 2, summary, "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "limited.json")
+            reports = bench.limited_text_reports("hd", board, path, "baseline", run)
+            with self.assertRaises(RuntimeError):
+                bench.limited_text_reports("hd", board, path, "baseline", lambda *a, **kw: subprocess.CompletedProcess([], 1))
+        kicad = report(*[finding("clearance") for _ in range(3)])
+        check_report.check_limited_text(kicad, reports)
+        for key in ("counts", "removed", "violations"):
+            bad = copy.deepcopy(reports)
+            bad[0][0][key].clear()
+            with self.assertRaisesRegex(ValueError, "counts"):
+                check_report.check_limited_text(kicad, bad)
+        with self.assertRaisesRegex(ValueError, "summary"):
+            check_report.check_limited_text(kicad, [(reports[0][0], "")])
+        reports[1][0]["violations"][0]["known"] = False
+        with self.assertRaisesRegex(ValueError, "baseline"):
+            check_report.check_limited_text(kicad, reports)
+
+    def test_surface_types_and_severities(self):
+        def run(cmd, **kwargs):
+            self.assertIn("--only", cmd)
+            rows = results
+            if "--baseline" in cmd:
+                self.assertEqual(cmd[-1], "full.json")
+                rows = [dict(row, baselineState=state) for row in results] * copies
+            return subprocess.CompletedProcess(cmd, 2, json.dumps({"runs": [{"results": rows}]}))
+
+        results = [{"ruleId": "silk_overlap", "level": "warning"}]
+        kicad = report(finding("silk_overlap", severity="warning"), finding("track_width"))
+        state, copies = "unchanged", 1
+        check_report.check_surface("silk", "hd", kicad, "full.json", run)
+        for state, copies in [("new", 1), ("unchanged", 0)]:
+            with self.assertRaisesRegex(ValueError, "full report"):
+                check_report.check_surface("silk", "hd", kicad, "full.json", run)
+        results.append(results[0])
+        with self.assertRaises(ValueError):
+            check_report.check_surface("silk", "hd", kicad, "full.json", run)
+        with self.assertRaises(RuntimeError):
+            check_report.check_surface("silk", "hd", kicad, "full.json", lambda *a, **kw: subprocess.CompletedProcess([], 1, "", "bad"))
+
+    def test_table(self):
+        header = "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n"
+        row = '"r,x",N1,N2,3,3,-0.000000,F.Cu\n'
+        data = report(finding("creepage", text="Creepage violation (rule 'r,x' creepage 3 mm; actual 3 mm)"))
+        check_report.check_table(io.StringIO(header + row + "r,A,B,3,more than 4,more than 1,B.Cu\n"), data)
+        for bad in ["", header, header + row.replace("-", ""), header + row.replace("-0", "-1")]:
+            with self.assertRaises(ValueError):
+                check_report.check_table(io.StringIO(bad), data)
+
     def same(self, kicad, ours):
         return check_report.differences(report(*kicad), report(*ours))
 
@@ -108,6 +181,7 @@ class CheckReportTests(unittest.TestCase):
         f = finding()
         moved = dict(f, description="Clearance violation ( clearance 0.2000 mm; actual 0.1001 mm)")
         self.assertEqual(self.same([f], [moved]), (1, []))
+        self.assertTrue(check_report.differences(report(f), report(moved), exact=True)[1])
         # A pair can have one finding on each of two layers; an extra finding is bench.py's.
         self.assertEqual(self.same([f, f], [f, f, f]), (2, []))
         self.assertEqual(self.same([], [f]), (0, []))
@@ -172,6 +246,8 @@ class CheckReportTests(unittest.TestCase):
     def test_creepage_items_are_not_compared(self):
         a = finding("creepage", (1, 2), "Creepage violation (rule 'c' creepage 3.0000 mm; actual 1.0000 mm)")
         b = copy.deepcopy(a)
+        a["items"][0]["description"] = "PCB text box '[V]' on F.Cu"
+        b["items"][0]["description"] = "Segment [<no net>] on F.Cu"
         b["items"][0]["uuid"] = uuid(8)
         b["items"].reverse()
         self.assertEqual(self.same([a], [b]), (1, []))
@@ -217,6 +293,8 @@ class CheckReportTests(unittest.TestCase):
                 seen_cmd[:] = cmd
                 self.assertIn("--severity-all", cmd)
                 if ours is not None:
+                    with open(cmd[cmd.index("--creepage-table") + 1], "w", encoding="utf-8") as f:
+                        f.write("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n")
                     with open(cmd[cmd.index("--report") + 1], "w", encoding="utf-8") as f:
                         json.dump(ours, f)
                 return subprocess.CompletedProcess(cmd, code, "", "no board")

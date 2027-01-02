@@ -36,6 +36,8 @@ value, limit and gap, at the same place on the board. There is one exception. A 
 for two nets, and of two equal paths either one can be reported, so its items and place are not
 compared. The place of a finding of a cut track is not compared either: a width finding is at the
 middle of its track, and of two parallel tracks every point is a nearest point.
+A turn or reflection can select another point in two overlapping mask openings.
+Compare their items, gap and rule, and compare positions for separated openings.
 
 For these transformations the generator keeps arc gaps 2 micrometres from contact and
 the nominal clearance. At a tie, rounding a centre can change contact, which can also
@@ -164,7 +166,7 @@ POINTS = {"at", "start", "mid", "end", "center", "xy"}
 ITEMS = {"segment", "arc", "via", "footprint", "zone", "gr_line", "gr_rect", "gr_circle", "gr_arc",
          "gr_poly", "gr_curve", "gr_text", "gr_text_box", "dimension", "table", "barcode", "group"}
 IN_FOOTPRINT = {"layer", "uuid", "at", "property", "pad", "sheetname", "group", "attr", "net_tie_pad_groups",
-                "component_classes",
+                "component_classes", "solder_mask_margin",
                 "fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve", "fp_text", "fp_text_box"}
 FP_GRAPHICS = {"fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"}
 LEFT_RIGHT = {"top_left": "top_right", "top_right": "top_left", "bottom_left": "bottom_right", "bottom_right": "bottom_left"}
@@ -394,10 +396,11 @@ class Change:
     """A changed board: the case, where its points went (default: they stayed) and the uuids of new
     pieces with the uuid of the track each came from."""
 
-    def __init__(self, case, place=None, pieces=None, cut_nets=False):
+    def __init__(self, case, place=None, pieces=None, cut_nets=False, reordered=False):
         self.case, self.place, self.pieces = case, place or Placement(), pieces or {}
         self.placed = place is not None
         self.cut_nets = cut_nets
+        self.reordered = reordered
 
 
 TRANSFORMS = ["move", "turn", "mirror", "order", "shuffle", "cut", "cut-nets"]
@@ -413,9 +416,9 @@ def transform(case, name):
         c, pieces = cut(case, r, name == "cut")
         return Change(c, pieces=pieces, cut_nets=(name == "cut-nets")) if c else None
     if name == "order":
-        return Change(shuffled(case, r, ("segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve")))
+        return Change(shuffled(case, r, ("segment", "arc", "via", "gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve")), reordered=True)
     if name == "shuffle":
-        return Change(shuffled(case, r))
+        return Change(shuffled(case, r), reordered=True)
     place = {"move": lambda: Placement(r.randint(-LIMIT_NM, LIMIT_NM), r.randint(-LIMIT_NM, LIMIT_NM)),
              "turn": lambda: Placement(quarters=r.randint(1, 3)),
              "mirror": lambda: Placement(mirror=True)}[name]()
@@ -896,6 +899,24 @@ def compare(before, after, change):
     old, new = findings(before, {}, change.place, arcs), findings(after, change.pieces, arcs=arcs)
     cut_track = set(change.pieces.values())
     diffs, expected = [], 0
+    # KiCad stops at the first edge per silk item. A different insertion
+    # order can change that edge, the gap and the point of contact.
+    if change.reordered:
+        for key in list(old):
+            if key[0] != "silk_edge_clearance" or key in new:
+                continue
+            silk = {v["items"][1]["uuid"] for v in before["violations"] if v["type"] == key[0] and
+                    len(v["items"]) == 2 and tuple(sorted((i["uuid"], i["net"]) for i in v["items"])) == key[4]}
+            for other in new:
+                if other in old or other[:4] != key[:4] or len(new[other]) != len(old[key]):
+                    continue
+                if not any(v["items"][1]["uuid"] in silk for v in after["violations"] if v["type"] == key[0] and
+                           len(v["items"]) == 2 and tuple(sorted((i["uuid"], i["net"]) for i in v["items"])) == other[4]):
+                    continue
+                if sorted(v[1] for v in old[key]) == sorted(v[1] for v in new[other]):
+                    expected += len(old.pop(key))
+                    del new[other]
+                    break
     of_cut = lambda key: any(u in cut_track for u, _ in key[4])
     if cut_track:
         for side in (old, new):
@@ -932,6 +953,7 @@ def compare(before, after, change):
         has_curve = any(u in curves for u, _ in key[4])
         left = pair_off(*left, lambda x, y: same(x, y, tol, False) and (
             x[4] == 2 or (key[0] in COPPER and (x[2] < -VALUE_TOL_MM or has_graphic))
+            or (key[0] == "solder_mask_bridge" and (change.place.mirror or change.place.quarters) and x[2] <= 0 and y[2] <= 0)
             or (key[0] == EDGE and has_graphic)
             or (key[0] in COPPER and change.case is not None and not change.placed
                 and along_an_edge(x[3], y[3], {u for u, _ in key[4]}, change.case, include_segments=True))

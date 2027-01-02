@@ -11,6 +11,7 @@
 
 #include "copper_builder.hpp"
 #include "core_shape.hpp"
+#include "curve_utils.hpp"
 #include "graphic_outline.hpp"
 #include "kicad_arc.hpp"
 #include "kicad_int.hpp"
@@ -496,7 +497,18 @@ std::vector<Vec> flatten_bezier(Vec start, Vec control1, Vec control2, Vec end, 
 void GraphicOutline::arc(Vec start, Vec mid, Vec end, double error) {
     append_outline_point(points, start);
     const auto first = points.size() - 1;
-    append_outline_arc(points, start, mid, end, error);
+    // KiCad stores the chain vertices in the local frame before placement.
+    // The mask union uses those vertices even for a filled polygon.
+    using polyset::curve::point;
+    try {
+        for (auto p : polyset::arc_chain(point(start), point(mid), point(end), 0, polyset::curve::integer(error)))
+            append_outline_point(points, polyset::curve::vec(p));
+    } catch (const std::overflow_error&) {
+        // Keep the existing geometry for pair tests. The mask union must
+        // report this face as incomplete instead of using these vertices.
+        overflow = true;
+        append_outline_arc(points, start, mid, end, error);
+    }
     // SHAPE_LINE_CHAIN::Append keeps arc indices only for more than two points.
     const bool curved = points.size() > first + 2;
     if (curved) arcs.push_back({first, points.size() - first - 1, mid});
@@ -615,6 +627,7 @@ void place_graphic(GraphicGeom& g, Vec at, double angle) {
         auto outline = rect_chain(g.pts[0], g.pts[1], g.corner_radius, kDefaultMaxError);
         g.pts = std::move(outline.points);
         g.outline_arcs = std::move(outline.arcs);
+        g.outline_overflow = outline.overflow;
         g.shape = GraphicShape::Poly;
     }
     for (auto& arc : g.outline_arcs) arc.mid = place(arc.mid, g.arc_end_uncertain);

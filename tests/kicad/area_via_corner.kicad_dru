@@ -1,0 +1,2 @@
+(version 1)
+(rule inside (condition "A.enclosedByArea('fast')") (constraint disallow via))

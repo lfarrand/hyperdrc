@@ -11,7 +11,6 @@
 #define CLIPPER_ENGINE_H
 
 #include "clipper2/clipper.core.h"
-#include <queue>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -99,7 +98,9 @@ namespace Clipper2Lib {
 
 	// HyperDRC: conservative bounds in the same order as the splits.
 	struct SplitList : OutRecList {
+		static constexpr size_t block_size = 16;
 		std::vector<Rect64> subtree_bounds;
+		std::vector<Rect64> block_bounds;
 	};
 
 	//OutRec: contains a path in the clipping solution. Edges in the AEL will
@@ -199,8 +200,9 @@ namespace Clipper2Lib {
 #endif
 
 	typedef std::vector<HorzSegment> HorzSegmentList;
-	typedef std::unique_ptr<LocalMinima> LocalMinima_ptr;
-	typedef std::vector<LocalMinima_ptr> LocalMinimaList;
+	// HyperDRC: store LocalMinima by value to avoid one heap allocation per minimum.
+	// Active::local_min pointers are only taken after Reset() sorts minima_list_.
+	typedef std::vector<LocalMinima> LocalMinimaList;
 	typedef std::vector<IntersectNode> IntersectNodeList;
 
 	// ReuseableDataContainer64 ------------------------------------------------
@@ -241,14 +243,17 @@ namespace Clipper2Lib {
 		LocalMinimaList minima_list_;		//pointers in case of memory reallocs
 		LocalMinimaList::iterator current_locmin_iter_;
 		std::vector<Vertex*> vertex_lists_;
-		std::priority_queue<int64_t> scanline_list_;
+		std::vector<int64_t> scanline_list_;
+		bool scanline_heap_ = false;
 		ScanlineSource* extra_lines_ = nullptr;
 		IntersectNodeList intersect_nodes_;
         HorzSegmentList horz_seg_list_;
 		std::vector<HorzJoin> horz_join_list_;
-		// HyperDRC: one operation owns all its output nodes. Appending
-		// to a deque preserves the addresses in the linked rings.
+		// HyperDRC: one operation owns all its output nodes, records and edges.
+		// Deques preserve addresses without per-node heap allocations.
 		std::deque<OutPt> points_;
+		std::deque<OutRec> outrec_pool_;
+		std::deque<Active> edge_pool_;
 		OutPt* DuplicateOp(OutPt* op, bool insert_after);
 		void Reset();
 		inline void InsertScanline(int64_t y);
@@ -322,6 +327,101 @@ namespace Clipper2Lib {
 		void CleanUp();  // unlike Clear, CleanUp preserves added paths
 		void AddPath(const Path64& path, PathType polytype, bool is_open);
 		void AddPaths(const Paths64& paths, PathType polytype, bool is_open);
+	public:
+		// HyperDRC: add closed 32-bit coordinate rings directly without Paths64 copies
+		// or cross-member pointer arithmetic.
+		template <class Pt>
+		struct Path32View {
+			const Pt* pts;
+			size_t count;
+			bool reverse;
+		};
+	protected:
+		template <class Pt>
+		void AddClosedPaths32(const Path32View<Pt>* paths, size_t count, PathType polytype)
+		{
+			if (count == 0) return;
+			minima_list_sorted_ = false;
+			size_t total_vertex_count = 0;
+			for (size_t i = 0; i < count; ++i)
+				total_vertex_count += paths[i].count;
+			if (total_vertex_count == 0) return;
+
+			Vertex* allVertices = new Vertex[total_vertex_count], * v = allVertices;
+			for (size_t i = 0; i < count; ++i)
+			{
+				const auto& p = paths[i];
+				if (p.count == 0) continue;
+				Vertex* v0 = v, * curr_v = v, * prev_v = nullptr;
+				v->prev = nullptr;
+				int cnt = 0;
+				const Pt* pts = p.pts;
+				auto add_vertex = [&](const Pt& q) {
+					const Point64 pt(q.x, q.y);
+					if (prev_v)
+					{
+						if (prev_v->pt == pt) return;
+						prev_v->next = curr_v;
+					}
+					curr_v->prev = prev_v;
+					curr_v->pt = pt;
+					curr_v->flags = VertexFlags::Empty;
+					prev_v = curr_v++;
+					cnt++;
+				};
+				if (!p.reverse)
+				{
+					for (size_t k = 0; k < p.count; ++k) add_vertex(pts[k]);
+				}
+				else
+				{
+					for (size_t k = p.count; k-- > 0;) add_vertex(pts[k]);
+				}
+				if (!prev_v || !prev_v->prev) continue;
+				if (prev_v->pt == v0->pt)
+					prev_v = prev_v->prev;
+				prev_v->next = v0;
+				v0->prev = prev_v;
+				v = curr_v;
+				if (cnt <= 2) continue;
+
+				prev_v = v0->prev;
+				while (prev_v != v0 && prev_v->pt.y == v0->pt.y)
+					prev_v = prev_v->prev;
+				if (prev_v == v0)
+					continue;
+				bool going_up = prev_v->pt.y > v0->pt.y;
+				const bool going_up0 = going_up;
+				prev_v = v0;
+				curr_v = v0->next;
+				auto add_loc_min = [&](Vertex& vert) {
+					if ((VertexFlags::LocalMin & vert.flags) != VertexFlags::Empty) return;
+					vert.flags = (vert.flags | VertexFlags::LocalMin);
+					minima_list_.emplace_back(&vert, polytype, false);
+				};
+				while (curr_v != v0)
+				{
+					if (curr_v->pt.y > prev_v->pt.y && going_up)
+					{
+						prev_v->flags = (prev_v->flags | VertexFlags::LocalMax);
+						going_up = false;
+					}
+					else if (curr_v->pt.y < prev_v->pt.y && !going_up)
+					{
+						going_up = true;
+						add_loc_min(*prev_v);
+					}
+					prev_v = curr_v;
+					curr_v = curr_v->next;
+				}
+				if (going_up != going_up0)
+				{
+					if (going_up0) add_loc_min(*prev_v);
+					else prev_v->flags = prev_v->flags | VertexFlags::LocalMax;
+				}
+			}
+			vertex_lists_.emplace_back(allVertices);
+		}
 	public:
 		virtual ~ClipperBase();
 		// HyperDRC: sorted scan lines of the other components of this union.
@@ -531,6 +631,16 @@ namespace Clipper2Lib {
 		void AddClip(const Paths64& clips)
 		{
 			AddPaths(clips, PathType::Clip, false);
+		}
+		template <class Pt>
+		void AddSubject32(const Path32View<Pt>* paths, size_t count)
+		{
+			AddClosedPaths32(paths, count, PathType::Subject);
+		}
+		template <class Pt>
+		void AddClip32(const Path32View<Pt>* paths, size_t count)
+		{
+			AddClosedPaths32(paths, count, PathType::Clip);
 		}
 
 		bool Execute(ClipType clip_type,

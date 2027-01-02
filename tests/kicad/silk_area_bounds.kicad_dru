@@ -1,0 +1,3 @@
+(version 1)
+(rule "inside mask" (layer "F.Mask") (condition "A.enclosedByArea('window')")
+  (constraint silk_clearance (min 0.6mm)))

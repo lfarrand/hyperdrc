@@ -58,6 +58,7 @@ struct GraphicGeom {
     bool arc_reversed = false, legacy_arc = false;
     // A rotation tie can move the marker, or only the arc's copper.
     bool position_uncertain = false, arc_end_uncertain = false;
+    bool outline_overflow = false;  // the mask union needs KiCad integer vertices
     std::vector<OutlineArc> outline_arcs;
 };
 

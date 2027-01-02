@@ -53,6 +53,7 @@ std::string item_uuid(const Board& b, ItemRef r) {
         case ItemKind::Zone: return canonical_uuid(b.zones[at(r.index)].uuid);
         case ItemKind::Graphic: return canonical_uuid(b.graphic_item(at(r.index)).uuid);
         case ItemKind::Text: return canonical_uuid(b.text_item(at(r.index)).uuid);
+        case ItemKind::MaskGraphic: return canonical_uuid(b.mask_graphics[at(r.index)].uuid);
         case ItemKind::Disabled: return canonical_uuid(b.disabled_items[at(r.index)].uuid);
         case ItemKind::Outline: return canonical_uuid(b.outline[at(r.index)].uuid);
         case ItemKind::EdgeText: return canonical_uuid(b.edge_texts[at(r.index)].uuid);
@@ -131,7 +132,7 @@ Markers MarkerFinder::creepage(const Violation& v) const {
     // a tie in KiCad. Also rule out tracks that can block the direct path in
     // KiCad even when the physical model finds a straight path.
     auto either = [&](int n) { return n == x.net || n == y.net; };
-    // Graphics are checked for clearance but are still outside the creepage search.
+    // Another copper drawing can give a shorter path or a different witness.
     if (b_.incomplete_geometry || b_.unread_copper || !b_.graphics.empty()) return unknown;
     for (const Pad& p : b_.pads)
         if (p.attr == PadAttr::NPTH || (&p != &x && &p != &y && either(p.net))) return unknown;
@@ -700,6 +701,7 @@ P MarkerFinder::position(ItemRef r) const {
         case ItemKind::Pad: return to_p(b_.pads[at(r.index)].at);
         case ItemKind::Graphic: return to_p(graphic_position(b_.graphic_item(at(r.index)).geom));
         case ItemKind::Text: return to_p(b_.text_item(at(r.index)).at);
+        case ItemKind::MaskGraphic: return to_p(graphic_position(b_.mask_graphics[at(r.index)].geom));
         case ItemKind::Disabled: return to_p(b_.disabled_items[at(r.index)].at);
         case ItemKind::Outline: return to_p(b_.outline[at(r.index)].a);
         case ItemKind::EdgeText: return to_p(b_.edge_texts[at(r.index)].at);

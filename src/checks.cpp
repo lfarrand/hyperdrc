@@ -17,9 +17,9 @@ const std::vector<Check>& all_checks() {
     static const std::vector<Check> table = {
         {vt::kAnnular, kNetItems},
         {vt::kAssertion, kAll},
-        {vt::kClearance, kNetItems | kZoneFills},
-        {vt::kConnectionWidth, kNetItems | kZoneFills},
-        {vt::kEdgeClearance, kNetItems | kZoneFills | kOutline},
+        {vt::kClearance, kNetItems | kZoneFills | kText},
+        {vt::kConnectionWidth, kNetItems | kZoneFills | kText},
+        {vt::kEdgeClearance, kNetItems | kZoneFills | kOutline | kText},
         {vt::kCopperSliver, kNetItems | kZoneFills | kText},
         {vt::kCourtyardsOverlap, kNetItems | kCourtyards},
         {vt::kCreepage, kNetItems | kZoneFills | kOutline | kText},
@@ -36,7 +36,7 @@ const std::vector<Check>& all_checks() {
         {vt::kGenericError, kNetItems | kText},
         {vt::kGenericWarning, kNetItems | kText},
         // Not reported for a pair that has a copper finding: it needs what clearance needs.
-        {vt::kHoleClearance, kNetItems | kZoneFills},
+        {vt::kHoleClearance, kNetItems | kZoneFills | kText},
         {vt::kHoleToHole, kNetItems},
         {vt::kHolesColocated, kNetItems},
         {vt::kInvalidOutline, kAll},
@@ -59,8 +59,12 @@ const std::vector<Check>& all_checks() {
         {vt::kPadstackInvalid, kNetItems},
         {vt::kPthInCourtyard, kNetItems | kCourtyards},
         // A footprint zone fill can join pads in different net-tie groups.
-        {vt::kShorting, kNetItems},
+        {vt::kShorting, kNetItems | kText},
+        {vt::kSilkEdge, kAll},
+        {vt::kSilkMask, kAll},
+        {vt::kSilkOverlap, kAll},
         {vt::kSkew, kNetItems | kText},
+        {vt::kMaskBridge, kAll},
         {vt::kStarved, kNetItems | kText},
         {vt::kTextHeight, kNetItems | kText},
         {vt::kTextOnEdge, kNetItems | kOutline | kText},
@@ -138,6 +142,9 @@ Reads rule_reads(const RuleFile& f) {
         for (const auto& c : rule.constraints)
             if (c.disallow & (disallow::kTexts | disallow::kGraphics))
                 r |= reads::kDrawings | reads::kText | reads::kCopperGraphics | reads::kOutline;
+        for (const auto& k : rule.constraints)
+            if (k.type == Constraint::SolderMaskExpansion || k.type == Constraint::SilkClearance || k.type == Constraint::Assertion)
+                r |= reads::kMaskRuleGraphics;
         if (!rule.condition) continue;
         if (!rule.condition->path_calls.empty()) r |= reads::kNetItems | reads::kText;
         for (const auto& call : rule.condition->area_calls) {

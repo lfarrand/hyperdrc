@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Lee Farrand
 #include "hd/cli.hpp"
 #include "text_vars.hpp"
+#include "text.hpp"
+#include "text_strokes.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -25,6 +27,7 @@
 #include <sys/stat.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -56,7 +59,11 @@ Usage:
   hyperdrc --input - (--project FILE | --no-project) [--rules FILE] [options] < board
 
 Checks project tuning profiles for missing names, track width, pair gap and clearance.
-Checks tracks, arcs, vias, pads, copper graphics and zone fills against each other,
+Checks silkscreen overlap, edge clearance, mask openings and solder mask bridges.
+Silkscreen checks include axis-aligned stroke-font knockout labels.
+Uses custom silk and mask rules. Knockouts, missing glyphs and unsupported layouts
+or mask shapes can make the check incomplete.
+Checks tracks, arcs, vias, pads, copper graphics, stroke text and zone fills against each other,
 the board outline and rule areas (keepouts). Checks copper slivers (layer union including
 supported copper graphics), zone intersections (outlines on shared enabled layers) and
 minimum copper connection width (saved fills, tracks, vias and pads of the same net and layer).
@@ -72,12 +79,12 @@ set physical clearances or disallow text and graphics on selected layers.
 Checks the board outline for gaps, crossings and text, and checks footprint types and net-tie
 pad groups (enable footprint_type_mismatch in the project to check footprint types).
 The report marks the check incomplete for unread copper, missing glyphs when a positive
-minimum applies, unfilled zones, unknown items, scaled footprints, unchecked KiCad 11
-features, copper text or unsupported graphics on a sliver layer, unsupported custom pad
-curves or ambiguous rules at a connection neck, and zone pairs where a detail of 50 nm or
-less or a 1 nm shift at a self-crossing can change the result.
-Creepage omits graphics and text on copper layers and marks the
-check incomplete. Length and skew rules check each selected net or path in distance units.
+minimum applies, unfilled zones, unknown items, scaled footprints, unchecked KiCad 11 features,
+unsupported text or graphics on a sliver layer, unsupported custom pad curves or ambiguous
+rules at a connection neck, and zone pairs where a detail of 50 nm or less or a 1 nm shift
+at a self-crossing can change the result. Both creepage models use board graphics.
+The physical model also uses footprint drawings. Length and skew rules check each
+selected net or path in distance units.
 HyperDRC lists time limits as rules it cannot apply. The report also marks a check incomplete
 when changing the search order changes the answer to a fromTo() call that a rule evaluates,
 when track order changes a finding through a shared zone intersection,
@@ -174,6 +181,11 @@ Other options:
                             the insulating link across the tip counts.
   --pollution-degree 1|2|3  set X to 250, 1000 or 1500 micrometres (IEC 60664-1).
                             Use only one of these two physical model options.
+  --creepage-table FILE     write one CSV row per searched rule and net pair ("-" = stdout)
+                            Columns are rule, net_a, net_b, required_mm, distance_mm,
+                            margin_mm, layer. Out-of-range paths give lower bounds.
+                            A margin of -0.000000 still fails the rule. CSV rows end in LF.
+                            Use a separate output from --report. Both protect input files.
   --no-creepage             don't check creepage (its custom rules are then not applied)
   --font FACE=FILE          map outline font FACE to exact font FILE (repeatable;
                             requires a build with -DHD_OUTLINE_FONTS=ON)
@@ -259,7 +271,7 @@ std::optional<Format> format_named(const std::string& name) {
 }
 
 struct Options {
-    std::string input, report, project, custom_rules, baseline, netlist;
+    std::string input, report, project, custom_rules, baseline, netlist, creepage_table;
     std::optional<Format> format;  // not given: Json
     bool kicad_format() const { return format == Format::KicadJson || format == Format::KicadReport; }
     bool no_project = false;
@@ -353,6 +365,8 @@ std::optional<int> parse(const std::vector<std::string>& args, Options& o, std::
             if (!value(o.input)) return usage_error("--input needs a file");
         } else if (a == "--report") {
             if (!value(o.report)) return usage_error("--report needs a file");
+        } else if (a == "--creepage-table") {
+            if (!value(o.creepage_table) || o.creepage_table.empty()) return usage_error("--creepage-table needs a file");
         } else if (a == "--format") {
             if (!value(v) || !(o.format = format_named(v)))
                 return usage_error("--format needs json, sarif, kicad-json or kicad-report");
@@ -534,9 +548,37 @@ bool load_custom_rules(const fs::path& path, const std::string& text, const Boar
                         (file->errors.size() > 1 ? ", and " + std::to_string(file->errors.size() - 1) + " more" : std::string()) + ")");
         incomplete = true;  // what KiCad would make of it is unknown: fail closed
     } else {
+        std::uint16_t bad_silk_targets = b.unsupported_silk_targets;
+        for (const Text& t : b.texts) {
+            if ((t.hidden && t.kind != Text::Box) || t.layer < kTechLayer) continue;
+            const auto idx = static_cast<std::size_t>(t.layer - kTechLayer);
+            if (idx >= b.tech_layers.size()) continue;
+            const std::uint16_t bit = surface_layer_bit(b.tech_layers[idx].first);
+            if (!(bit & (surface_bit::kExtraTargets | surface_bit::kMargin | surface_bit::kEdgeCuts))) continue;
+            if (t.unsupported_silk_target || t.kind == Text::Dimension || t.kind == Text::Leader || t.kind == Text::Cell)
+                bad_silk_targets |= bit;
+        }
         std::size_t applied = 0, not_applied = 0, other = 0;
         for (const auto& r : file->rules) {
-            if (r.applied()) ++applied;
+            if (r.applied()) {
+                ++applied;
+                // Fail closed if a silk_clearance rule targets a non-copper layer
+                // that holds unsupported text, graphics or zones.
+                if (bad_silk_targets) {
+                    for (const auto& k : r.constraints) {
+                        if (k.type != Constraint::SilkClearance) continue;
+                        for (const auto& [layer, alias] : b.tech_layers) {
+                            if (!(surface_layer_bit(layer) & bad_silk_targets)) continue;
+                            if (!r.layers.any && !kicad_matches(r.layers.source, layer) &&
+                                (alias.empty() || !kicad_matches(r.layers.source, alias))) continue;
+                            notes.push_back("custom rule '" + r.name + "': silk overlap with unsupported items on " + layer +
+                                            " not fully checked");
+                            incomplete = true;
+                            break;
+                        }
+                    }
+                }
+            }
             else if (r.incomplete()) ++not_applied;
             else ++other;
         }
@@ -605,10 +647,118 @@ void write_kicad(std::ostream& os, const Options& o, const Board& b, const Rules
     os << text.str();
 }
 
-bool same_file(const std::string& a, const std::string& b) {
+std::FILE* open_exclusive(const fs::path& p) {
+#if defined(_WIN32)
+    return ::_wfopen(p.c_str(), L"wbx");
+#else
+    return std::fopen(p.c_str(), "wbx");
+#endif
+}
+
+bool same_link_entry(const fs::path& a, const fs::path& b) {
+#if !defined(_WIN32)
+    struct stat sa {}, sb {};
+    return ::lstat(a.c_str(), &sa) == 0 && ::lstat(b.c_str(), &sb) == 0 &&
+           sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#else
     std::error_code ec;
-    if (fs::exists(a, ec) && fs::exists(b, ec)) return fs::equivalent(a, b, ec);
-    return fs::weakly_canonical(a, ec) == fs::weakly_canonical(b, ec);
+    return fs::exists(a, ec) && !ec && fs::exists(b, ec) && !ec && fs::equivalent(a, b, ec) && !ec;
+#endif
+}
+
+bool is_missing_error(const std::error_code& ec) {
+    return ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory;
+}
+
+// Collect the normalized entry, every intermediate symlink, and the final target (bounded hops).
+// Throws on symlink loops or unexpected filesystem errors so checks fail closed.
+std::vector<fs::path> collect_chain(const fs::path& p) {
+    std::vector<fs::path> entries;
+    constexpr int kMaxHops = 40;
+    fs::path cur = p;
+    for (int hop = 0; hop <= kMaxHops; ++hop) {
+        auto strip_trailing = [](fs::path& path) {
+            while (!path.empty() && path.filename().empty() && path != path.root_path()) path = path.parent_path();
+        };
+        // Do not call lexically_normal() before resolving directory symlinks: alias/../f must follow alias first.
+        fs::path norm = fs::absolute(cur);
+        strip_trailing(norm);
+        const fs::path parent = norm.parent_path();
+        if (!parent.empty() && parent != norm) {
+            std::error_code ec;
+            const fs::path cparent = fs::weakly_canonical(parent, ec);
+            if (ec && ec != std::errc::not_a_directory) throw fs::filesystem_error("cannot check path", parent, ec);
+            if (!ec) {
+                norm = (cparent / norm.filename()).lexically_normal();
+                strip_trailing(norm);
+            }
+        }
+        entries.push_back(norm);
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(norm, ec);
+        if (ec) {
+            if (is_missing_error(ec)) return entries;
+            throw fs::filesystem_error("cannot check path", norm, ec);
+        }
+        if (!fs::is_symlink(st)) return entries;
+        if (hop == kMaxHops) throw std::runtime_error("cannot resolve symbolic link " + p.string());
+        const fs::path target = fs::read_symlink(norm);
+        cur = target.is_absolute() ? target : (norm.parent_path() / target);
+    }
+    return entries;
+}
+
+// Probe whether two missing paths in equivalent directories alias on this filesystem
+// (such as APFS Unicode case-folding or NFD/NFC normalization, or NTFS case-insensitivity).
+bool probe_same_missing(const fs::path& create_path, const fs::path& other_path) {
+    errno = 0;
+    std::FILE* f = open_exclusive(create_path);
+    if (!f) {
+        const int err = errno;
+        if (err == EACCES || err == EROFS || err == EPERM || err == ENOENT || err == ENOTDIR) return false;
+        throw std::runtime_error("cannot check output path " + create_path.string());
+    }
+    std::fclose(f);
+    struct Guard {
+        fs::path path;
+        ~Guard() {
+            std::error_code ec;
+            fs::remove(path, ec);
+        }
+    } guard{create_path};
+    std::error_code ec;
+    const fs::file_status ost = fs::symlink_status(other_path, ec);
+    if (is_missing_error(ec) || ost.type() == fs::file_type::not_found) return false;
+    if (ec) throw fs::filesystem_error("cannot check path", other_path, ec);
+    return same_link_entry(create_path, other_path) || fs::equivalent(create_path, other_path);
+}
+
+bool same_entry(const fs::path& a, const fs::path& b) {
+    if (a == b) return true;
+    std::error_code eca, ecb;
+    const fs::file_status sa = fs::symlink_status(a, eca);
+    const fs::file_status sb = fs::symlink_status(b, ecb);
+    const bool a_missing = is_missing_error(eca) || sa.type() == fs::file_type::not_found;
+    const bool b_missing = is_missing_error(ecb) || sb.type() == fs::file_type::not_found;
+    if (eca && !a_missing) throw fs::filesystem_error("cannot check path", a, eca);
+    if (ecb && !b_missing) throw fs::filesystem_error("cannot check path", b, ecb);
+    if (!a_missing && !b_missing) {
+        if (same_link_entry(a, b)) return true;
+        return fs::exists(a) && fs::exists(b) && fs::equivalent(a, b);
+    }
+    if (a_missing != b_missing) return false;
+    const fs::path pa = a.parent_path(), pb = b.parent_path();
+    if (pa.empty() || pb.empty() || !fs::exists(pa) || !fs::exists(pb) || !fs::equivalent(pa, pb)) return false;
+    return probe_same_missing(a, b);
+}
+
+// Stop before writing if a path cannot be checked. The CLI catches filesystem errors.
+bool same_file(const fs::path& a, const fs::path& b) {
+    const auto ca = collect_chain(a), cb = collect_chain(b);
+    for (const fs::path& pa : ca)
+        for (const fs::path& pb : cb)
+            if (same_entry(pa, pb)) return true;
+    return false;
 }
 
 class FileBuf : public std::streambuf {
@@ -704,9 +854,14 @@ int run_cli(const std::vector<std::string>& args, std::ostream& out, std::ostrea
 int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& out, std::ostream& err) {
     Options o;
     if (auto rc = parse(args, o, out, err)) return *rc;
-    // The files this run reads, or finds next to the board (a board on standard input has none).
+    if (o.report == "-" && o.creepage_table == "-") {
+        err << "hyperdrc: --report and --creepage-table cannot both write to stdout\n";
+        return kExitUsage;
+    }
+    // Protect the inputs and both outputs, including aliases of missing files.
     std::vector<std::string> inputs;
-    if (!o.report.empty() && o.report != "-") {
+    const auto file = [](const std::string& path) { return !path.empty() && path != "-"; };
+    if (file(o.report) || file(o.creepage_table)) {
         if (!o.from_stdin()) {
             inputs.push_back(o.input);
             inputs.push_back(project_for(o.input).string());
@@ -714,24 +869,29 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         }
         if (!o.project.empty()) inputs.push_back(o.project);
         if (!o.custom_rules.empty()) inputs.push_back(o.custom_rules);
-        for (const auto& f : inputs)
-            if (same_file(o.report, f)) {
-                err << "hyperdrc: --report must not name the input file, its project or its custom rules\n";
+        if (!o.netlist.empty()) inputs.push_back(o.netlist);
+        if (!o.baseline.empty()) inputs.push_back(o.baseline);
+        auto safe = [&](const char* flag, const std::string& dest) {
+            if (!file(dest)) return true;
+            for (const auto& path : inputs) {
+                if (!same_file(dest, path)) continue;
+                err << "hyperdrc: " << flag << " must not name ";
+                if (path == o.netlist) err << "the netlist\n";
+                else if (path == o.baseline) err << "the baseline: its new findings would be known in the next run\n";
+                else err << "the input file, its project or its custom rules\n";
+                return false;
+            }
+            return true;
+        };
+        try {
+            if (!safe("--report", o.report) || !safe("--creepage-table", o.creepage_table)) return kExitUsage;
+            if (file(o.report) && file(o.creepage_table) && same_file(o.creepage_table, o.report)) {
+                err << "hyperdrc: --creepage-table must not name the same file as --report\n";
                 return kExitUsage;
             }
-        if (!o.netlist.empty()) {
-            inputs.push_back(o.netlist);
-            if (same_file(o.report, o.netlist)) {
-                err << "hyperdrc: --report must not name the netlist\n";
-                return kExitUsage;
-            }
-        }
-        if (!o.baseline.empty()) {
-            inputs.push_back(o.baseline);
-            if (same_file(o.report, o.baseline)) {
-                err << "hyperdrc: --report must not name the baseline: its new findings would be known in the next run\n";
-                return kExitUsage;
-            }
+        } catch (const std::exception& e) {
+            err << "hyperdrc: " << e.what() << '\n';
+            return kExitError;
         }
 #ifdef HD_HAS_OUTLINE_FONTS
         if (o.fonts.enabled()) {
@@ -742,11 +902,14 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 // Only an existing file can be a font discovered by Fontconfig.
                 std::error_code ec;
                 const bool discover = !o.fonts.font_dirs.empty() || o.fonts.use_fontconfig;
-                if (std::any_of(inputs.begin() + first_font, inputs.end(),
-                                [&](const auto& path) { return same_file(o.report, path); }) ||
-                    (discover && fs::is_regular_file(o.report, ec) && OutlineFontRenderer(o.fonts).pool_contains_file(o.report))) {
-                    err << "hyperdrc: --report must not name an input font\n";
+                for (const auto& output : {o.report, o.creepage_table}) {
+                    if (!file(output)) continue;
+                    if (std::any_of(inputs.begin() + first_font, inputs.end(),
+                                [&](const auto& path) { return same_file(output, path); }) ||
+                    (discover && fs::is_regular_file(output, ec) && OutlineFontRenderer(o.fonts).pool_contains_file(output))) {
+                    err << "hyperdrc: " << (output == o.report ? "--report" : "--creepage-table") << " must not name an input font\n";
                     return kExitUsage;
+                    }
                 }
             } catch (const std::runtime_error& e) {
                 err << "hyperdrc: " << e.what() << "\n";
@@ -754,6 +917,9 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             }
         }
 #endif
+        // A unique temporary file must also avoid the other output and its symlink targets.
+        if (file(o.report)) inputs.push_back(o.report);
+        if (file(o.creepage_table)) inputs.push_back(o.creepage_table);
     }
     std::string reading = o.from_stdin() ? std::string("standard input") : o.input;
     try {
@@ -762,7 +928,9 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         const fs::path dru = o.custom_rules.empty() ? rules_for(o.input) : fs::path(o.custom_rules);
         std::error_code dru_ec;
         const bool custom_rules = !o.no_custom_rules && (!o.custom_rules.empty() || (!o.from_stdin() && fs::exists(dru, dru_ec)));
-        Reads what = o.checks.reads();
+        // Local mask margins always count. Mask and silk rules can need
+        // other graphics. Assertions also need their layer names.
+        Reads what = o.checks.reads() & ~reads::kMaskRuleGraphics;
         // Use the same text to select board items and to apply the rules.
         std::string rule_text;
         if (custom_rules) {
@@ -771,6 +939,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             what |= custom_reads(rule_text, what);
         }
         if (!o.netlist.empty() && what != reads::kAll) what |= reads::kNetItems;
+        what |= reads::kProjectText;
         const auto threads = static_cast<unsigned>(o.threads);
         Board b = o.from_stdin() ? load_board(in, &timing.stages, threads, what) : load_board(o.input, &timing.stages, threads, what);
         StageTimer read_rules(&timing.stages, Stage::ReadRules);
@@ -794,6 +963,37 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         }
         apply_overrides(o, rules);
         set_max_error(b, rules.max_error);
+        // A project variable can change the width of text on either face.
+        std::unique_ptr<OutlineFontRenderer> silk_fonts;
+        for (auto& t : b.texts) {
+            if (!t.pending_silk && !(t.unsupported_silk_target && t.kind == Text::Plain)) continue;
+            bool available = false;
+            if (t.outline && t.pending_silk && o.fonts.enabled()) {
+                if (!silk_fonts) silk_fonts = std::make_unique<OutlineFontRenderer>(o.fonts);
+                if (auto glyphs = silk_fonts->render_text(t)) {
+                    for (auto& glyph : *glyphs)
+                        for (auto& region : glyph) t.glyphs.push_back(std::move(region));
+                    available = true;
+                }
+            } else if (!t.outline && t.value.find("${") != t.value.npos) {
+                if (const auto shown = measured_text(t, b, rules)) {
+                    TextLayout style;
+                    style.angle = text_draw_angle(t);
+                    style.horizontal = t.horizontal == "Left" ? -1 : t.horizontal == "Right" ? 1 : 0;
+                    style.vertical = t.vertical == "Top" ? -1 : t.vertical == "Bottom" ? 1 : 0;
+                    style.spacing = t.line_spacing;
+                    available = stroke_text(t, *shown, style, true).empty();
+                }
+            }
+            if (t.pending_silk && !available) {
+                ++b.items_not_checked;
+                const auto& layer = b.tech_layers.at(static_cast<std::size_t>(t.layer - kTechLayer)).first;
+                b.notes.push_back(std::string(t.outline ? "outline font text" : "text with variables") + " on " + layer +
+                                  ": silkscreen clearance not fully checked (at line " + std::to_string(t.line) + ")");
+            }
+            if (available) t.unsupported_silk_target = false;
+            t.pending_silk = false;
+        }
         bool incomplete = o.selected && !o.checks.types(false).empty();
         if (custom_rules) {
             std::optional<std::string> expanded;
@@ -850,10 +1050,13 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         for (const auto& z : b.zones)
             if (!z.rule_area && !z.filled && z.layers) incomplete = true;
         if (b.items_not_checked) incomplete = true;
-        // Creepage runs over all the copper there is, and other copper bridges a path: with
-        // copper that it leaves out (graphics and text on copper layers) it isn't fully checked.
-        const std::size_t left_out = b.unread_copper + static_cast<std::size_t>(
-            std::count_if(b.graphics.begin(), b.graphics.end(), [](const CopperGraphic& g) { return g.layer >= 0; }));
+        // The other checks still omit outline fonts. Creepage can use verified
+        // board text boxes when every saved glyph has a single outline.
+        std::size_t left_out = b.unread_copper;
+        for (const Text& t : b.texts)
+            if (left_out && t.stroke_box_end && static_cast<std::size_t>(t.layer) < b.copper_layers.size() && !t.glyphs.empty() &&
+                std::all_of(t.glyphs.begin(), t.glyphs.end(), [](const auto& glyph) { return glyph.holes.empty(); }))
+                --left_out;
         if (o.checks.has(vt::kCreepage) && !o.no_creepage && rules.custom) {
             bool asked = false;
             for (const auto& rule : rules.custom->rules)
@@ -864,10 +1067,11 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             if (asked && left_out > 0) {
                 incomplete = true;
                 b.notes.push_back("creepage not fully checked: " + std::to_string(left_out) +
-                                  " graphics or text item(s) on copper layers are not in the creepage search, and a path can run through such copper");
+                                  " graphics or text item(s) on copper layers have unread geometry in the creepage search");
             }
         }
         DrcOptions dopt;
+        dopt.creepage_table = !o.creepage_table.empty();
         dopt.threads = o.threads;
         dopt.fonts = o.fonts;
         dopt.all_track_errors = o.all_track_errors;
@@ -908,6 +1112,19 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
         if (r.physical_unchecked) {
             incomplete = true;
             b.notes.push_back("physical clearance not fully checked: unsupported geometry on a selected layer");
+        }
+        if (r.silk_knockout_unchecked) {
+            incomplete = true;
+            b.notes.push_back("knockout text: silkscreen clearance not fully checked (polygon construction failed)");
+        }
+        if (r.mask_faces_unchecked) {
+            incomplete = true;
+            if (r.mask_faces_sampled)
+                b.notes.push_back("silk_over_copper not fully checked: the healed mask uses sampled arcs or uncertain custom pads on " +
+                                  std::to_string(r.mask_faces_sampled) + " face(s)");
+            if (const auto failed = r.mask_faces_unchecked - r.mask_faces_sampled)
+                b.notes.push_back("silk_over_copper not fully checked: could not construct the healed mask on " +
+                                  std::to_string(failed) + " face(s)");
         }
         if (r.text_thickness_unchecked) {
             incomplete = true;
@@ -1097,7 +1314,7 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
             timing.stages[Stage::Write] += secs;
             timing.total += secs;
         };
-        const bool summary = !o.quiet && o.report != "-";
+        const bool summary = !o.quiet && o.report != "-" && o.creepage_table != "-";
         if ((summary || o.kicad_format()) && r.exclusions_unconfirmed)
             err << "hyperdrc: warning: " << r.exclusions_unconfirmed
                 << " unconfirmed DRC exclusion(s). These findings retain their error or warning severity.\n";
@@ -1109,6 +1326,18 @@ int run_cli(const std::vector<std::string>& args, std::FILE* in, std::ostream& o
                 write_report(out);
             } else {
                 write_report_atomic(o.report, inputs, [&](std::ostream& f) { write_report(f); });
+            }
+        }
+        if (!o.creepage_table.empty()) {
+            auto write_table = [&](std::ostream& os) { write_creepage_table(os, b, r); };
+            if (o.creepage_table == "-") {
+                write_table(out);
+                if (!out.flush()) throw std::runtime_error("cannot write --creepage-table to stdout");
+            } else {
+                // Creating the report can introduce an alias, such as a Windows short name.
+                if (!o.report.empty() && o.report != "-" && same_file(o.creepage_table, o.report))
+                    throw std::runtime_error("--creepage-table must not name the same file as --report");
+                write_report_atomic(o.creepage_table, inputs, write_table);
             }
         }
         if (o.verbose) err << verbose_timing(timing);

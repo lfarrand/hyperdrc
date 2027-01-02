@@ -1,0 +1,2 @@
+(version 1)
+(rule "wide" (layer "User.1") (condition "A.Start_X > 21mm && A.Line_Width == 0.31mm") (constraint solder_mask_expansion (opt 1mm)))

@@ -434,3 +434,47 @@ TEST_CASE("fromTo separates equal tracks on different branches in the rule cache
     CHECK(count(result, vt::kClearance) == 1);
     CHECK(count(result, vt::kTrackWidth) == 1);
 }
+
+TEST_CASE("solder mask rules resolve opt and mask layers", "[constraints][mask]") {
+    struct MaskWorld : Nets {
+        MaskWorld() : Nets({"", "A"}, {{}, {}}) {}
+        bool enabled_layer_matches(std::string_view pat) const override {
+            return kicad_matches(pat, "F.Mask") || kicad_matches(pat, "B.Mask");
+        }
+        std::vector<std::string_view> layer_names(int l) const override {
+            if (l == kTechLayer) return {"F.Mask"};
+            if (l == kTechLayer + 1) return {"B.Mask"};
+            return {};
+        }
+    } w;
+    const std::vector<std::vector<std::string>> cu = {{"F.Cu"}, {"B.Cu"}};
+    const std::vector<std::pair<std::string, std::string>> other = {{"F.Mask", ""}, {"B.Mask", ""}};
+    Rules r = base_rules();
+    auto f = std::make_shared<RuleFile>(parse_rule_file(
+        "(version 1)\n"
+        "(rule r0 (layer \"F.Mask\") (constraint solder_mask_expansion (opt 0.25mm)))\n"
+        "(rule r1 (layer \"*.Mask\") (constraint solder_mask_expansion (min 0.05mm)))\n"
+        "(rule r2 (layer outer) (constraint solder_mask_expansion (opt 0.4mm)))\n",
+        cu, nullptr, {}, other));
+    REQUIRE(f->errors.empty());
+    ConstraintResolver cr(r, f.get(), w);
+    RuleItem pad;
+    pad.type = RuleItemType::Pad;
+    pad.connected = true;
+    pad.net = 1;
+    // F.Mask: r0 sets opt=0.25mm, r1 sets min=0.05mm leaving opt=0.25mm; r2 (outer) does not match.
+    Resolved fm = cr.resolve(Constraint::SolderMaskExpansion, pad, nullptr, kTechLayer);
+    CHECK(fm.rule == 1);
+    REQUIRE(fm.opt);
+    CHECK(*fm.opt == 250000);
+    CHECK(fm.min == 50000);
+    // B.Mask: only r1 matches -> no opt, rule=1.
+    Resolved bm = cr.resolve(Constraint::SolderMaskExpansion, pad, nullptr, kTechLayer + 1);
+    CHECK(bm.rule == 1);
+    CHECK_FALSE(bm.opt);
+    // F.Cu (0): only r2 (outer) matches -> opt=0.4mm, rule=2.
+    Resolved fc = cr.resolve(Constraint::SolderMaskExpansion, pad, nullptr, 0);
+    CHECK(fc.rule == 2);
+    REQUIRE(fc.opt);
+    CHECK(*fc.opt == 400000);
+}

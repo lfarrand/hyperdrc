@@ -12,6 +12,8 @@
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
+#include "hd/drc.hpp"
+#include "hd/dru.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;
@@ -654,7 +656,7 @@ TEST_CASE("footprints: placement, reference, attributes and overrides", "[board]
     REQUIRE(b.pads[1].clearance);
     CHECK(*b.pads[1].clearance == 150000);
     CHECK(b.pads[1].zone_connect == 0);
-    CHECK(has_note(b, "footprint text on copper layers not checked yet"));
+    CHECK_FALSE(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(has_note(b, "footprint arc in the pre-KiCad-6 format"));
     CHECK(has_note(b, "footprint graphic 'fp_curve' skipped"));
     CHECK_FALSE(has_note(b, "outline graphic 'fp_curve' skipped"));
@@ -840,7 +842,7 @@ TEST_CASE("drawing bounds skip malformed and quoted footprint heads on a board w
     const auto b = read_board(p.bare());
     REQUIRE(b.footprints.size() == 1);
     REQUIRE(b.drawing_bounds);
-    CHECK(b.drawing_bounds->minx == 9900000);
+    CHECK(b.drawing_bounds->minx == 9761875);  // The default Value extends beyond the line.
     CHECK(b.drawing_bounds->maxx == 11100000);
     CHECK(b.items_not_checked == 2);
 }
@@ -972,11 +974,12 @@ TEST_CASE("copper graphics and text that are not read are counted", "[board][rev
     CHECK(b.graphics.size() == 4);
     CHECK_FALSE(has_note(b, "graphics on copper layers"));
     // Board: 6 texts, 1 text box, 1 dimension. Footprint: 2 visible texts.
-    CHECK(b.unread_copper == 10);
-    CHECK(b.items_not_checked == 10);
-    CHECK(has_note(b, "text on copper layers not checked yet (7 times"));
+    CHECK(b.unread_copper == 1);
+    CHECK(b.copper_texts == 9);
+    CHECK(b.items_not_checked == 1);
+    CHECK_FALSE(has_note(b, "text on copper layers not checked yet"));
     CHECK(has_note(b, "dimensions on copper layers not checked yet (at line"));
-    CHECK(has_note(b, "footprint text on copper layers not checked yet"));
+    CHECK_FALSE(has_note(b, "footprint text on copper layers not checked yet"));
     CHECK(b.edges.empty());
     // None: nothing to say.
     Pcb q(false);
@@ -1416,11 +1419,76 @@ TEST_CASE("the simple footprint fields and the full tree give the same pads", "[
         CHECK(a.at.y == b.at.y);
         CHECK(a.angle == b.angle);
         CHECK(a.corner_ratio == b.corner_ratio);
+        CHECK(a.corner_ratio == (i == 0 ? 0.5 : 0.25));
         CHECK(a.copper.at(0).rratio == b.copper.at(0).rratio);
         CHECK(a.copper.at(0).kind == b.copper.at(0).kind);
         CHECK(a.copper.at(0).size.x == b.copper.at(0).size.x);
         CHECK(a.copper.at(0).size.y == b.copper.at(0).size.y);
     }
+}
+
+TEST_CASE("direct footprint lines keep the geometry, groups and layer order of the full tree", "[board][footprint]") {
+    const std::string fields = R"pcb("X" (at 3 4 33)
+        (fp_line (start 1 -2) (end 3 4) (stroke (width 0.15) (type solid))
+            (layer "F.SilkS") (uuid "FEED0000-0000-4000-8000-000000000001"))
+        (fp_line (start 1 -2) (end 3 4) (stroke (width 0.01) (type solid))
+            (layer "B.CrtYd") (uuid "feed0000-0000-4000-8000-000000000002"))
+        (fp_line (start 1 -2) (end 3 4) (stroke (width 1e-6) (type solid))
+            (layer "F.Fab") (uuid "12340000-0000-4000-8000-000000000001"))
+        (fp_line (start 0 0) (end 0 0) (stroke (width 0.2) (type solid)) (layer "Cmts.User") (uuid "other"))
+        (group "lines" (members "feed0000000040008000000000000001"))
+    )pcb";
+    auto read = [&](const std::string& kind) {
+        return read_board("(kicad_pcb (setup (pad_to_mask_clearance -0.1)) (" + kind + " " + fields + "))");
+    };
+    const auto direct = read("footprint"), tree = read("module");
+    CHECK(direct.notes == tree.notes);
+    CHECK(direct.tech_layers == tree.tech_layers);
+    CHECK(direct.shape_mask_margin == tree.shape_mask_margin);
+    REQUIRE(direct.surface.size() == 3);
+    REQUIRE(tree.surface.size() == direct.surface.size());
+    CHECK(groups_of(direct, direct.surface[0].group) == "lines");
+    CHECK(direct.surface[1].group == -1);
+    CHECK(direct.surface[2].group == -1);
+    auto same = [](const CopperGraphic& a, const CopperGraphic& b) {
+        CHECK(a.kind == b.kind);
+        CHECK(a.layer == b.layer);
+        CHECK(a.uuid == b.uuid);
+        CHECK(a.line == b.line);
+        CHECK(a.footprint == b.footprint);
+        CHECK(a.mask_margin == b.mask_margin);
+        CHECK(a.geom.width == b.geom.width);
+        REQUIRE(a.geom.pts.size() == 2);
+        REQUIRE(b.geom.pts.size() == 2);
+        for (std::size_t i = 0; i < 2; ++i) {
+            CHECK(a.geom.pts[i].x == b.geom.pts[i].x);
+            CHECK(a.geom.pts[i].y == b.geom.pts[i].y);
+        }
+        CHECK(a.copper.parts.size() == b.copper.parts.size());
+    };
+    for (std::size_t i = 0; i < 3; ++i) same(direct.surface[i], tree.surface[i]);
+    REQUIRE(direct.other_graphics.size() == 1);
+    REQUIRE(tree.other_graphics.size() == 1);
+    same(direct.other_graphics.front(), tree.other_graphics.front());
+    const auto& side = direct.footprints.at(0).courtyard[1];
+    REQUIRE(side.size() == 1);
+    CHECK(side[0].a.x == tree.footprints.at(0).courtyard[1].at(0).a.x);
+    CHECK(side[0].b.y == tree.footprints.at(0).courtyard[1].at(0).b.y);
+    CHECK(side[0].uuid == direct.surface[1].uuid);
+}
+
+TEST_CASE("footprint line exceptions still use the full reader", "[board][footprint]") {
+    auto read = [](const std::string& width, const std::string& id, const std::string& extra) {
+        return read_board("(kicad_pcb (footprint X (fp_line (start 0 0) (end 1 0) (stroke\n"
+                          "(width " + width + ") (type solid)) (layer \"F.SilkS\")\n(uuid \"" + id + "\")" + extra + ")))");
+    };
+    CHECK_THROWS_WITH(read("bad", "g", ""), ContainsSubstring("line 2: 'width' expected a number"));
+    CHECK_THROWS_WITH(read("0.1", "g\xff", ""), ContainsSubstring("line 3: invalid UTF-8"));
+    CHECK(read("0.1", "g\\x31", "").surface.at(0).uuid == "g1");
+    CHECK(read("0.1", "g", "(solder_mask_margin 0.3)").surface.at(0).mask_margin == 300000);
+    CHECK(read("0", "g", "").surface.at(0).geom.width == 100000);
+    CHECK(read_board("(kicad_pcb (footprint (fp_line (start 1 2) (end 3 4) (layer User.1))))", nullptr, 0,
+                     reads::kAll & ~reads::kMaskRuleGraphics).other_graphics.empty());
 }
 
 TEST_CASE("a bad simple field still gives the original error and line", "[board][footprint]") {
@@ -1810,7 +1878,7 @@ TEST_CASE("footprint line filter preserves source lines and copper", "[board][sc
     CHECK(read_board(extra + "))").graphics.size() == 1);
 }
 
-TEST_CASE("KiCad 11 clean board formats read with no errors and no notes", "[board][kicad11]") {
+TEST_CASE("KiCad 11 board formats preserve copper and flag unsupported silkscreen", "[board][kicad11]") {
     for (const char* ver : {"20251101", "20260410", "20260508", "20260512", "20260513", "20260616", "20260816",
                             "20260830", "20260831", "20261031"}) {
         INFO(ver);
@@ -1849,8 +1917,10 @@ TEST_CASE("KiCad 11 clean board formats read with no errors and no notes", "[boa
         p.raw("(net_chains)");
         const Board b = read_board(with_version(p.str(), ver));
         CHECK(b.version == ver);
-        CHECK(b.notes.empty());
-        CHECK(b.items_not_checked == 0);
+        CHECK(has_note(b, "fp_ellipse on F.SilkS"));
+        CHECK(has_note(b, "gr_ellipse on F.SilkS"));
+        CHECK(has_note(b, "gr_line on F.SilkS"));
+        CHECK(b.items_not_checked == 3);
         CHECK(b.unread_copper == 0);
         CHECK_FALSE(b.incomplete_geometry);
         REQUIRE(b.footprints.size() == 1);
@@ -2110,7 +2180,7 @@ TEST_CASE("KiCad 11 unchecked features fail closed with notes", "[board][kicad11
                 (fp_ellipse (center 0 0) (major_radius 1) (minor_radius 0.5) (layer "F.SilkS") (custom_property "k" "v"))
                 (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (custom_property "k" "v")))
         )X");
-        CHECK(b.items_not_checked == 16);
+        CHECK(b.items_not_checked == 18);  // 16 properties and two ellipses on silk
         CHECK(b.unread_copper == 0);
         CHECK(has_note(b, "custom properties not checked yet (16 times"));
     }
@@ -2216,7 +2286,9 @@ TEST_CASE("KiCad 11 corpus keeps each unchecked item when checks are selected", 
         CAPTURE(what);
         const auto b = load_board(board, nullptr, 8, what);
         CHECK(b.version == "20261031");
-        CHECK(b.items_not_checked == 9);
+        CHECK(b.items_not_checked == 11);
+        CHECK(has_note(b, "gr_ellipse_arc on F.SilkS"));
+        CHECK(has_note(b, "fp_ellipse on F.SilkS"));
         CHECK(b.unread_copper == 2);
         CHECK_FALSE(has_note(b, "unknown item kind"));
         for (const char* note : {"custom properties not checked yet (2 times", "ellipses on copper", "graphic line endings",
@@ -2328,9 +2400,12 @@ TEST_CASE("KiCad 11 generated tables check the layers of the table and its cells
                 return read_board(text, nullptr, 1, what);
             };
             CAPTURE(kind, what);
-            const Board clean = table("F.SilkS", "F.SilkS");
-            CHECK(clean.items_not_checked == 0);
-            CHECK(clean.notes.empty());
+            const Board silk = table("F.SilkS", "F.SilkS");
+            CHECK(silk.items_not_checked == 1);
+            CHECK(has_note(silk, "silkscreen clearance not fully checked"));
+            const Board mask = table("B.Mask", "F.Fab");
+            CHECK(mask.items_not_checked == 1);
+            CHECK(has_note(mask, "solder mask bridges not fully checked"));
             for (const std::string layer : {"In1.Cu", "Edge.Cuts", "F.Cu"}) {
                 for (bool cell : {false, true}) {
                     CAPTURE(layer, cell);
@@ -2390,6 +2465,194 @@ TEST_CASE("filtered reads stay monotonic with full reads on skipped items contai
             const Board part = read_board(text, nullptr, 1, what);
             CHECK(part.items_not_checked == full.items_not_checked);
             if (text != fill_case) CHECK(part.notes == full.notes);
+        }
+    }
+}
+
+TEST_CASE("fast-skipped KiCad 8/9 hidden footprint properties keep fields and line numbers", "[board][sexpr]") {
+    const std::string pcb =
+        "(kicad_pcb\n"
+        "\t(version 20241229)\n"
+        "\t(layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "\t(net 1 \"GND\")\n"
+        "\t(footprint \"R_0402\"\n"
+        "\t\t(layer \"F.Cu\")\n"
+        "\t\t(at 10 20)\n"
+        "\t\t(property \"Reference\" \"R1\"\n"
+        "\t\t\t(at 0 -1 0)\n"
+        "\t\t\t(unlocked yes)\n"
+        "\t\t\t(layer \"F.SilkS\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000001\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t\t(justify mirror)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"Value\" \"10k\"\n"
+        "\t\t\t(at 0 1 0)\n"
+        "\t\t\t(layer \"B.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"EscapedTag\" \"x\" (layer \"F.Fab\") (hide yes) (tag \"hello\\\\world0123456789\") (effects (font (size 1 1))))\n"
+        "\t\t(property \"LongTag\" \"y\" (layer \"F.Fab\") (hide yes) (tag \"01234567890123456789\") (effects (font (size 1 1))))\n"
+        "\t\t(property \"NoThick\" \"z\"\n"
+        "\t\t\t(at 0 3 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000003\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"LongKey_0123456789_abcdef\" \"LongVal_0123456789_abcdef\"\n"
+        "\t\t\t(at 0.1234567890123456 2.1234567890123456 0)\n"
+        "\t\t\t(layer \"B.SilkS\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000004\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t)\n"
+        "\t(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (polygon (pts (xy 150 250) (xy 160 250) (xy 160 260)))\n"
+        "\t\t(filled_polygon (layer \"F.Cu\") (pts (xy 153.558434 253.120535) (xy 154.558434 253.120535) (xy 154.558434 254.120535))))\n"
+        "\t(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 0))\n"
+        ")\n";
+    for (const Reads what : {reads::kAll, reads::kTracks | reads::kPads, reads::kAll | reads::kMaskRuleGraphics}) {
+        CAPTURE(what);
+        const Board b = read_board(pcb, nullptr, 1, what);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].reference == "R1");
+        CHECK(b.footprints[0].field("Value") == "10k");
+        CHECK(b.footprints[0].field("LongKey_0123456789_abcdef") == "LongVal_0123456789_abcdef");
+        CHECK(b.footprints[0].field("EscapedTag") == "x");
+        CHECK(b.footprints[0].field("LongTag") == "y");
+        CHECK(b.footprints[0].field("NoThick") == "z");
+        REQUIRE(b.tracks.size() == 1);
+        CHECK(b.tracks[0].line == 62);
+    }
+}
+
+TEST_CASE("non-canonical whitespace and escapes in hidden properties are never dropped", "[board][sexpr]") {
+    const std::string pcb =
+        "(kicad_pcb\n"
+        "\t(version 20241229)\n"
+        "\t(layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "\t(net 1 \"GND\")\n"
+        "\t(footprint \"R_0402\"\n"
+        "\t\t(layer \"F.Cu\")\n"
+        "\t\t(at 10 20)\n"
+        "\t\t( property \"Reference\" \"R1\"\n"
+        "\t\t\t(at 0 -1 0)\n"
+        "\t\t\t(layer \"F.SilkS\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000011\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t( property \"Value\" \"10k\"\n"
+        "\t\t\t(at 0 1 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000012\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(  property\t\"TabProp\"\n\"tab_val\"\n"
+        "\t\t\t(at 0 2 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000013\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"SpacedHide\" \"sh_val\"\n"
+        "\t\t\t(at 0 3 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t( hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000014\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"Escaped\" \"10\\\"k\"\n"
+        "\t\t\t(at 0 4 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000015\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t( fp_line\n"
+        "\t\t\t(start 0 0)\n"
+        "\t\t\t(end 1 0)\n"
+        "\t\t\t(stroke\n"
+        "\t\t\t\t(width 0.1)\n"
+        "\t\t\t\t(type solid)\n"
+        "\t\t\t)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000016\")\n"
+        "\t\t)\n"
+        "\t)\n"
+        ")\n";
+    const std::string dru_text =
+        "(version 1)\n"
+        "(rule no_10k\n"
+        "  (constraint disallow footprint)\n"
+        "  (condition \"A.getField('Value') == '10k'\"))\n";
+    for (const Reads what : {reads::kAll, reads::kTracks | reads::kPads, reads::kAll | reads::kMaskRuleGraphics}) {
+        CAPTURE(what);
+        Board b = read_board(pcb, nullptr, 1, what);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].reference == "R1");
+        CHECK(b.footprints[0].field("Value") == "10k");
+        CHECK(b.footprints[0].field("TabProp") == "tab_val");
+        CHECK(b.footprints[0].field("SpacedHide") == "sh_val");
+        CHECK(b.footprints[0].field("Escaped") == "10\"k");
+        if (what == reads::kAll) {
+            Rules rules;
+            rules.custom = std::make_shared<RuleFile>(parse_rule_file(dru_text, {{"F.Cu"}, {"B.Cu"}}));
+            REQUIRE(rules.custom->errors.empty());
+            const DrcResult rep = run_drc(b, rules);
+            int disallowed = 0;
+            for (const auto& v : rep.violations)
+                if (v.type == vt::kNotAllowed) ++disallowed;
+            CHECK(disallowed == 1);
         }
     }
 }

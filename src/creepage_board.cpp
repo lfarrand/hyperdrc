@@ -276,13 +276,13 @@ bool round_slot(const std::vector<Run>& runs, creep::Obstacle& slot) {
 }
 
 // The loop as KiCad's outline polygon has it (doConvertOutlineToPolygon), arcs chorded.
-std::vector<Vec> kicad_loop(const std::vector<Run>& runs, double max_error) {
+std::vector<Vec> kicad_loop(const std::vector<Run>& runs, double max_error, double join = kJoin) {
     std::vector<Vec> out{runs.front().a};
     for (const Run& r : runs) {
         if (r.arc) creep::kicad::arc_polyline(r.c, r.r, r.from, r.turn, r.b, max_error, out);
         else out.push_back(r.b);
     }
-    if (length(out.back() - out.front()) <= kJoin) out.pop_back();
+    if (length(out.back() - out.front()) <= join) out.pop_back();
     return out;
 }
 
@@ -511,8 +511,12 @@ void CreepBody::add_outline(std::vector<Vec> poly, std::size_t depth, std::vecto
     holes.emplace(holes.end() - 1);
 }
 
-CreepBody creep_body(const Board& b, double max_error, bool kicad_loops, bool physical_grooves) {
+CreepBody creep_body(const Board& b, double max_error, BodyOptions options) {
+    const auto [kicad_loops, physical_grooves, silk] = options;
     CreepBody body;
+    // BOARD::GetOutlinesChainingEpsilon joins gaps up to 10 um. Keep
+    // footprint cutouts when another contour has a gap in this range.
+    const double join = silk ? 10000 : kJoin;
     // Join the outline pieces into loops.
     const std::size_t n = b.edges.size();
     std::vector<bool> used(n, false);
@@ -574,7 +578,19 @@ CreepBody creep_body(const Board& b, double max_error, bool kicad_loops, bool ph
         bool closed = false;
         while (true) {
             const Vec end = l.runs.back().b;
-            if (l.runs.size() > 1 && length(end - start) <= kJoin) {
+            const double gap = length(end - start);
+            // KiCad processes a closed graphic whole. A tiny rectangle
+            // can come within the silk join tolerance after only two sides.
+            bool more_sides = false;
+            if (silk && l.runs.size() > 1 && gap > 0 && gap <= join) {
+                for (std::size_t j = i + 1; j < n; ++j)
+                    if (!used[j] && b.edges[j].item == item) {
+                        more_sides = true;
+                        break;
+                    }
+            }
+            if (l.runs.size() > 1 && gap <= join && !more_sides) {
+                if (gap > kJoin) body.wide_join = true;
                 closed = true;
                 break;
             }
@@ -582,19 +598,19 @@ CreepBody creep_body(const Board& b, double max_error, bool kicad_loops, bool ph
             bool rev = false;
             // A piece of the same graphic goes before all others: a rectangle or a polygon is a
             // loop of its own, also where another graphic has a corner at the same point.
-            double bd = 2 * kJoin + 1;
+            double bd = 2 * join + 1;
             for (std::size_t j = 0; j < n; ++j) {
                 if (used[j]) continue;
                 const EdgeSeg& f = b.edges[j];
                 if (f.curved && std::abs(f.geom.sweep) >= 2 * kPi - 1e-9) continue;
                 const Vec fa = f.curved ? f.geom.s : f.a, fb = f.curved ? f.geom.e : f.b;
-                const double after = f.item == item ? 0 : kJoin + 1;
-                if (const double d = length(fa - end); d <= kJoin && d + after <= bd) {
+                const double after = f.item == item ? 0 : join + 1;
+                if (const double d = length(fa - end); d <= join && d + after <= bd) {
                     bd = d + after;
                     best = j;
                     rev = false;
                 }
-                if (const double d = length(fb - end); d < kJoin && d + after < bd) {
+                if (const double d = length(fb - end); d < join && d + after < bd) {
                     bd = d + after;
                     best = j;
                     rev = true;
@@ -603,7 +619,9 @@ CreepBody creep_body(const Board& b, double max_error, bool kicad_loops, bool ph
             if (best == n) break;
             used[best] = true;
             item = b.edges[best].item;
+            const auto next = l.runs.size();
             append(b.edges[best], rev);
+            if (silk && next < l.runs.size() && length(l.runs[next].a - end) > kJoin) body.wide_join = true;
         }
         if (closed && l.runs.size() >= 2) loops.push_back(std::move(l));
         else body.open_pieces += static_cast<int>(l.runs.size());
@@ -739,7 +757,9 @@ CreepBody creep_body(const Board& b, double max_error, bool kicad_loops, bool ph
     for (std::size_t i = 0; i < nl; ++i) {
         if (!is_outer[i]) continue;
         Loop& l = loops[i];
-        if (l.circle) {
+        if (silk && (l.circle || l.has_arc)) {
+            fine[i] = l.circle ? creep::kicad::cutout_polygon(l.c, l.r, max_error) : kicad_loop(l.runs, max_error, join);
+        } else if (l.circle) {
             Run full;
             full.arc = true;
             full.c = l.c;
@@ -785,7 +805,9 @@ CreepBody creep_body(const Board& b, double max_error, bool kicad_loops, bool ph
             }
             body.groove_unchecked = "the minimum groove width cannot be checked on a curved outline or cutout";
         }
-        auto poly = chord_loop(l.runs, false, l.beziers);
+        // The edge provider searches the nearest point on BOARD::GetBoardPolygonOutlines.
+        // A chord can be farther than the hit tolerance from the original arc.
+        auto poly = silk && l.has_arc ? kicad_loop(l.runs, max_error, join) : chord_loop(l.runs, false, l.beziers);
         if (poly.size() < 3) continue;
         creep::Obstacle ob{{}, {}, 0, std::move(poly)};
         ob.beziers = std::move(l.beziers);
@@ -998,6 +1020,16 @@ std::size_t outline_around(const CreepBody& body, Vec p) {
         if (inside(o, p) || (body.outline_depth[i] > 0 && boundary_distance(o, p) <= 1e-3)) best = i;
     }
     return best;
+}
+
+creep::Piece kicad_arc_piece(const Board& b, ItemRef ref, const CoreShape& s) {
+    if (ref.kind == ItemKind::Track) {
+        const Track& t = b.tracks[static_cast<std::size_t>(ref.index)];
+        if (t.arc) return creep::kicad::arc_piece(s.arc, s.r, t.a, t.mid, t.b);
+    }
+    const Arc& a = s.arc;
+    const Vec mid = s.mid ? *s.mid : polar(a.c, a.r, a.a0 + a.sweep / 2);
+    return creep::kicad::arc_piece(a, s.r, s.mid ? s.a : a.s, mid, s.mid ? s.b : a.e);
 }
 
 void add_pieces(const CoreShape& s, int face, std::vector<creep::Piece>& out) {

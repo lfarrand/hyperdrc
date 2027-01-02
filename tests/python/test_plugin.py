@@ -162,7 +162,8 @@ class HelperTests(unittest.TestCase):
         report = self.action.run_check(os.environ["HD_BIN"], board, None)
         self.assertIs(report["ambiguous_paths"], True)
         self.assertIs(report["complete"], False)
-        self.assertEqual([v["rule"] for v in report["violations"]], ["fixed"])
+        self.assertCountEqual([(v["type"], v["rule"]) for v in report["violations"]],
+                              [("length_out_of_range", "fixed"), ("silk_over_copper", ""), ("silk_over_copper", "")])
         summary = self.action.summary(report)
         self.assertIn("The check is incomplete.", summary)
         self.assertIn("reached the search limit", summary)

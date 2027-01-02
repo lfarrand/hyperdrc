@@ -61,9 +61,10 @@ Items 1 to 20 (planned 2026-11-18):
   and nightly (`tools/parity_fuzz.py`).
 - **F. Creepage** (14, 15). Item 14 supplies the engine for both faces and the
   walls. Item 15 checks creepage in both models. The comparison uses KiCad's
-  model on the fixtures and random boards. The physical model still needs a
-  complete check on the pinned MPS board and measurements of time and peak
-  memory. See the [design notes](research/mps-switching-cell/README.md).
+  model on the fixtures and random boards. Both models completed the
+  [private checks](BENCHMARKS.md#private-creepage-checks-on-2027-01-01).
+  The raster comparison and two-core VM measurements remain open.
+  See the [design notes](research/mps-switching-cell/README.md).
 - **B. Speed** (4 to 6): per-item broad-phase margin (item 4) and a one-pass, wide-scanning
   reader (item 5); a reader that builds less (item 6). Targets, not measurements: the MPS board's
   check at 150 ms or less (557 ms before item 4), the Jetson board at 0.5 s or less end to end
@@ -77,14 +78,14 @@ Items 1 to 20 (planned 2026-11-18):
   graphics in the `mps-board` comparison summary.
   Item 11 is done. HyperDRC checks text height, mirroring and stroke thickness.
   The optional font build can generate glyphs from font files.
-  Item 12 covers copper text geometry.
+  Item 12 adds stroke text to the copper checks.
 - **E. Courtyards** (13, done). All five courtyard types and the
   `courtyard_clearance` custom rule matched KiCad 10.0.9 on the public boards,
   and `fuzz_courtyard` passed in CI on pull requests #60 and #61.
 - **G. The edit loop** (16, 17): incremental re-checking (`--watch`, `--serve`), the plugin on
   top of it, and a measured answer on KiCad's IPC API.
 - **H. The long tail** (18 to 20): Item 18 checks intersecting zones and copper
-  connection width. Silkscreen and solder mask bridges remain open.
+  connection width. Items 19 and 20 check silkscreen and solder mask bridges.
 
 See [the plan](PLAN.md) for the status of items 21 to 160.
 
@@ -131,9 +132,8 @@ See [the plan](PLAN.md) for the status of items 21 to 160.
   The [path selection on vme-wren](BENCHMARKS.md#path-selection-on-vme-wren)
   can cause one missed length finding.
 - **O. Polygon sets** (79 to 83). Lee approved [Clipper2](research/polygon-union/README.md)
-  on 2026-12-24. The copper sliver and connection width checks use the
-  [curve conversions](ARCHITECTURE.md#curves-for-polygon-sets). Item 20 must
-  also use these conversions for the solder mask check.
+  on 2026-12-24. The copper sliver, connection width and solder mask checks use the
+  [curve conversions](ARCHITECTURE.md#curves-for-polygon-sets).
 - **P. Item kinds of KiCad 9 and 10** (84 to 86, done). HyperDRC checks backdrills
   and post-machined layers, reports track ends off a via centre when enabled
   and notes item kinds the reader skips. See the [comparison and bore limits](BENCHMARKS.md#public-board-comparison-on-2026-12-28).
@@ -143,7 +143,8 @@ See [the plan](PLAN.md) for the status of items 21 to 160.
 - **R. Creepage, second round** (98 to 103, 121, 122, 126 and 127): KiCad's minimum groove width (item 98, done),
   the width in the physical model (item 99, done), the known limit at
   walls (item 100, done), KiCad's reported slot cases (item 101, done), creepage with copper
-  graphics and text, a creepage table for a design review, overlapping cutouts and faster
+  graphics and text and a creepage table for a design review (items 102 and 103, done),
+  overlapping cutouts and faster
   paths near rounded and filled edges (items 121 and 122, in progress).
   Items 126 and 127 are complete. The physical model separates the two faces of an
   unplated pad. Both models keep paths on a board inside a cutout.
@@ -203,7 +204,7 @@ Do not edit the table. Change `tools/kicad_types.json`, then run
 
 <!-- kicad-types:begin (made by tools/kicad_types.py --write; do not edit) -->
 
-KiCad 10.0.9 has 67 finding types: 60 checked, 4 planned, 3 out of scope.
+KiCad 10.0.9 has 67 finding types: 64 checked, 0 planned, 3 out of scope.
 
 | KiCad type | Status |
 |---|---|
@@ -254,10 +255,10 @@ KiCad 10.0.9 has 67 finding types: 60 checked, 4 planned, 3 out of scope.
 | `generic_warning` | checked |
 | `generic_error` | checked |
 | `copper_sliver` | checked |
-| `solder_mask_bridge` | item 20 |
-| `silk_over_copper` | item 19 |
-| `silk_edge_clearance` | item 19 |
-| `silk_overlap` | item 19 |
+| `solder_mask_bridge` | checked |
+| `silk_over_copper` | checked |
+| `silk_edge_clearance` | checked |
+| `silk_overlap` | checked |
 | `text_height` | checked |
 | `text_thickness` | checked (Stroke fonts, verified saved glyphs in board text boxes, and optional outline font files (-DHD_OUTLINE_FONTS=ON). A positive minimum with unresolved glyphs makes the check incomplete.) |
 | `length_out_of_range` | checked |

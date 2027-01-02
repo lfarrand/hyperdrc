@@ -46,20 +46,29 @@ Polygon::Polygon(std::vector<std::vector<Vec>> rings) : rings_(std::move(rings))
     for (const auto& ring : rings_)
         if (ring.size() > 1) count += ring.size();
     edges_.reserve(count);
+    double perimeter = 0;
     bool first = true;
     for (const auto& r : rings_) {
-        for (std::size_t i = 0; i < r.size(); ++i) {
-            const Vec& a = r[i];
-            const Vec& b = r[(i + 1) % r.size()];
-            if (r.size() > 1) edges_.push_back({a, b});
-            if (first) {
-                box_ = {a.x, a.y, a.x, a.y};
-                first = false;
-            }
+        const std::size_t m = r.size();
+        if (m == 0) continue;
+        if (first) {
+            box_ = {r[0].x, r[0].y, r[0].x, r[0].y};
+            first = false;
+        }
+        if (m == 1) { grow(box_, r[0]); continue; }
+        const Vec* const pts = r.data();
+        for (std::size_t i = 0; i + 1 < m; ++i) {
+            const Vec a = pts[i], b = pts[i + 1];
+            edges_.push_back({a, b});
+            perimeter += std::max(std::abs(b.x - a.x), std::abs(b.y - a.y));
             grow(box_, a);
         }
+        const Vec a = pts[m - 1], b = pts[0];
+        edges_.push_back({a, b});
+        perimeter += std::max(std::abs(b.x - a.x), std::abs(b.y - a.y));
+        grow(box_, a);
     }
-    if (edges_.size() > kIndexAbove) build_index();
+    if (edges_.size() > kIndexAbove) build_index(perimeter);
 }
 
 // PAD::buildEffectiveShape selects SHAPE_RECT after it turns and rounds the
@@ -74,14 +83,14 @@ bool Polygon::axis_rectangle() const {
 namespace {
 inline std::size_t grid_bin(double v, double origin, double inv_step, std::size_t limit) {
     const double d = (v - origin) * inv_step;
-    // The grids and bands are bounded. Clamp queries outside the polygon
-    // before converting the coordinate to a signed integer.
-    const auto last = static_cast<int>(limit - 1);
-    return static_cast<int>(std::min(std::max(0.0, d), static_cast<double>(last)));
+    if (!(d > 0.0)) return 0;
+    // Both axes and the bands have at most 4097 bins.
+    const auto last = static_cast<std::uint32_t>(limit - 1);
+    return d >= last ? last : static_cast<std::uint32_t>(d);
 }
 }  // namespace
 
-void Polygon::build_index() {
+void Polygon::build_index(double perimeter) {
     // An edge can occur in several cells or bands. If the table offsets
     // do not fit, leave the index empty and use the direct edge tests.
     const auto offsets = [](std::vector<std::uint32_t>& counts) {
@@ -95,8 +104,6 @@ void Polygon::build_index() {
     const double w = box_.maxx - box_.minx, h = box_.maxy - box_.miny;
     const double n = static_cast<double>(edges_.size());
     // About two edges per cell along the boundary: cell side ~ perimeter / n.
-    double perimeter = 0;
-    for (const auto& e : edges_) perimeter += std::max(std::abs(e.b.x - e.a.x), std::abs(e.b.y - e.a.y));
     ix->cell = std::max({perimeter / n * 2, std::max(w, h) / 4096, 1.0});
     ix->nx = static_cast<std::size_t>(std::floor(w / ix->cell)) + 1;
     ix->ny = static_cast<std::size_t>(std::floor(h / ix->cell)) + 1;
@@ -108,51 +115,68 @@ void Polygon::build_index() {
     ix->inv_cell = 1.0 / ix->cell;
     const std::size_t ncell = ix->nx * ix->ny;
     ix->cell_start.assign(ncell + 1, 0);
-    // Fine horizontal bands for point-in-polygon: ~8 edges per band, capped at 16384.
-    const std::size_t target_bands = std::clamp<std::size_t>(edges_.size() / 8, 16, 16384);
+    // Horizontal bands for point-in-polygon: ~32 edges per band, capped at 2048.
+    const std::size_t target_bands = std::clamp<std::size_t>(edges_.size() / 32, 16, 2048);
     ix->band = std::max(h / static_cast<double>(target_bands), 1.0);
     ix->nbands = static_cast<std::size_t>(std::floor(h / ix->band)) + 1;
     ix->inv_band = 1.0 / ix->band;
     ix->band_start.assign(ix->nbands + 1, 0);
 
     struct Span {
-        std::uint32_t x0, x1, y0, y1, b0, b1;
+        std::uint16_t x0, x1, y0, y1, b0, b1;
     };
     const auto spans = std::make_unique_for_overwrite<Span[]>(edges_.size());
+    const double minx = box_.minx, miny = box_.miny;
+    const double inv_cell = ix->inv_cell, inv_band = ix->inv_band;
+    const std::size_t nx = ix->nx;
+    const auto last_x = static_cast<std::uint16_t>(nx - 1);
+    const auto last_y = static_cast<std::uint16_t>(ix->ny - 1);
+    const auto last_b = static_cast<std::uint16_t>(ix->nbands - 1);
+    auto bin_in = [](double v, double origin, double inv_step, std::uint16_t last) -> std::uint16_t {
+        const double d = (v - origin) * inv_step;
+        if (!(d > 0.0)) return 0;
+        return d >= last ? last : static_cast<std::uint16_t>(d);
+    };
     std::size_t ei = 0;
     for (const auto& ring : rings_) {
         const std::size_t m = ring.size();
         if (m <= 1) continue;
-        auto gx = static_cast<std::uint32_t>(grid_bin(ring[0].x, box_.minx, ix->inv_cell, ix->nx));
-        auto gy = static_cast<std::uint32_t>(grid_bin(ring[0].y, box_.miny, ix->inv_cell, ix->ny));
-        auto gb = static_cast<std::uint32_t>(grid_bin(ring[0].y, box_.miny, ix->inv_band, ix->nbands));
-        const std::uint32_t first_gx = gx, first_gy = gy, first_gb = gb;
+        const Vec* const pts = ring.data();
+        auto gx = bin_in(pts[0].x, minx, inv_cell, last_x);
+        auto gy = bin_in(pts[0].y, miny, inv_cell, last_y);
+        auto gb = bin_in(pts[0].y, miny, inv_band, last_b);
+        const std::uint16_t first_gx = gx, first_gy = gy, first_gb = gb;
         for (std::size_t j = 0; j < m; ++j) {
             const bool last = (j + 1 == m);
-            const Vec& a = ring[j];
-            const Vec& b = last ? ring[0] : ring[j + 1];
-            const std::uint32_t ngx = last ? first_gx : static_cast<std::uint32_t>(grid_bin(b.x, box_.minx, ix->inv_cell, ix->nx));
-            const std::uint32_t ngy = last ? first_gy : static_cast<std::uint32_t>(grid_bin(b.y, box_.miny, ix->inv_cell, ix->ny));
-            const std::uint32_t ngb = last ? first_gb : static_cast<std::uint32_t>(grid_bin(b.y, box_.miny, ix->inv_band, ix->nbands));
+            const Vec& a = pts[j];
+            const Vec& b = last ? pts[0] : pts[j + 1];
+            const std::uint16_t ngx = last ? first_gx : bin_in(b.x, minx, inv_cell, last_x);
+            const std::uint16_t ngy = last ? first_gy : bin_in(b.y, miny, inv_cell, last_y);
+            const std::uint16_t ngb = last ? first_gb : bin_in(b.y, miny, inv_band, last_b);
             const auto [x0, x1] = std::minmax(gx, ngx);
             const auto [y0, y1] = std::minmax(gy, ngy);
-            std::uint32_t b0 = 1, b1 = 0;
+            std::uint16_t b0 = 1, b1 = 0;
             if (a.y != b.y) {
-                if (gb <= ngb) {
-                    b0 = gb;
-                    b1 = ngb;
+                if (gb == ngb) {
+                    b0 = b1 = gb;
+                    ++ix->band_start[gb + 1];
                 } else {
-                    b0 = ngb;
-                    b1 = gb;
+                    if (gb < ngb) {
+                        b0 = gb;
+                        b1 = ngb;
+                    } else {
+                        b0 = ngb;
+                        b1 = gb;
+                    }
+                    for (std::uint32_t bnd = b0; bnd <= b1; ++bnd) ++ix->band_start[bnd + 1];
                 }
-                for (std::uint32_t bnd = b0; bnd <= b1; ++bnd) ++ix->band_start[bnd + 1];
             }
             spans[ei++] = {x0, x1, y0, y1, b0, b1};
             if (x0 == x1 && y0 == y1) {
-                ++ix->cell_start[std::size_t{y0} * ix->nx + x0 + 1];
+                ++ix->cell_start[std::size_t{y0} * nx + x0 + 1];
             } else {
                 for (std::uint32_t y = y0; y <= y1; ++y) {
-                    const std::size_t row = std::size_t{y} * ix->nx;
+                    const std::size_t row = std::size_t{y} * nx;
                     for (std::uint32_t x = x0; x <= x1; ++x) ++ix->cell_start[row + x + 1];
                 }
             }
@@ -168,10 +192,10 @@ void Polygon::build_index() {
         const Span& s = spans[i];
         const auto idx = static_cast<std::uint32_t>(i);
         if (s.x0 == s.x1 && s.y0 == s.y1) {
-            ix->cell_edges[fill[std::size_t{s.y0} * ix->nx + s.x0]++] = idx;
+            ix->cell_edges[fill[std::size_t{s.y0} * nx + s.x0]++] = idx;
         } else {
             for (std::uint32_t y = s.y0; y <= s.y1; ++y) {
-                const std::size_t row = std::size_t{y} * ix->nx;
+                const std::size_t row = std::size_t{y} * nx;
                 for (std::uint32_t x = s.x0; x <= s.x1; ++x) ix->cell_edges[fill[row + x]++] = idx;
             }
         }
@@ -181,7 +205,11 @@ void Polygon::build_index() {
     for (std::size_t i = 0; i < edges_.size(); ++i) {
         const Span& s = spans[i];
         const auto idx = static_cast<std::uint32_t>(i);
-        for (std::uint32_t bnd = s.b0; bnd <= s.b1; ++bnd) ix->band_edges[fill[bnd]++] = idx;
+        if (s.b0 == s.b1) {
+            ix->band_edges[fill[s.b0]++] = idx;
+        } else {
+            for (std::uint32_t bnd = s.b0; bnd <= s.b1; ++bnd) ix->band_edges[fill[bnd]++] = idx;
+        }
     }
     index_ = std::move(ix);
 }
@@ -243,9 +271,15 @@ bool Polygon::contains(Vec p) const {
             return false;
         return cross(e.b - e.a, p - e.a) == 0;
     };
+    const double px_lo = p.x - 1.0, px_hi = p.x + 1.0;
     auto test = [&](const Edge& e) {
         // Most edges are fully above or below p: p isn't on them and its ray doesn't cross them.
         if ((e.a.y > p.y && e.b.y > p.y) || (e.a.y < p.y && e.b.y < p.y)) return false;
+        if (e.a.x < px_lo && e.b.x < px_lo) return false;
+        if (e.a.x > px_hi && e.b.x > px_hi) {
+            if ((e.a.y > p.y) != (e.b.y > p.y)) inside = !inside;
+            return false;
+        }
         if (on_edge(e)) return true;
         if ((e.a.y > p.y) != (e.b.y > p.y)) {
             double x = e.a.x + (p.y - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y);
@@ -307,18 +341,118 @@ Closest closest_segment_polygon(Vec a, Vec b, const Polygon& poly, double limit)
     if (poly.contains(a)) return overlap_at(a);
     Closest best = none();
     const BBox sbox = segment_box(a, b, 0);
-    thread_local std::vector<std::uint32_t> near;  // kept between calls: there are many
-    poly.edges_near(search_box(sbox, poly, limit), near);
-    for (std::uint32_t e : near) {
-        const Vec ea = poly.edge_a(e), eb = poly.edge_b(e);
-        if (best.dist < kNoLimit) {
-            const double d = best.dist;
-            if ((ea.x < sbox.minx - d && eb.x < sbox.minx - d) || (ea.x > sbox.maxx + d && eb.x > sbox.maxx + d) ||
-                (ea.y < sbox.miny - d && eb.y < sbox.miny - d) || (ea.y > sbox.maxy + d && eb.y > sbox.maxy + d))
-                continue;
+    const BBox q = search_box(sbox, poly, limit);
+    if (!q.overlaps(poly.box_)) return best;
+    const Vec ab = b - a;
+    const bool is_point = (a.x == b.x && a.y == b.y);
+    const double ab_len2 = is_point ? 0.0 : dot(ab, ab);
+    double best_tie_sq = kNoLimit;
+    std::uint32_t best_edge = UINT32_MAX;
+    BBox cur_box = q;
+    const auto proj = [](Vec p, Vec s, Vec ds, double len2) -> Vec {
+        if (len2 <= 0) return s;
+        const double t = std::clamp(dot(p - s, ds) / len2, 0.0, 1.0);
+        return s + ds * t;
+    };
+    const auto offer = [&](Vec pa, Vec pb, std::uint32_t edge_idx) {
+        const Vec dv = pa - pb;
+        const double sq = dot(dv, dv);
+        if (sq <= best_tie_sq) {
+            const double dist = std::sqrt(sq);
+            if (dist < best.dist) {
+                best = {dist, pa, pb};
+                best_edge = edge_idx;
+                if (dist == 0.0) {
+                    best_tie_sq = 0.0;
+                } else {
+                    const double next_d = std::nextafter(dist, kNoLimit);
+                    best_tie_sq = next_d * next_d;
+                }
+                const double pad = std::max(dist + 1.0, dist * (1.0 + 1e-12));
+                cur_box = {std::max(q.minx, sbox.minx - pad), std::max(q.miny, sbox.miny - pad),
+                           std::min(q.maxx, sbox.maxx + pad), std::min(q.maxy, sbox.maxy + pad)};
+                return true;
+            }
+            if (dist == best.dist && edge_idx < best_edge) {
+                best = {dist, pa, pb};
+                best_edge = edge_idx;
+            }
         }
-        keep_min(best, closest_segments(a, b, ea, eb));
-        if (best.dist == 0) break;
+        return false;
+    };
+    const auto consider = [&](const Polygon::Edge& edge, std::uint32_t edge_idx) -> bool {
+        if (best.dist == 0.0 && edge_idx >= best_edge) return false;
+        const Vec b0 = edge.a, b1 = edge.b;
+        if (!edge_overlaps(b0, b1, cur_box)) return false;
+        const Vec cd = b1 - b0;
+        if (is_point) {
+            const double cd_len2 = dot(cd, cd);
+            bool shrunk = offer(a, proj(a, b0, cd, cd_len2), edge_idx);
+            shrunk |= offer(a, b0, edge_idx);
+            shrunk |= offer(a, b1, edge_idx);
+            return shrunk;
+        }
+        const double c1 = cross(ab, b0 - a);
+        const double c2 = cross(ab, b1 - a);
+        if ((c1 > 0 && c2 < 0) || (c1 < 0 && c2 > 0)) {
+            const double c3 = cross(cd, a - b0);
+            const double c4 = cross(cd, b - b0);
+            if ((c3 > 0 && c4 < 0) || (c3 < 0 && c4 > 0)) {
+                const double t = cross(b0 - a, cd) / cross(ab, cd);
+                const Vec p = a + ab * t;
+                const bool was_pos = best.dist > 0.0;
+                best = {0.0, p, p};
+                best_tie_sq = 0.0;
+                best_edge = edge_idx;
+                cur_box = {std::max(q.minx, sbox.minx - 1.0), std::max(q.miny, sbox.miny - 1.0),
+                           std::min(q.maxx, sbox.maxx + 1.0), std::min(q.maxy, sbox.maxy + 1.0)};
+                return was_pos;
+            }
+        }
+        const double cd_len2 = dot(cd, cd);
+        bool shrunk = offer(a, proj(a, b0, cd, cd_len2), edge_idx);
+        shrunk |= offer(b, proj(b, b0, cd, cd_len2), edge_idx);
+        shrunk |= offer(proj(b0, a, ab, ab_len2), b0, edge_idx);
+        shrunk |= offer(proj(b1, a, ab, ab_len2), b1, edge_idx);
+        return shrunk;
+    };
+    if (!poly.index_) {
+        for (std::size_t i = 0; i < poly.edges_.size(); ++i) {
+            consider(poly.edges_[i], static_cast<std::uint32_t>(i));
+            if (best.dist == 0) break;
+        }
+        return best;
+    }
+    const auto& ix = *poly.index_;
+    std::size_t x0 = grid_bin(q.minx, poly.box_.minx, ix.inv_cell, ix.nx);
+    std::size_t x1 = grid_bin(q.maxx, poly.box_.minx, ix.inv_cell, ix.nx);
+    const std::size_t y0 = grid_bin(q.miny, poly.box_.miny, ix.inv_cell, ix.ny);
+    std::size_t y1 = grid_bin(q.maxy, poly.box_.miny, ix.inv_cell, ix.ny);
+    const Polygon::Edge* const edata = poly.edges_.data();
+    const std::uint32_t* const cedges = ix.cell_edges.data();
+    const std::uint32_t* const cstart = ix.cell_start.data();
+    if (x0 == x1 && y0 == y1) {
+        const std::size_t c = y0 * ix.nx + x0;
+        for (std::uint32_t k = cstart[c], ke = cstart[c + 1]; k < ke; ++k) {
+            const std::uint32_t e = cedges[k];
+            consider(edata[e], e);
+            if (best.dist == 0) break;
+        }
+        return best;
+    }
+    for (std::size_t y = y0; y <= y1; ++y) {
+        const std::size_t row = y * ix.nx;
+        for (std::size_t x = x0; x <= x1; ++x) {
+            const std::size_t c = row + x;
+            for (std::uint32_t k = cstart[c], ke = cstart[c + 1]; k < ke; ++k) {
+                const std::uint32_t e = cedges[k];
+                if (consider(edata[e], e)) {
+                    x0 = std::max(x0, grid_bin(cur_box.minx, poly.box_.minx, ix.inv_cell, ix.nx));
+                    x1 = std::min(x1, grid_bin(cur_box.maxx, poly.box_.minx, ix.inv_cell, ix.nx));
+                    y1 = std::min(y1, grid_bin(cur_box.maxy, poly.box_.miny, ix.inv_cell, ix.ny));
+                }
+            }
+        }
     }
     return best;
 }

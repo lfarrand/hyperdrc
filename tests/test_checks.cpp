@@ -213,7 +213,8 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
         REQUIRE(all.zones.size() == 3);
         REQUIRE(all.footprints.size() == 1);
         REQUIRE(all.footprints[0].courtyard[0].size() == 1);
-        REQUIRE(all.unread_copper == 3);
+        REQUIRE(all.unread_copper == 0);
+        REQUIRE(all.copper_texts == 3);
         REQUIRE(all.graphics.size() == 2);
         REQUIRE_FALSE(all.texts.empty());
         auto fills = [](const Board& b) {
@@ -235,7 +236,8 @@ TEST_CASE("the reader skips the item kinds that are not asked for", "[checks]") 
                 CHECK(b.edges.size() == count(reads::kOutline, all.edges.size()));
                 CHECK(b.zones.size() == count(reads::kZones | reads::kZoneFills, 3));
                 CHECK(fills(b) == count(reads::kZoneFills, 1));
-                CHECK(b.unread_copper == count(reads::kText, all.unread_copper));
+                CHECK(b.unread_copper == 0);
+                CHECK(b.copper_texts == count(reads::kText, all.copper_texts));
                 CHECK(b.texts.size() == count(reads::kText, all.texts.size()));
                 CHECK(b.graphics.size() == count(reads::kCopperGraphics, all.graphics.size()));
                 CHECK(b.copper_layers == all.copper_layers);
@@ -280,7 +282,7 @@ TEST_CASE("a quote inside a footprint graphic atom does not hide a later copper 
     const std::string text = p.str();
     const Board full = read_board(text);
     REQUIRE(full.graphics.size() == 2);
-    const Board partial = read_board(text, nullptr, 0, reads::kNetItems | reads::kZoneFills);
+    const Board partial = read_board(text, nullptr, 0, reads::kNetItems | reads::kZoneFills | reads::kText);
     CHECK(partial.graphics.size() == 2);
     DrcOptions o;
     o.threads = 1;
@@ -324,7 +326,16 @@ TEST_CASE("missing outline marker uses the displayed text including an empty mar
     CHECK(marker("${LAYER}").x == 14125000);
     CHECK(marker("${BOGUS}").x == 15791667);
     CHECK(marker("x${DRC_WARNING}").x == 12529762);
-    for (const auto* text : {"${WHEN}", "~{ABC}", "a^{2}", "a_{2}", "@{1+1}", "Ω"}) {
+    CHECK(marker("~{ABC}").x == 13553571);
+    CHECK(marker("~{ABC}").y == 14722583);
+    CHECK(marker("a^{2}").y == 14634950);
+    CHECK(marker("a_{2}").x == 12978333);
+    CHECK(marker("a_{2}").y == 14601750);
+    CHECK(marker("A\\nB").x == 12625000);
+    CHECK(marker("A\\nB").y == 15406722);
+    CHECK(marker("A\\n~{X}").y == 15406722);
+    CHECK(marker("~{}").y == 14224250);
+    for (const auto* text : {"${WHEN}", "~{ABC", "a^{b_{2}}", "@{1+1}", "Ω"}) {
         CAPTURE(text);
         marker(text, false);
     }
@@ -402,6 +413,19 @@ TEST_CASE("missing outline marker uses the dimension label and extension lines",
           (gr_text "0" (at 0 0) (layer "Edge.Cuts")))))");
     REQUIRE(fractional.edge_texts.size() == 1);
     CHECK(fractional.edge_texts.front().text == "0 mm");
+}
+
+TEST_CASE("the missing outline marker includes the aligned dimension label", "[checks][outline]") {
+    const auto board = load_board(fs::path(HD_TEST_KICAD) / "outline_dimension_label.kicad_pcb");
+    REQUIRE(board.texts.size() == 1);
+    CHECK(board.texts[0].value == "3.0000 mm");
+    const auto result = run_drc(board, Rules{});
+    CHECK(result.outline_not_checked.empty());
+    const auto it = std::find_if(result.violations.begin(), result.violations.end(),
+                                 [](const Violation& v) { return v.type == vt::kInvalidOutline; });
+    REQUIRE(it != result.violations.end());
+    CHECK(it->pos.x == 6500000);
+    CHECK(it->pos.y == 5275875);
 }
 
 TEST_CASE("missing outline marker bounds text boxes, tables, and interior dimensions", "[checks][outline]") {
@@ -510,7 +534,7 @@ TEST_CASE("cli: each type alone gives the findings of a full run", "[checks][cli
                                 "courtyards", "post_machining", "via_centre", "assertions", "disabled_layer",
                                 "outline_faults", "outline_none", "padstacks", "footprint_faults",
                                 "slivers", "connection_width", "zones_intersect",
-                                "text_variables", "physical", "disallow_drawings"})
+                                "text_variables", "physical", "disallow_drawings", "silk", "mask"})
         found.merge(same_alone(fs::path(HD_TEST_KICAD) / (std::string(fixture) + ".kicad_pcb"), {}));
     const fs::path sp_pcb = hd::test::write_tmp(
         "checks_parity.kicad_pcb",
@@ -627,7 +651,7 @@ TEST_CASE("cli: --only and --skip choose the checks", "[checks][cli]") {
     usage({"--only", ""}, "empty type");
     usage({"--only", "clearance,,creepage"}, "empty type");
     usage({"--only", "clearance,"}, "empty type");
-    usage({"--only", "silk_overlap"}, "--only: 'silk_overlap' is not a type that HyperDRC checks");
+    usage({"--only", "solder_mask_sliver"}, "--only: 'solder_mask_sliver' is not a type that HyperDRC checks");
     usage({"--skip", "Clearance"}, "microvia_drill_out_of_range");  // the message lists the types
     usage({"--only", "clearance", "--skip", "clearance"}, "leave no check to run");
     usage({"--only", "creepage", "--no-creepage"}, "leave no check to run");
@@ -658,7 +682,7 @@ TEST_CASE("cli: a selection leaves the rules of the other checks alone", "[check
     // clearance still applies.
     Pcb p;
     p.segment(0, 0, 10, 0, 0.2, "F.Cu", "GND").segment(0, 1, 10, 1, 0.2, "F.Cu", "+5V");
-    p.raw("(gr_text \"t\" (at 0 5) (layer \"F.Cu\") (uuid \"txt\"))");
+    p.raw("(gr_text \"t\" (at 0 5) (layer \"F.Cu\" knockout) (uuid \"txt\"))");
     auto in = hd::test::write_tmp("checks_rule.kicad_pcb", p.str());
     auto pro = hd::test::write_tmp("checks_rule.kicad_pro", hd::test::kIgnoreDanglingProject);
     auto dru = hd::test::write_tmp("checks_rule.kicad_dru", "(version 1)\n(rule r (constraint clearance (min 0.9mm)) (constraint creepage (min 0.5mm)))\n");

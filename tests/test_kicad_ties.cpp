@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <memory>
 #include <numbers>
 #include <string>
@@ -417,5 +418,19 @@ TEST_CASE("large arc searches use the track UUID and board clearance", "[drc][ki
             CHECK(shorts(7799998, r) == 1);
             CHECK(shorts(7799997, r) == 0);
         }
+    }
+}
+
+TEST_CASE("a ring in a net tie uses the adjusted distance and collision point", "[drc][ties]") {
+    auto rules = zero_rules();
+    rules.clearance = 150000;
+    const auto text = hd::test::read_file(std::filesystem::path(HD_TEST_KICAD) / "graphic_tie_ring.kicad_pcb");
+    const auto result = check(text, rules);
+    REQUIRE(count(result, vt::kClearance) == 1);
+    for (const auto& v : result.violations) {
+        if (v.type != vt::kClearance) continue;
+        CHECK(v.layer == 1);
+        CHECK(v.actual == 50931);
+        CHECK(v.required == 150000);
     }
 }

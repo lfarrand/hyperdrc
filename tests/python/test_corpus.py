@@ -371,9 +371,9 @@ class KiCadQATests(Tmp):
         md = corpus.summary_markdown(result)
         self.assertIn("`skew_out_of_range` 0", md)
         self.assertIn("`assertion_failure` 0", md)
-        self.assertIn("`solder_mask_bridge` unchecked", md)
-        self.assertNotIn("`solder_mask_bridge` 0", md)
-        self.assertIsNone(result["rows"][-1]["findings"]["solder_mask_bridge"]["in_scope"])
+        self.assertNotIn("`solder_mask_bridge` unchecked", md)
+        self.assertIn("`solder_mask_bridge` 0", md)
+        self.assertEqual(result["rows"][-1]["findings"]["solder_mask_bridge"]["in_scope"], 0)
 
     def test_intended_type_required(self):
         hit = {"type": "items_not_allowed", "severity": "error", "items": [{"uuid": UUID1}]}

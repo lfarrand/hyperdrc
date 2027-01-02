@@ -13,10 +13,10 @@
 #include <string_view>
 #include <vector>
 
-#if defined(__SSE2__) || defined(_M_X64)
+#if !defined(HD_NO_SIMD) && (defined(__SSE2__) || defined(_M_X64))
 #define HD_SCAN_SSE2 1
 #include <emmintrin.h>
-#elif (defined(__aarch64__) && !defined(__AARCH64EB__)) || defined(_M_ARM64)
+#elif !defined(HD_NO_SIMD) && ((defined(__aarch64__) && !defined(__AARCH64EB__)) || defined(_M_ARM64))
 #define HD_SCAN_NEON 1
 #include <arm_neon.h>
 #endif

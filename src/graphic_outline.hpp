@@ -12,6 +12,7 @@ struct GraphicOutline {
     std::vector<Vec> points;
     std::vector<OutlineArc> arcs;
     bool starts_with_arc = false;
+    bool overflow = false;
 
     void arc(Vec start, Vec mid, Vec end, double error = kOutlineArcError);
 };

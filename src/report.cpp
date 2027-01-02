@@ -153,8 +153,11 @@ ItemInfo info(const Board& b, const ItemRef& r, int checked = -1) {
             }
             break;
         }
-        case ItemKind::Graphic: {
-            const Drawing& g = b.graphic_item(static_cast<std::size_t>(r.index));
+        case ItemKind::Graphic:
+        case ItemKind::MaskGraphic: {
+            const Drawing& g =
+                r.kind == ItemKind::Graphic ? b.graphic_item(static_cast<std::size_t>(r.index))
+                                            : b.mask_graphics[static_cast<std::size_t>(r.index)];
             std::string label = g.kind == "barcode" ? "barcode" : "graphic";
             if (const auto* fp = b.footprint_at(g.footprint)) {
                 label = (fp->reference.empty() ? std::string("?") : fp->reference) + " graphic " + g.kind;
@@ -411,6 +414,9 @@ std::string describe(const Board& b, const Violation& v) {
     else if (v.type == vt::kZonesIntersect) s << "zones of one net with the same priority overlap or touch";
     else if (v.type == vt::kUnresolved) s << "unresolved text variable";
     else if (v.type == vt::kGenericWarning || v.type == vt::kGenericError) s << v.message;
+    else if (v.required == 0 && (v.type == vt::kSilkOverlap || v.type == vt::kSilkMask || v.type == vt::kSilkEdge))
+        s << "silkscreen overlaps";
+    else if (v.type == vt::kMaskBridge) s << "solder mask opening bridges items on different nets";
     else if (v.type == vt::kMirroredFront) s << "mirrored text";
     else if (v.type == vt::kNonmirroredBack) s << "text is not mirrored";
     else if (v.type == vt::kTextThickness && !v.items.empty() && v.items.front().kind == ItemKind::Text &&
@@ -533,7 +539,9 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"net_lengths_unchecked\": " << r.net_lengths_unchecked
        << ", \"pair_gaps_unchecked\": " << r.pair_gaps_unchecked
        << ", \"pair_lengths_unchecked\": " << r.pair_lengths_unchecked
-       << ", \"texts\": " << b.texts.size() << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked;
+       << ", \"mask_faces_unchecked\": " << r.mask_faces_unchecked
+       << ", \"texts\": " << std::count_if(b.texts.begin(), b.texts.end(), [](const Text& t) { return !t.hidden; })
+ << ", \"text_thickness_unchecked\": " << r.text_thickness_unchecked;
     if (!r.text_thickness_unchecked_uuids.empty()) {
         os << ", \"text_thickness_unchecked_uuids\": [";
         for (std::size_t i = 0; i < r.text_thickness_unchecked_uuids.size(); ++i)
@@ -559,6 +567,7 @@ void write_report(std::ostream& os, const Board& b, const Rules& rules, const Dr
        << ", \"courtyards_not_checked\": " << r.courtyards_unchecked
        << ", \"creepage_pairs\": " << r.creepage_pairs << ", \"creepage_searches\": " << r.creepage_searches << "},\n";
     os << "  \"rules\": {\"clearance\": " << mm(rules.clearance) << ", \"min_clearance\": " << mm(rules.min_clearance)
+       << ", \"min_silk_clearance\": " << mm(rules.silk_clearance)
        << ", \"min_text_height\": " << mm(rules.min_text_height) << ", \"min_text_thickness\": " << mm(rules.min_text_thickness)
        << ", \"min_connection\": " << mm(rules.min_connection)
        << ", \"min_track_width\": " << mm(rules.min_track_width) << ", \"min_via_diameter\": " << mm(rules.min_via_diameter)
@@ -850,6 +859,44 @@ void write_sarif(std::ostream& os, const Board& b, const Rules& rules, const Drc
         os << "}}";
     }
     os << (r.violations.empty() ? "" : "\n  ") << "]\n  }]\n}\n";
+}
+
+namespace {
+std::string csv_field(const std::string& s) {
+    bool quote = false;
+    for (char c : s)
+        if (c == ',' || c == '"' || c == '\n' || c == '\r') {
+            quote = true;
+            break;
+        }
+    if (!quote) return s;
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"') out += "\"\"";
+        else out += c;
+    }
+    return out + "\"";
+}
+}  // namespace
+
+void write_creepage_table(std::ostream& os, const Board& b, const DrcResult& r) {
+    auto net = [&](int n) -> const std::string& {
+        static const std::string empty;
+        return n >= 0 && static_cast<std::size_t>(n) < b.nets.size() ? b.nets[static_cast<std::size_t>(n)] : empty;
+    };
+    os << "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n";
+    for (const CreepageRow& row : r.creepage_table) {
+        os << csv_field(row.rule_name) << ',' << csv_field(net(row.net_a)) << ',' << csv_field(net(row.net_b)) << ','
+           << mm(row.required) << ',';
+        if (row.found) {
+            // A shortfall can round to zero. Keep its sign even when mm() would drop it.
+            const double margin = row.distance - row.required;
+            os << mm(row.distance) << ',' << (margin < 0 ? "-" : "") << mm(std::abs(margin)) << ',';
+        } else {
+            os << "more than " << mm(row.limit) << ",more than " << mm(row.limit - row.required) << ',';
+        }
+        os << csv_field(layer_name(b, row.layer)) << '\n';
+    }
 }
 
 }  // namespace hd

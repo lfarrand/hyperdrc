@@ -91,26 +91,51 @@ public:
     }
 
     std::size_t cells() const { return nx_ * ny_; }
+    std::size_t cell_count(const BBox& box) const {
+        if (ids_.empty() || !box.overlaps(all_)) return 0;
+        return (ix(box.maxx) - ix(box.minx) + 1) * (iy(box.maxy) - iy(box.miny) + 1);
+    }
 
     // Every pair of items whose boxes overlap, once.
     template <class F>
     void pairs(std::size_t begin, std::size_t end, F&& f) const {
-        for (std::size_t c = begin; c < end; ++c)
-            for (std::size_t a = start_[c]; a < start_[c + 1]; ++a)
-                for (std::size_t b = a + 1; b < start_[c + 1]; ++b) {
-                    const std::uint32_t i = ids_[a], j = ids_[b];
-                    if (meet_in(c, (*items_)[i].box, (*items_)[j].box)) f(std::min(i, j), std::max(i, j));
+        const double eps = cell_ * 1e-12 + 1.0;
+        for (std::size_t c = begin; c < end; ++c) {
+            const std::size_t s0 = start_[c], s1 = start_[c + 1];
+            if (s1 - s0 < 2) continue;
+            const std::size_t cy = c / nx_, cx = c - cy * nx_;
+            const double cx_lo = all_.minx + static_cast<double>(cx) * cell_;
+            const double cy_lo = all_.miny + static_cast<double>(cy) * cell_;
+            for (std::size_t a = s0; a < s1; ++a) {
+                const std::uint32_t i = ids_[a];
+                const BBox& bi = (*items_)[i].box;
+                for (std::size_t b = a + 1; b < s1; ++b) {
+                    const std::uint32_t j = ids_[b];
+                    if (meet_in_cell(bi, (*items_)[j].box, cx, cy, cx_lo, cy_lo, eps))
+                        f(std::min(i, j), std::max(i, j));
                 }
+            }
+        }
     }
 
     // Every item whose box overlaps `box`, once.
     template <class F>
     void near(const BBox& box, F&& f) const {
         if (ids_.empty() || !box.overlaps(all_)) return;
-        each_cell(box, [&](std::size_t c) {
-            for (std::size_t a = start_[c]; a < start_[c + 1]; ++a)
-                if (meet_in(c, (*items_)[ids_[a]].box, box)) f(ids_[a]);
-        });
+        const std::size_t x0 = ix(box.minx), x1 = ix(box.maxx), y0 = iy(box.miny), y1 = iy(box.maxy);
+        const double eps = cell_ * 1e-12 + 1.0;
+        for (std::size_t cy = y0; cy <= y1; ++cy) {
+            const double cy_lo = all_.miny + static_cast<double>(cy) * cell_;
+            const std::size_t row = cy * nx_;
+            for (std::size_t cx = x0; cx <= x1; ++cx) {
+                const std::size_t c = row + cx;
+                const std::size_t s0 = start_[c], s1 = start_[c + 1];
+                if (s0 == s1) continue;
+                const double cx_lo = all_.minx + static_cast<double>(cx) * cell_;
+                for (std::size_t a = s0; a < s1; ++a)
+                    if (meet_in_cell((*items_)[ids_[a]].box, box, cx, cy, cx_lo, cy_lo, eps)) f(ids_[a]);
+            }
+        }
     }
 
 private:
@@ -134,10 +159,22 @@ private:
             for (std::size_t x = x0; x <= x1; ++x) f(y * nx_ + x);
     }
 
-    // The boxes overlap, and cell c holds the low corner of the overlap: the one cell a pair
+    // The boxes overlap, and cell (cx, cy) holds the low corner of the overlap: the one cell a pair
     // that shares several is taken in.
-    bool meet_in(std::size_t c, const BBox& p, const BBox& q) const {
-        return p.overlaps(q) && iy(std::max(p.miny, q.miny)) * nx_ + ix(std::max(p.minx, q.minx)) == c;
+    bool meet_in_cell(const BBox& p, const BBox& q, std::size_t cx, std::size_t cy, double cx_lo, double cy_lo,
+                      double eps) const {
+        if (!p.overlaps(q)) return false;
+        if (cx > 0) {
+            const double mx = std::max(p.minx, q.minx);
+            if (mx < cx_lo - eps) return false;
+            if (mx <= cx_lo + eps && ix(mx) != cx) return false;
+        }
+        if (cy > 0) {
+            const double my = std::max(p.miny, q.miny);
+            if (my < cy_lo - eps) return false;
+            if (my <= cy_lo + eps && iy(my) != cy) return false;
+        }
+        return true;
     }
 };
 
@@ -548,18 +585,37 @@ private:
                     first = false;
                 }
         }
+        std::array<std::vector<std::uint32_t>, 64> by_layer;
+        if (!islands_.empty()) {
+            for (std::uint32_t id = 0; id < items_.size(); ++id) {
+                for (std::uint64_t m = items_[id].layers & items_[id].range; m; m &= m - 1)
+                    by_layer[static_cast<std::size_t>(std::countr_zero(m))].push_back(id);
+            }
+        }
         auto search = [&](std::size_t begin, std::size_t end, const auto& hit) {
             for (std::size_t k = begin; k < end; ++k) {
                 const Island& is = islands_[k];
                 const Zone& z = zone_of(is);
                 const int layer = layer_of(is);
-                grid_.near(is.poly->box(), [&](std::uint32_t id) {
-                    const Item& it = items_[id];
-                    if (!(it.layers & it.range & bit(layer))) return;
-                    if (!can_change_net(it) && net_[id] != z.net) return;
-                    if (!it.box.overlaps(outline[static_cast<std::size_t>(is.zone)]) || !touches_island(it, is, layer)) return;
-                    hit(id, static_cast<std::uint32_t>(k));
-                });
+                const BBox& pbox = is.poly->box();
+                const BBox& obox = outline[static_cast<std::size_t>(is.zone)];
+                const auto& cand = by_layer[static_cast<std::size_t>(layer)];
+                if (grid_.cell_count(pbox) * 2 >= cand.size()) {
+                    for (std::uint32_t id : cand) {
+                        const Item& it = items_[id];
+                        if (!can_change_net(it) && net_[id] != z.net) continue;
+                        if (!it.box.overlaps(pbox) || !it.box.overlaps(obox) || !touches_island(it, is, layer)) continue;
+                        hit(id, static_cast<std::uint32_t>(k));
+                    }
+                } else {
+                    grid_.near(pbox, [&](std::uint32_t id) {
+                        const Item& it = items_[id];
+                        if (!(it.layers & it.range & bit(layer))) return;
+                        if (!can_change_net(it) && net_[id] != z.net) return;
+                        if (!it.box.overlaps(obox) || !touches_island(it, is, layer)) return;
+                        hit(id, static_cast<std::uint32_t>(k));
+                    });
+                }
             }
         };
         contacts(workers, islands_.size(), search,

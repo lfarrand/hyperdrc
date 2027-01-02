@@ -40,6 +40,12 @@ bool wildcard_match(std::string_view p, std::string_view t) {
             ++ti;
         } else if (pi < p.size() && p[pi] == '*') {
             star = pi++;
+            // A literal after a star must occur in the remaining text.
+            // An ASCII byte cannot occur inside a UTF-8 character.
+            if (pi < p.size() && p[pi] != '*' && p[pi] != '?' && static_cast<unsigned char>(p[pi]) < 0x80) {
+                ti = t.find(p[pi], ti);
+                if (ti == t.npos) return false;
+            }
             mark = ti;
         } else if (star != std::string_view::npos) {
             pi = star + 1;
@@ -692,6 +698,7 @@ const std::string& Rules::severity(const std::string& type) const {
     static const std::set<std::string, std::less<>> kWarnings = {
         "track_dangling", "via_dangling", "isolated_copper", "missing_tuning_profile",
         "connection_width", "copper_sliver",
+        "silk_overlap", "silk_edge_clearance", "silk_over_copper",
         "hole_to_hole", "holes_co_located", "padstack", "text_height", "text_thickness",
         "mirrored_text_on_front_layer", "nonmirrored_text_on_back_layer",
         "duplicate_footprints", "missing_footprint", "extra_footprint", "net_conflict",

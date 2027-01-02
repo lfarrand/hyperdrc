@@ -34,14 +34,9 @@ double area(Vec a, Vec b, Vec c) {
 // only add candidates. The exact distance test rejects distant vertices.
 struct Vertex {
     std::uint32_t prev, next;
-    std::uint32_t step_prev, step_next;
+    std::uint32_t step_prev, step_next, bucket_next;
     std::uint8_t used = 0;
     std::uint8_t convex = 0;
-};
-
-struct CellNode {
-    std::int32_t x, y;
-    std::uint32_t idx;
 };
 
 int quadrant(std::int64_t dx, std::int64_t dy) {
@@ -113,33 +108,18 @@ std::vector<Neck> copper_necks(const Ring& ring, double limit) {
                 (static_cast<std::uint64_t>(y) * 0x85ebca77u)) & mask;
     };
 
-    // Build contiguous CSR hash buckets (decreasing index order per bucket)
-    // for cache-friendly 3x3 cell scans without pointer chasing.
-    std::vector<std::uint32_t> offset(nbuckets + 1, 0);
-    std::vector<std::uint32_t> b_of(n);
-    for (std::uint32_t i = 0; i < n32; ++i) {
-        const auto h = static_cast<std::uint32_t>(bucket(cell(ring[i].x), cell(ring[i].y)));
-        b_of[i] = h;
-        ++offset[h + 1];
-    }
-    for (std::size_t h = 0; h < nbuckets; ++h) offset[h + 1] += offset[h];
-    std::vector<CellNode> nodes(n);
-    {
-        std::vector<std::uint32_t> cursor(offset.begin(), offset.begin() + static_cast<std::ptrdiff_t>(nbuckets));
-        // Fill in decreasing index order to preserve chain order for twin lookup.
-        for (std::uint32_t i = n32; i-- > 0;) {
-            const auto pos = cursor[b_of[i]]++;
-            nodes[pos] = {ring[i].x, ring[i].y, i};
-        }
-    }
-
-    // Precompute oriented links, bridge-aware step_prev/step_next, and convexity.
+    // Prepend vertices in input order. Each bucket then visits the same
+    // point's copies in descending index order for the bridge search.
+    std::vector<std::uint32_t> head(nbuckets, n32);
     std::vector<Vertex> v(n);
     const bool cw = winding > 0;
     for (std::uint32_t i = 0; i < n32; ++i) {
         std::uint32_t prev = i ? i - 1 : n32 - 1;
         std::uint32_t next = i + 1 == n32 ? 0u : i + 1;
         if (cw) std::swap(prev, next);
+        auto& first = head[bucket(cell(ring[i].x), cell(ring[i].y))];
+        v[i].bucket_next = first;
+        first = i;
         v[i].prev = prev;
         v[i].next = next;
         v[i].step_prev = prev;
@@ -152,13 +132,10 @@ std::vector<Neck> copper_necks(const Ring& ring, double limit) {
         const bool horz_prev = ring[i].y == ring[prev].y;
         const bool horz_next = ring[i].y == ring[next].y;
         if (!horz_prev && !horz_next) continue;
-        const auto h = b_of[i];
-        const std::uint32_t b0 = offset[h], b1 = offset[h + 1];
-        if (b1 - b0 <= 1) continue;
+        auto first = head[bucket(cell(ring[i].x), cell(ring[i].y))];
         std::uint32_t after = n32, before = n32;
-        for (std::uint32_t p = b0; p < b1; ++p) {
-            if (nodes[p].x != ring[i].x || nodes[p].y != ring[i].y) continue;
-            const std::uint32_t k = nodes[p].idx;
+        for (auto k = first; k != n32; k = v[k].bucket_next) {
+            if (ring[k] != ring[i]) continue;
             if (k > i) after = k;
             if (k < i) {
                 before = k;
@@ -246,14 +223,11 @@ std::vector<Neck> copper_necks(const Ring& ring, double limit) {
             const std::uint64_t y_hash = static_cast<std::uint64_t>(y) * 0x85ebca77u;
             for (auto x = x0; x <= x1; ++x) {
                 const auto h = ((static_cast<std::uint64_t>(x) * 0x9e3779b1u) ^ y_hash) & mask;
-                const std::uint32_t b0 = offset[h], b1 = offset[h + 1];
-                for (std::uint32_t pos = b0; pos < b1; ++pos) {
-                    const CellNode& nd = nodes[pos];
-                    const std::int64_t dx = static_cast<std::int64_t>(nd.x) - pi.x;
+                for (auto j = head[h]; j != n32; j = v[j].bucket_next) {
+                    const std::int64_t dx = static_cast<std::int64_t>(ring[j].x) - pi.x;
                     if (static_cast<std::uint64_t>(dx + radius) > u_two_r) continue;
-                    const std::int64_t dy = static_cast<std::int64_t>(nd.y) - pi.y;
+                    const std::int64_t dy = static_cast<std::int64_t>(ring[j].y) - pi.y;
                     if (static_cast<std::uint64_t>(dy + radius) > u_two_r) continue;
-                    const std::uint32_t j = nd.idx;
                     // Consecutive input indices share an edge. Keep the
                     // closing pair, as in KiCad's search by input index.
                     if (j - j_lo <= j_span) continue;

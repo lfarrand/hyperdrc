@@ -268,7 +268,6 @@ TEST_CASE("groove: the target of a search and of the graph", "[creepage][kicad][
     CHECK_FALSE(one.shortest(0, 2, 15 * MM).found);
     CHECK_FALSE(one.shortest(0, 7, 15 * MM).found);
     CHECK_FALSE(one.shortest(0, 1, 0).found);
-    CHECK(one.unreached() == 0);
 }
 
 TEST_CASE("groove: copper arcs", "[creepage][kicad][groove]") {
@@ -293,11 +292,11 @@ TEST_CASE("groove: copper arcs", "[creepage][kicad][groove]") {
     REQUIRE(r.found);
     // From the arc's outer side towards (12, 11): hypot(5, 4) - 2.1; then hypot(5.37, 4) - 0.5.
     CHECK(r.distance == Approx((std::hypot(5, 4) - 2.1 + 0.03 + std::hypot(5.37, 4) - 0.5) * MM).margin(5));
-    // Near a round wall KiCad makes steps that are not in this graph: the arc is counted.
+    // The hole blocks the direct path. Compare with the same hole far away.
     GrooveNetwork n(Maker(0.04).circle(12, 15, 1).edge(), {}, {{a}, {disc(16, 15, 0.5)}}, 9 * MM, false);
-    CHECK(n.unreached() == 1);
+    CHECK_FALSE(n.shortest(0, 1, 9 * MM).found);
     GrooveNetwork far(Maker(0.04).circle(35, 15, 1).edge(), {}, {{a}, {disc(16, 15, 0.5)}}, 9 * MM, false);
-    CHECK(far.unreached() == 0);
+    CHECK(far.shortest(0, 1, 9 * MM).distance == Approx(6.4 * MM).margin(3));
 }
 
 TEST_CASE("groove: a board's edge items are in KiCad's order", "[creepage][kicad][groove]") {
@@ -313,7 +312,7 @@ TEST_CASE("groove: a board's edge items are in KiCad's order", "[creepage][kicad
         (gr_line (start 40 30) (end 0 30) (layer "Edge.Cuts"))
         (gr_line (start 0 30) (end 0 0) (layer "Edge.Cuts"))
         (gr_circle (center 10 10) (end 12 10) (layer "Edge.Cuts"))))");
-    CreepBody body = creep_body(b, kMaxError, true);
+    CreepBody body = creep_body(b, kMaxError, {.kicad_loops = true});
     CHECK(body.open_pieces == 0);
     const GrooveBoard g = groove_board(b, body, kMaxError, 0.1 * MM, 5 * MM);
     using K = EdgeItem::Kind;
@@ -361,7 +360,7 @@ TEST_CASE("groove: a straight arc is a segment and a Bezier only bounds the boar
     const Board b = read_board(R"((kicad_pcb (version 20241229) (net 0 "")
         (gr_arc (start 1 1) (mid 2 1) (end 3 1) (layer "Edge.Cuts"))
         (gr_curve (pts (xy 3 1) (xy 3 3) (xy 1 3) (xy 1 1)) (layer "Edge.Cuts"))))");
-    CreepBody body = creep_body(b, kMaxError, true);
+    CreepBody body = creep_body(b, kMaxError, {.kicad_loops = true});
     const GrooveBoard g = groove_board(b, body, kMaxError, 0.1 * MM, 5 * MM);
     REQUIRE(g.loops.size() == 1);
     CHECK(g.loops.front().poly.size() > 2);

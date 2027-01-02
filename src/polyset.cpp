@@ -11,6 +11,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -43,14 +44,25 @@ void add_path(const Ring& r, bool outline, Clipper2Lib::Paths64& out) {
     out.push_back(std::move(p));
 }
 
-Clipper2Lib::Paths64 to_paths(const PolySet& s) {
-    Clipper2Lib::Paths64 out;
+constexpr bool check_path32_view_constexpr() {
+    constexpr Point ring[2] = {{10, -20}, {30, 40}};
+    const Clipper2Lib::ClipperBase::Path32View<Point> view{ring, 2, false};
+    return view.pts[0].x == 10 && view.pts[0].y == -20 && view.pts[1].x == 30 && view.pts[1].y == 40;
+}
+static_assert(check_path32_view_constexpr());
+
+void add_path32(const Ring& r, bool outline, std::vector<Clipper2Lib::ClipperBase::Path32View<Point>>& out) {
+    if (r.empty()) return;
+    out.push_back({r.data(), r.size(), (kicad_area(r) >= 0) != outline});
+}
+
+void collect_paths32(const PolySet& s, std::vector<Clipper2Lib::ClipperBase::Path32View<Point>>& out) {
+    out.clear();
     out.reserve(s.size());
     for (const Region& g : s) {
-        add_path(g.outline, true, out);
-        for (const Ring& h : g.holes) add_path(h, false, out);
+        add_path32(g.outline, true, out);
+        for (const Ring& h : g.holes) add_path32(h, false, out);
     }
-    return out;
 }
 
 // SHAPE_LINE_CHAIN's constructor from a Clipper2 path: Append drops a point equal to the last.
@@ -288,7 +300,33 @@ struct Box2i {
 
 Box2i ring_box(const Ring& r) {
     Box2i b;
-    for (Point p : r) b.include(p);
+    if (r.empty()) return b;
+    const Point* const pts = r.data();
+    const std::size_t n = r.size();
+    std::int32_t x0 = pts[0].x, x1 = x0, y0 = pts[0].y, y1 = y0;
+    std::int64_t u0 = static_cast<std::int64_t>(x0) + y0, u1 = u0;
+    std::int64_t v0 = static_cast<std::int64_t>(x0) - y0, v1 = v0;
+    for (std::size_t i = 1; i < n; ++i) {
+        const std::int32_t x = pts[i].x, y = pts[i].y;
+        if (x < x0) x0 = x;
+        else if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        else if (y > y1) y1 = y;
+        const std::int64_t u = static_cast<std::int64_t>(x) + y;
+        const std::int64_t v = static_cast<std::int64_t>(x) - y;
+        if (u < u0) u0 = u;
+        else if (u > u1) u1 = u;
+        if (v < v0) v0 = v;
+        else if (v > v1) v1 = v;
+    }
+    b.x0 = x0;
+    b.y0 = y0;
+    b.x1 = x1;
+    b.y1 = y1;
+    b.u0 = u0;
+    b.u1 = u1;
+    b.v0 = v0;
+    b.v1 = v1;
     return b;
 }
 
@@ -328,23 +366,20 @@ bool within_safe_span(const Box2i& b) {
            static_cast<std::int64_t>(b.y1) - b.y0 <= 1000000000;
 }
 
-int dir_quadrant(std::int64_t dx, std::int64_t dy) {
-    if (dy >= 0) return dx > 0 ? 0 : (dy > 0 ? 1 : 2);
-    return dx < 0 ? 2 : 3;
-}
-
 // Returns +1 if strictly convex with positive area, -1 if strictly convex with
 // negative area, and 0 otherwise. Turning number 1 rules out stars and overlaps.
 template <class BoxT>
 int strictly_convex(const Ring& r, const BoxT& b) {
     const std::size_t n = r.size();
     if (n < 3 || !within_safe_span(b)) return 0;
+    const Point* const pts = r.data();
+    std::int64_t ux = static_cast<std::int64_t>(pts[0].x) - pts[n - 1].x;
+    std::int64_t uy = static_cast<std::int64_t>(pts[0].y) - pts[n - 1].y;
     int sign = 0;
-    int total_dq = 0;
+    int turns = 0;
     for (std::size_t i = 0; i < n; ++i) {
-        const Point p = r[i ? i - 1 : n - 1], a = r[i], q = r[i + 1 == n ? 0 : i + 1];
-        const std::int64_t ux = static_cast<std::int64_t>(a.x) - p.x;
-        const std::int64_t uy = static_cast<std::int64_t>(a.y) - p.y;
+        const Point a = pts[i];
+        const Point q = pts[i + 1 == n ? 0 : i + 1];
         const std::int64_t vx = static_cast<std::int64_t>(q.x) - a.x;
         const std::int64_t vy = static_cast<std::int64_t>(q.y) - a.y;
         const std::int64_t c = ux * vy - uy * vx;
@@ -352,10 +387,11 @@ int strictly_convex(const Ring& r, const BoxT& b) {
         const int s = c > 0 ? 1 : -1;
         if (sign == 0) sign = s;
         else if (s != sign) return 0;
-        const int qu = dir_quadrant(ux, uy), qv = dir_quadrant(vx, vy);
-        total_dq += sign > 0 ? ((qv - qu) & 3) : ((qu - qv) & 3);
+        if (uy <= 0 && vy > 0) ++turns;
+        ux = vx;
+        uy = vy;
     }
-    return total_dq == 4 ? sign : 0;
+    return turns == 1 ? sign : 0;
 }
 
 // Rotate a strictly-convex ring to Clipper2 2.0.1's canonical positive-area
@@ -402,23 +438,32 @@ int orient64(Point a, Point b, Point c) {
     return (v > 0) - (v < 0);
 }
 
-bool on_seg64(Point a, Point b, Point p) {
-    return p.x >= std::min(a.x, b.x) && p.x <= std::max(a.x, b.x) &&
-           p.y >= std::min(a.y, b.y) && p.y <= std::max(a.y, b.y);
+// Callers have checked that the closed segment boxes overlap and that
+// the combined span is at most 1e9 nm. For collinear edges the box test
+// already proves contact. Otherwise each segment must straddle the other.
+bool segs_touch_in_box(Point a, Point b, Point c, Point d) {
+    return orient64(a, b, c) * orient64(a, b, d) <= 0 && orient64(c, d, a) * orient64(c, d, b) <= 0;
 }
 
-// Exact closed-segment intersection or touch (safe when combined span <= 1e9 nm).
-bool segs_touch(Point a, Point b, Point c, Point d) {
-    if (std::max(a.x, b.x) < std::min(c.x, d.x) || std::max(c.x, d.x) < std::min(a.x, b.x) ||
-        std::max(a.y, b.y) < std::min(c.y, d.y) || std::max(c.y, d.y) < std::min(a.y, b.y))
-        return false;
-    const int o1 = orient64(a, b, c), o2 = orient64(a, b, d);
-    const int o3 = orient64(c, d, a), o4 = orient64(c, d, b);
-    if (o1 != o2 && o3 != o4) return true;
-    if (o1 == 0 && on_seg64(a, b, c)) return true;
-    if (o2 == 0 && on_seg64(a, b, d)) return true;
-    if (o3 == 0 && on_seg64(c, d, a)) return true;
-    if (o4 == 0 && on_seg64(c, d, b)) return true;
+// Most candidate edges cut a corner off the box around a via or track.
+// Test the two diagonal spans before walking the ring. Keep equality for
+// a point or edge that touches the boundary.
+bool touches_boundary(Point a, Point b, const Ring& ring, const Box2i& box) {
+    const std::int64_t au = std::int64_t{a.x} + a.y, bu = std::int64_t{b.x} + b.y;
+    if (std::max(au, bu) < box.u0 || std::min(au, bu) > box.u1) return false;
+    const std::int64_t av = std::int64_t{a.x} - a.y, bv = std::int64_t{b.x} - b.y;
+    if (std::max(av, bv) < box.v0 || std::min(av, bv) > box.v1) return false;
+
+    const auto [x0, x1] = std::minmax(a.x, b.x);
+    const auto [y0, y1] = std::minmax(a.y, b.y);
+    Point prev = ring.back();
+    for (Point p : ring) {
+        if (!(p.x < x0 && prev.x < x0) && !(p.x > x1 && prev.x > x1) &&
+            !(p.y < y0 && prev.y < y0) && !(p.y > y1 && prev.y > y1) &&
+            segs_touch_in_box(a, b, prev, p))
+            return true;
+        prev = p;
+    }
     return false;
 }
 
@@ -585,7 +630,7 @@ struct RingIndex {
                 if (it->max_before < qx0) break;
                 if (it->x1 < qx0 || it->y1 < qy0 || it->y0 > qy1) continue;
                 const Point a = r[it->idx], b = r[it->idx + 1 == n ? 0 : it->idx + 1];
-                if (segs_touch(a, b, p0, p1)) return true;
+                if (segs_touch_in_box(a, b, p0, p1)) return true;
             }
             return false;
         };
@@ -613,8 +658,7 @@ struct RingIndex {
                 if (it->max_before < q.x0) break;
                 if (it->x1 < q.x0 || it->y1 < q.y0 || it->y0 > q.y1) continue;
                 const Point a = r[it->idx], b = r[it->idx + 1 == n ? 0 : it->idx + 1];
-                for (std::size_t j = 0; j < m; ++j)
-                    if (segs_touch(a, b, other[j], other[j + 1 == m ? 0 : j + 1])) return true;
+                if (touches_boundary(a, b, other, q)) return true;
             }
             return false;
         };
@@ -852,9 +896,7 @@ namespace {
 using detail::Box2i;
 using detail::BoxIndex;
 using detail::canonical_convex;
-using detail::dir_quadrant;
 using detail::hole_single_top_max;
-using detail::on_seg64;
 using detail::orient64;
 using detail::point_in_ring;
 using detail::point_in_ring_2x;
@@ -863,7 +905,7 @@ using detail::region_box;
 using detail::ring_box;
 using detail::ring_rect;
 using detail::RingIndex;
-using detail::segs_touch;
+using detail::segs_touch_in_box;
 using detail::strictly_convex;
 using detail::within_safe_span;
 
@@ -957,18 +999,25 @@ bool collinear(Point a, Point b, Point c, Point d) {
     return true;
 }
 
-// SHAPE_POLY_SET::isExteriorWaist probes 10 nm to each side of the overlap.
-bool exterior(Outlines& outlines, std::size_t index, Point a, Point b, Point c, Point d) {
+// KiCad tests only overlaps with a rounded length above 25 nm.
+std::optional<std::pair<Point, Point>> waist_overlap(Point a, Point b, Point c, Point d) {
     const P dir = delta(a, b);
     const bool horizontal = std::abs(dir.x) >= std::abs(dir.y);
     Point ends[] = {a, b, c, d};
     std::sort(std::begin(ends), std::end(ends), [horizontal](Point p, Point q) {
         return horizontal ? p < q : Point{p.y, p.x} < Point{q.y, q.x};
     });
-    const Point s = ends[1], e = ends[2];
+    if (squared(delta(ends[1], ends[2])) < 651) return {};
+    return std::pair{ends[1], ends[2]};
+}
+
+// SHAPE_POLY_SET::isExteriorWaist probes 10 nm to each side of the overlap.
+bool exterior(Outlines& outlines, std::size_t index, Point a, Point b, Point c, Point d) {
+    const auto overlap = waist_overlap(a, b, c, d);
+    if (!overlap) return false;
+    const auto [s, e] = *overlap;
     const P v = delta(s, e);
     const auto len2 = squared(v);
-    if (len2 < 651) return false;  // rounded length must exceed 25 nm
     const P mid{(std::int64_t{s.x} + e.x) / 2, (std::int64_t{s.y} + e.y) / 2};
     const auto resize = [len2](std::int64_t x) {
         const auto n = std::llround(std::sqrt(rescale(100, x * x, len2)));
@@ -1198,10 +1247,26 @@ struct ScanLines final : Clipper2Lib::ScanlineSource {
 PolySet combine_impl(Op op, const PolySet& a, const PolySet& b, TreeImport mode, ScanLines* lines = nullptr) {
     using Clipper2Lib::ClipType;
     const ClipType type = op == Op::Union ? ClipType::Union : op == Op::Intersection ? ClipType::Intersection : ClipType::Difference;
-    Clipper2Lib::Clipper64 c;
+    thread_local Clipper2Lib::Clipper64 c;
+    thread_local std::vector<Clipper2Lib::ClipperBase::Path32View<Point>> views;
+    struct Guard {
+        Clipper2Lib::Clipper64& clipper;
+        ~Guard() {
+            clipper.ExtraScanlines(nullptr);
+            clipper.Clear();
+        }
+    } guard{c};
+    c.PreserveCollinear(true);
+    c.ReverseSolution(false);
     c.ExtraScanlines(lines);
-    c.AddSubject(to_paths(a));
-    c.AddClip(to_paths(b));
+    if (!a.empty()) {
+        collect_paths32(a, views);
+        c.AddSubject32(views.data(), views.size());
+    }
+    if (!b.empty()) {
+        collect_paths32(b, views);
+        c.AddClip32(views.data(), views.size());
+    }
     Clipper2Lib::PolyTree64 tree;
     if (!c.Execute(type, Clipper2Lib::FillRule::NonZero, tree))
         throw std::runtime_error("polyset: Clipper2 did not complete the operation");
@@ -1228,17 +1293,74 @@ struct ActivePlane {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> bridge_item_holes;  // (hole_idx, bridge_items idx)
     std::size_t source_idx = 0;
 
+    // A disc that contains every vertex also contains every edge. Test
+    // the distance to the whole boundary, including small concave steps
+    // in the hole. The common span limit keeps all dot products in int64.
+    static bool contains_disc(const Ring& hole, const Ring& other, const Box2i& box) {
+        const std::int64_t cx = (std::int64_t{box.x0} + box.x1) / 2;
+        const std::int64_t cy = (std::int64_t{box.y0} + box.y1) / 2;
+        auto norm = [&](Point p) {
+            const auto x = p.x - cx, y = p.y - cy;
+            return x * x + y * y;
+        };
+        std::int64_t r2 = 0;
+        for (Point p : other) r2 = std::max(r2, norm(p));
+
+        Point a = hole.back();
+        auto u = norm(a) - r2;
+        if (u <= 0) return false;
+        bool inside = false;
+        for (Point b : hole) {
+            const auto v = norm(b) - r2;
+            if (v <= 0) return false;
+            // At t on the segment the squared distance minus r2 is
+            // u(1-t)^2 - 2d*t(1-t) + v*t^2. Require strict separation.
+            const auto d = r2 - (a.x - cx) * (b.x - cx) - (a.y - cy) * (b.y - cy);
+            if (d > 0) {
+#if defined(__SIZEOF_INT128__)
+                if (static_cast<__int128_t>(d) * d >= static_cast<__int128_t>(u) * v) return false;
+#else
+                const auto dd = Clipper2Lib::MultiplyUInt64(d, d);
+                const auto uv = Clipper2Lib::MultiplyUInt64(u, v);
+                if (dd.hi > uv.hi || (dd.hi == uv.hi && dd.lo >= uv.lo)) return false;
+#endif
+            }
+            if ((a.y > cy) != (b.y > cy)) {
+                const auto cross = (a.x - cx) * (b.y - cy) - (a.y - cy) * (b.x - cx);
+                if ((cross > 0) == (b.y > a.y)) inside = !inside;
+            }
+            a = b;
+            u = v;
+        }
+        return inside;
+    }
+
+    // A connected contour that misses the hole boundary is inside
+    // if one vertex is inside. This also covers a plane with holes of
+    // its own. All its copper lies within its outer contour.
+    bool inside_hole(const Ring& other, const Box2i& box, std::vector<std::uint32_t>& candidates) {
+        vp->hole_index.overlapping(box, candidates);
+        for (auto h : candidates) {
+            if (!box.strictly_inside(vp->h_boxes[h])) continue;
+            const Ring& hole = vp->region.holes[h];
+            // For a large hole use the edge index directly. For a small
+            // hole try the disc first. If it fails, test the actual ring.
+            if (hole.size() <= 128 && other.size() <= 64 && contains_disc(hole, other, box)) return true;
+            if (!hole_touches_ring(h, other, box) && hole_contains_pt(h, other.front())) return true;
+        }
+        return false;
+    }
+
     bool hole_touches_ring(std::uint32_t h, const Ring& other, const Box2i& q) {
         const Ring& hr = vp->region.holes[h];
         if (hr.size() <= 48) {
-            const std::size_t nb = hr.size(), na = other.size();
+            const std::size_t nb = hr.size();
             for (std::size_t j = 0; j < nb; ++j) {
                 const Point b0 = hr[j], b1 = hr[j + 1 == nb ? 0 : j + 1];
                 if (std::max(b0.x, b1.x) < q.x0 || std::min(b0.x, b1.x) > q.x1 ||
                     std::max(b0.y, b1.y) < q.y0 || std::min(b0.y, b1.y) > q.y1)
                     continue;
-                for (std::size_t i = 0; i < na; ++i)
-                    if (segs_touch(other[i], other[i + 1 == na ? 0 : i + 1], b0, b1)) return true;
+                if (detail::touches_boundary(b0, b1, other, q)) return true;
             }
             return false;
         }
@@ -1333,12 +1455,16 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     std::vector<std::uint32_t> vert_pos(n, 0);
     std::vector<Ring> pos, neg;
     neg.reserve(bridges.size());
+    Box2i o_box{};
+    std::vector<Box2i> neg_boxes;
+    neg_boxes.reserve(bridges.size());
+    std::vector<std::uint32_t> orig_indices;
+    orig_indices.reserve(64);
     for (std::size_t i = 0; i < n; ++i) {
         if (vis[i] || twin[i] >= 0) continue;
         Ring cyc;
         cyc.reserve(32);
-        std::vector<std::uint32_t> orig_indices;
-        orig_indices.reserve(32);
+        orig_indices.clear();
         std::size_t cur = i, guard = 0;
         while (!vis[cur]) {
             if (++guard > n) return false;
@@ -1354,25 +1480,50 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
             cur = nxt;
         }
         if (cur != i || cyc.size() < 3) return false;
-        // Reject adjacent duplicates or 180-degree collinear spikes (Clipper2 removes them).
+        // Reject adjacent duplicates or 180-degree collinear spikes (Clipper2 removes them),
+        // and compute signed area and bounding box in the same pass.
         const std::size_t m = cyc.size();
+        const Point* const cd = cyc.data();
+        Point a = cd[m - 1];
+        Point b = cd[0];
+        std::int32_t bx0 = b.x, bx1 = b.x, by0 = b.y, by1 = b.y;
+        std::int64_t bu0 = static_cast<std::int64_t>(b.x) + b.y, bu1 = bu0;
+        std::int64_t bv0 = static_cast<std::int64_t>(b.x) - b.y, bv1 = bv0;
+        double area_sum = 0.0;
+        std::int64_t ux = static_cast<std::int64_t>(b.x) - a.x;
+        std::int64_t uy = static_cast<std::int64_t>(b.y) - a.y;
         for (std::size_t k = 0; k < m; ++k) {
-            const Point a = cyc[k ? k - 1 : m - 1], b = cyc[k], c = cyc[k + 1 == m ? 0 : k + 1];
             if (a == b) return false;
-            const std::int64_t ux = static_cast<std::int64_t>(b.x) - a.x;
-            const std::int64_t uy = static_cast<std::int64_t>(b.y) - a.y;
+            const Point c = cd[k + 1 == m ? 0 : k + 1];
             const std::int64_t vx = static_cast<std::int64_t>(c.x) - b.x;
             const std::int64_t vy = static_cast<std::int64_t>(c.y) - b.y;
             if (ux * vy - uy * vx == 0 && ux * vx + uy * vy < 0) return false;
+            area_sum += (static_cast<double>(a.x) + b.x) * (static_cast<double>(a.y) - b.y);
+            if (b.x < bx0) bx0 = b.x;
+            if (b.x > bx1) bx1 = b.x;
+            if (b.y < by0) by0 = b.y;
+            if (b.y > by1) by1 = b.y;
+            const std::int64_t u = static_cast<std::int64_t>(b.x) + b.y;
+            const std::int64_t v = static_cast<std::int64_t>(b.x) - b.y;
+            if (u < bu0) bu0 = u;
+            if (u > bu1) bu1 = u;
+            if (v < bv0) bv0 = v;
+            if (v > bv1) bv1 = v;
+            a = b;
+            b = c;
+            ux = vx;
+            uy = vy;
         }
-        const double area_val = kicad_area(cyc);
+        const double area_val = -area_sum * 0.5;
         std::int32_t cid = -1;
         if (area_val > 0.0) {
             if (!pos.empty()) return false;
             cid = 0;
+            o_box = {bx0, by0, bx1, by1, bu0, bu1, bv0, bv1};
             pos.push_back(std::move(cyc));
         } else if (area_val < 0.0) {
             cid = static_cast<std::int32_t>(1 + neg.size());
+            neg_boxes.push_back({bx0, by0, bx1, by1, bu0, bu1, bv0, bv1});
             neg.push_back(std::move(cyc));
         } else {
             return false;
@@ -1478,6 +1629,9 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     std::vector<VerifiedPlane::BridgeLink> hole_bridges(neg.size());
     std::vector<detail::BridgeIndex::Entry> bridge_entries;
     bridge_entries.reserve(neg.size());
+    std::vector<Box2i> h_boxes;
+    h_boxes.reserve(neg.size());
+    std::size_t total_edges = pos[0].size();
     {
         std::vector<Ring> ordered;
         ordered.reserve(neg.size());
@@ -1496,22 +1650,16 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
             }
             hole_bridges[nh] = {p_new, lv, rv};
             bridge_entries.push_back({ho.y, ho.x0, ho.x1, static_cast<std::uint32_t>(nh)});
+            const Box2i hb = neg_boxes[ho.hole_idx];
+            if (!hb.strictly_inside(o_box)) return false;
+            h_boxes.push_back(hb);
+            total_edges += m_self;
             ordered.push_back(std::move(neg[ho.hole_idx]));
         }
         neg = std::move(ordered);
     }
 
     Ring& outline = pos[0];
-    const Box2i o_box = ring_box(outline);
-    std::vector<Box2i> h_boxes;
-    h_boxes.reserve(neg.size());
-    std::size_t total_edges = outline.size();
-    for (const Ring& h : neg) {
-        const Box2i hb = ring_box(h);
-        if (!hb.strictly_inside(o_box)) return false;
-        h_boxes.push_back(hb);
-        total_edges += h.size();
-    }
 
     // Verify all edges across outline + holes are pairwise non-intersecting and non-touching
     // using a single contiguous CSR bucket array (zero per-bin heap allocations).
@@ -1532,21 +1680,64 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     };
     auto ring_of = [&](std::uint32_t rid) -> const Ring& { return rid == 0 ? outline : neg[rid - 1]; };
 
+    // If every edge turns strictly clockwise about the centre and the
+    // ring winds around it once, its edges occupy disjoint angular
+    // intervals. The ring is simple. Index its box as one entry and
+    // test the original edges only against other entries and bridges.
+    constexpr std::uint32_t whole = UINT32_MAX;
+    std::vector<bool> grouped(neg.size());
+    auto winds_once_clockwise = [](const Ring& ring, const Box2i& box) {
+        const Point centre{std::midpoint(box.x0, box.x1), std::midpoint(box.y0, box.y1)};
+        // A simple ring can still have a narrow tip. Let D bound all
+        // radii and K be the least clockwise cross product. Each edge
+        // stays at least K/(2D) from the centre. Nonadjacent edges have
+        // at least one angular interval between them, with sine >= K/D².
+        // Their distance is therefore >= K²/(2D³). Require at least
+        // 16 nm. A waist with overlapping boxes has a gap < 11*sqrt(2)
+        // at a common coordinate on the longer edge's dominant axis.
+        const std::int64_t span = std::max(box.x1 - box.x0, box.y1 - box.y0) + 1;
+        std::int64_t least = INT64_MAX;
+        Point a = ring.back();
+        int turns = 0;
+        for (Point b : ring) {
+            const auto u = delta(centre, a), v = delta(centre, b);
+            const auto cross = u.y * v.x - u.x * v.y;
+            if (cross <= 0) return false;
+            least = std::min(least, cross);
+            if (a.y >= centre.y && b.y < centre.y) ++turns;
+            a = b;
+        }
+        const auto lower = least / span;
+        return turns == 1 && lower * lower >= 32 * span;
+    };
     std::vector<std::uint32_t> bin_off(num_bins + 1, 0);
     std::size_t tall_count = 0;
     auto count_ring = [&](const Ring& rg) {
         auto prior = bin_of(rg.back().y);
         for (Point p : rg) {
             const auto current = bin_of(p.y);
-            const auto b0 = std::min(prior, current), b1 = std::max(prior, current);
-            prior = current;
-            if (b1 - b0 > 4) ++tall_count;
-            else
-                for (std::size_t k = b0; k <= b1; ++k) ++bin_off[k + 1];
+            if (prior == current) {
+                ++bin_off[prior + 1];
+            } else {
+                const auto b0 = std::min(prior, current), b1 = std::max(prior, current);
+                prior = current;
+                if (b1 - b0 > 4) ++tall_count;
+                else
+                    for (std::size_t k = b0; k <= b1; ++k) ++bin_off[k + 1];
+            }
         }
     };
     count_ring(outline);
-    for (const Ring& h : neg) count_ring(h);
+    for (std::size_t j = 0; j < neg.size(); ++j) {
+        const Box2i& b = h_boxes[j];
+        const auto lo = bin_of(b.y0), hi = bin_of(b.y1);
+        if (hi - lo <= 4 && neg[j].size() <= 128 && winds_once_clockwise(neg[j], b)) {
+            grouped[j] = true;
+            for (auto k = lo; k <= hi; ++k) ++bin_off[k + 1];
+        } else {
+            count_ring(neg[j]);
+        }
+    }
     for (std::size_t k = 0; k < num_bins; ++k) bin_off[k + 1] += bin_off[k];
 
     auto pool = std::make_unique_for_overwrite<Seg[]>(bin_off[num_bins]);
@@ -1555,29 +1746,71 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     tall.reserve(tall_count);
     auto scatter_ring = [&](std::uint32_t rid, const Ring& rg) {
         const std::size_t m = rg.size();
-        auto prior = bin_of(rg[0].y);
+        const Point* const d = rg.data();
+        auto prior = bin_of(d[0].y);
         for (std::size_t i = 0; i < m; ++i) {
-            const Point a = rg[i], c = rg[i + 1 == m ? 0 : i + 1];
+            const Point a = d[i], c = d[i + 1 == m ? 0 : i + 1];
             const std::int32_t x0 = std::min(a.x, c.x), x1 = std::max(a.x, c.x);
             const std::int32_t y0 = std::min(a.y, c.y), y1 = std::max(a.y, c.y);
             const auto current = bin_of(c.y);
-            const auto b0 = std::min(prior, current), b1 = std::max(prior, current);
-            prior = current;
-            const Seg s{x0, y0, x1, y1, 0, rid, static_cast<std::uint32_t>(i), static_cast<std::uint16_t>(b0)};
-            if (b1 - b0 > 4) tall.push_back(s);
-            else
-                for (std::size_t k = b0; k <= b1; ++k) pool[cursor[k]++] = s;
+            if (prior == current) {
+                pool[cursor[prior]++] =
+                    Seg{x0, y0, x1, y1, 0, rid, static_cast<std::uint32_t>(i), static_cast<std::uint16_t>(prior)};
+            } else {
+                const auto b0 = std::min(prior, current), b1 = std::max(prior, current);
+                prior = current;
+                const Seg s{x0, y0, x1, y1, 0, rid, static_cast<std::uint32_t>(i), static_cast<std::uint16_t>(b0)};
+                if (b1 - b0 > 4) tall.push_back(s);
+                else
+                    for (std::size_t k = b0; k <= b1; ++k) pool[cursor[k]++] = s;
+            }
         }
     };
     scatter_ring(0, outline);
-    for (std::size_t j = 0; j < neg.size(); ++j) scatter_ring(static_cast<std::uint32_t>(j + 1), neg[j]);
+    for (std::size_t j = 0; j < neg.size(); ++j) {
+        const auto rid = static_cast<std::uint32_t>(j + 1);
+        if (!grouped[j]) {
+            scatter_ring(rid, neg[j]);
+            continue;
+        }
+        const Box2i& b = h_boxes[j];
+        const auto lo = bin_of(b.y0), hi = bin_of(b.y1);
+        const Seg entry{b.x0, b.y0, b.x1, b.y1, 0, rid, whole, static_cast<std::uint16_t>(lo)};
+        for (auto k = lo; k <= hi; ++k) pool[cursor[k]++] = entry;
+    }
 
     auto segs_conflict = [&](const Seg& e, const Seg& f) {
+        if (e.edge_idx == whole || f.edge_idx == whole) {
+            const Seg& group = e.edge_idx == whole ? e : f;
+            const Seg& other = e.edge_idx == whole ? f : e;
+            const auto& hole = ring_of(group.ring_id);
+            const auto& box = h_boxes[group.ring_id - 1];
+            const auto& r = ring_of(other.ring_id);
+            auto hit = [&](Point a, Point b) {
+                return std::max(a.x, b.x) >= box.x0 && std::min(a.x, b.x) <= box.x1 &&
+                       std::max(a.y, b.y) >= box.y0 && std::min(a.y, b.y) <= box.y1 &&
+                       detail::touches_boundary(a, b, hole, box);
+            };
+            if (other.edge_idx != whole) return hit(r[other.edge_idx], r[(other.edge_idx + 1) % r.size()]);
+            Point a = r.back();
+            for (Point b : r) {
+                if (hit(a, b)) return true;
+                a = b;
+            }
+            return false;
+        }
         const Ring& ra = ring_of(e.ring_id);
         const Ring& rb = ring_of(f.ring_id);
         const Point a0 = ra[e.edge_idx], a1 = ra[e.edge_idx + 1 == ra.size() ? 0 : e.edge_idx + 1];
         const Point b0 = rb[f.edge_idx], b1 = rb[f.edge_idx + 1 == rb.size() ? 0 : f.edge_idx + 1];
-        return segs_touch(a0, a1, b0, b1);
+        if (segs_touch_in_box(a0, a1, b0, b1)) return true;
+        // A thin tip can pass KiCad's approximate collinearity test
+        // even when its sides do not touch. Leave the exterior probes
+        // to split(), with the other copper present. Check both orders
+        // because equal lengths use the first edge as the reference.
+        return e.ring_id == f.ring_id &&
+               ((collinear(a0, a1, b0, b1) && waist_overlap(a0, a1, b0, b1)) ||
+                (collinear(b0, b1, a0, a1) && waist_overlap(b0, b1, a0, a1)));
     };
     auto adjacent_same_ring = [&](const Seg& e, const Seg& f) {
         if (e.ring_id != f.ring_id) return false;
@@ -1625,7 +1858,10 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
                 while (it != begin) {
                     --it;
                     if (it->max_before < tp.x0) break;
-                    if (it->b0 != k || it->x1 < tp.x0 || tp.y0 > it->y1 || it->y0 > tp.y1) continue;
+                    // Test the first common bin. The short entry can start before the tall edge.
+                    if (std::max<std::size_t>(b0, it->b0) != k || it->x1 < tp.x0 ||
+                        tp.y0 > it->y1 || it->y0 > tp.y1)
+                        continue;
                     if (adjacent_same_ring(tp, *it)) continue;
                     if (segs_conflict(tp, *it)) return false;
                 }
@@ -1634,16 +1870,25 @@ bool try_unfracture(const Ring& r, const Box2i& rbox, VerifiedPlane& plane) {
     }
 
     // Verify no removed bridge crosses or touches any non-bridge edge in its open interior.
-    auto bridge_hits_seg = [&](const Bridge& br, const Seg& s) {
-        if (s.y0 > br.y || s.y1 < br.y || s.x1 <= br.x0 || s.x0 >= br.x1) return false;
-        const Ring& rg = ring_of(s.ring_id);
-        const Point a = rg[s.edge_idx], b = rg[s.edge_idx + 1 == rg.size() ? 0 : s.edge_idx + 1];
+    auto bridge_hits_edge = [](const Bridge& br, Point a, Point b) {
+        if (std::min(a.y, b.y) > br.y || std::max(a.y, b.y) < br.y) return false;
         if (a.y == br.y && b.y == br.y) return std::max(a.x, b.x) > br.x0 && std::min(a.x, b.x) < br.x1;
         if (a.y == br.y) return a.x > br.x0 && a.x < br.x1;
         if (b.y == br.y) return b.x > br.x0 && b.x < br.x1;
         const int o1 = orient64(a, b, {br.x0, br.y});
         const int o2 = orient64(a, b, {br.x1, br.y});
         return o1 != 0 && o2 != 0 && o1 != o2;
+    };
+    auto bridge_hits_seg = [&](const Bridge& br, const Seg& s) {
+        if (s.y0 > br.y || s.y1 < br.y || s.x1 <= br.x0 || s.x0 >= br.x1) return false;
+        const Ring& rg = ring_of(s.ring_id);
+        if (s.edge_idx != whole) return bridge_hits_edge(br, rg[s.edge_idx], rg[(s.edge_idx + 1) % rg.size()]);
+        Point a = rg.back();
+        for (Point b : rg) {
+            if (bridge_hits_edge(br, a, b)) return true;
+            a = b;
+        }
+        return false;
     };
     auto scan_bridge = [&](const Bridge& br, const Seg* begin, const Seg* end) {
         const Seg* it = std::lower_bound(begin, end, br.x1,
@@ -1829,7 +2074,8 @@ static std::vector<std::int32_t> layer_scanlines(const PolySet& input, const aut
     return heights;
 }
 
-PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids) {
+static PolySet simplify_components(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids,
+                                   bool separate_islands) {
     if (input.empty()) return {};
     auto cached_plane = [&](std::size_t i) -> std::shared_ptr<const VerifiedPlane> {
         if (!cache || i >= cache_ids.size()) return {};
@@ -2048,24 +2294,38 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
         }
     }
 
+    // Keep the members of all components in one array. Count by root,
+    // then fill each span in input order. Most components have one item.
     struct ItemComp {
-        std::vector<std::uint32_t> members;
+        std::span<const std::uint32_t> members;
         Box2i box;
-        std::size_t min_src = SIZE_MAX;
+        std::size_t min_src;
     };
     std::vector<ItemComp> comps;
+    std::vector<std::uint32_t> members_by_root(n_items);
     {
-        std::vector<std::int32_t> root_to_comp(n_items, -1);
+        struct Group {
+            std::size_t count = 0, index = SIZE_MAX, next = 0;
+        };
+        std::vector<Group> groups(n_items);
         for (std::size_t i = 0; i < n_items; ++i) {
-            const auto r = item_dsu.find(static_cast<std::uint32_t>(i));
-            if (root_to_comp[r] < 0) {
-                root_to_comp[r] = static_cast<std::int32_t>(comps.size());
-                comps.emplace_back();
+            const auto root = item_dsu.find(static_cast<std::uint32_t>(i));
+            item_dsu.parent[i] = root;
+            ++groups[root].count;
+        }
+        comps.reserve(n_items);
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < n_items; ++i) {
+            auto& group = groups[item_dsu.parent[i]];
+            if (group.index == SIZE_MAX) {
+                group.index = comps.size();
+                group.next = start;
+                comps.push_back({{members_by_root.data() + start, group.count}, items[i].box, items[i].source_idx});
+                start += group.count;
+            } else {
+                comps[group.index].box.expand(items[i].box);
             }
-            ItemComp& c = comps[static_cast<std::size_t>(root_to_comp[r])];
-            c.members.push_back(static_cast<std::uint32_t>(i));
-            c.box.expand(items[i].box);
-            c.min_src = std::min(c.min_src, items[i].source_idx);
+            members_by_root[group.next++] = static_cast<std::uint32_t>(i);
         }
     }
 
@@ -2074,6 +2334,7 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
     const std::size_t n_comps = comps.size();
     DSU super_dsu(n_planes + n_comps);
     if (n_planes > 0) {
+        std::vector<std::uint32_t> cand_holes;
         for (std::size_t a = 0; a < n_planes; ++a) {
             const VerifiedPlane& pa = *planes[a].vp;
             for (std::size_t b = a + 1; b < n_planes; ++b) {
@@ -2081,15 +2342,19 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
                 if (!pa.o_box.overlaps(pb.o_box)) continue;
                 Box2i combined = pa.o_box;
                 combined.expand(pb.o_box);
-                if (!within_safe_span(combined) ||
-                    pa.o_index.touches_ring(pb.region.outline, pb.o_box) ||
-                    pa.o_index.point_inside(pb.region.outline[0]) ||
-                    pb.o_index.point_inside(pa.region.outline[0])) {
-                    super_dsu.unite(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b));
+                if (within_safe_span(combined) && !pa.o_index.touches_ring(pb.region.outline, pb.o_box)) {
+                    // Separate islands still contribute all their scan lines.
+                    // A track that spans the gap joins the groups below.
+                    if (pa.o_index.point_inside(pb.region.outline.front())) {
+                        if (separate_islands && planes[a].inside_hole(pb.region.outline, pb.o_box, cand_holes)) continue;
+                    } else {
+                        if (!pb.o_index.point_inside(pa.region.outline.front())) continue;
+                        if (separate_islands && planes[b].inside_hole(pa.region.outline, pa.o_box, cand_holes)) continue;
+                    }
                 }
+                super_dsu.unite(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b));
             }
         }
-        std::vector<std::uint32_t> cand_holes;
         for (std::size_t ci = 0; ci < n_comps; ++ci) {
             const ItemComp& c = comps[ci];
             for (std::size_t pi = 0; pi < n_planes; ++pi) {
@@ -2122,20 +2387,7 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
                         }
                         continue;
                     }
-                    // Inside p.O: independent if strictly inside any hole without touching it.
-                    // All holes of a VerifiedPlane are pairwise disjoint and all horizontal
-                    // bridges stay inside solid copper outside every hole's open interior.
-                    p.hole_index.overlapping(it.box, cand_holes);
-                    bool inside_hole = false;
-                    for (std::uint32_t h : cand_holes) {
-                        if (it.box.strictly_inside(p.h_boxes[h]) &&
-                            !ap.hole_touches_ring(h, it.region.outline, it.box) &&
-                            ap.hole_contains_pt(h, it.region.outline[0])) {
-                            inside_hole = true;
-                            break;
-                        }
-                    }
-                    if (inside_hole) continue;
+                    if (ap.inside_hole(it.region.outline, it.box, cand_holes)) continue;
                     touches_plane = true;
                     break;
                 }
@@ -2146,30 +2398,38 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
         }
     }
 
-    // Collect super-components in deterministic order (by minimum source index).
+    // Only a plane can join two item components. Give each plane group
+    // one slot at its first source index. Store independent components
+    // directly in the same table to keep the original order without a sort.
     struct SuperComp {
         std::vector<std::size_t> plane_ids;
         std::vector<std::size_t> comp_ids;
         std::size_t min_src = SIZE_MAX;
     };
     std::vector<SuperComp> supers;
+    std::vector<std::size_t> order(input.size(), SIZE_MAX);
     {
-        std::vector<std::int32_t> root_to_super(n_planes + n_comps, -1);
-        auto add_node = [&](std::size_t node, std::size_t src, bool is_plane, std::size_t id) {
-            const auto r = super_dsu.find(static_cast<std::uint32_t>(node));
-            if (root_to_super[r] < 0) {
-                root_to_super[r] = static_cast<std::int32_t>(supers.size());
+        std::vector<std::size_t> group(n_planes + n_comps, SIZE_MAX);
+        for (std::size_t pi = 0; pi < n_planes; ++pi) {
+            auto& id = group[super_dsu.find(static_cast<std::uint32_t>(pi))];
+            if (id == SIZE_MAX) {
+                id = supers.size();
                 supers.emplace_back();
+                supers.back().min_src = planes[pi].source_idx;
             }
-            SuperComp& sc = supers[static_cast<std::size_t>(root_to_super[r])];
-            if (is_plane) sc.plane_ids.push_back(id);
-            else sc.comp_ids.push_back(id);
-            sc.min_src = std::min(sc.min_src, src);
-        };
-        for (std::size_t pi = 0; pi < n_planes; ++pi) add_node(pi, planes[pi].source_idx, true, pi);
-        for (std::size_t ci = 0; ci < n_comps; ++ci) add_node(n_planes + ci, comps[ci].min_src, false, ci);
-        std::sort(supers.begin(), supers.end(),
-                  [](const SuperComp& a, const SuperComp& b) { return a.min_src < b.min_src; });
+            supers[id].plane_ids.push_back(pi);
+        }
+        for (std::size_t ci = 0; ci < n_comps; ++ci) {
+            const auto id = group[super_dsu.find(static_cast<std::uint32_t>(n_planes + ci))];
+            if (id == SIZE_MAX) {
+                order[comps[ci].min_src] = ci;
+            } else {
+                supers[id].comp_ids.push_back(ci);
+                supers[id].min_src = std::min(supers[id].min_src, comps[ci].min_src);
+            }
+        }
+        for (std::size_t id = 0; id < supers.size(); ++id)
+            order[supers[id].min_src] = n_comps + id;
     }
 
     // Helper: emit a VerifiedPlane's outline with the selected holes spliced along their exact
@@ -2271,16 +2531,23 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
         return true;
     };
 
-    scan.sparse = !planes.empty() && supers.size() == 1 && scan.heights.size() >= 4096;
+    // A layer with many tracks needs most of the scan lines. Use
+    // the sparse index only if the verified planes supply most vertices.
+    if (scan.heights.size() >= 4096) {
+        std::size_t plane_vertices = 0;
+        for (const auto& plane : planes) plane_vertices += plane.vp->original.size();
+        scan.sparse = plane_vertices > scan.heights.size() / 2;
+    }
 
     // Phase E: simplify each independent super-component.
     PolySet result;
     std::vector<std::uint32_t> cand_holes;
     std::vector<std::uint32_t> cand_bridges;
-    for (const SuperComp& sc : supers) {
-        if (sc.plane_ids.empty()) {
-            // Pure item component (no verified plane).
-            const std::size_t ci = sc.comp_ids[0];
+    result.reserve(n_comps + supers.size());
+    for (const auto id : order) {
+        if (id == SIZE_MAX) continue;
+        if (id < n_comps) {
+            const std::size_t ci = id;
             const auto& members = comps[ci].members;
             if (members.size() == 1) {
                 Item& it = items[members[0]];
@@ -2299,6 +2566,7 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
             for (Region& g : simplify_raw(std::move(sub), 0, lines, complete)) result.push_back(std::move(g));
             continue;
         }
+        const auto& sc = supers[id - n_comps];
         if (sc.plane_ids.size() == 1 && sc.comp_ids.empty()) {
             // Verified plane with no surviving touching items (possibly with Phase B broken bridges).
             const ActivePlane& ap = planes[sc.plane_ids[0]];
@@ -2550,6 +2818,10 @@ PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std:
     return result;
 }
 
+PolySet simplify_cached(PolySet input, PlaneCache* cache, const std::vector<std::size_t>& cache_ids) {
+    return simplify_components(std::move(input), cache, cache_ids, true);
+}
+
 PolySet simplify(PolySet input) {
     // A distant contour can add a scan line between two nearly coincident
     // edges. Clipper rounds their positions there and can add a vertex.
@@ -2564,6 +2836,7 @@ PolySet simplify(PolySet input) {
 std::vector<Sliver> slivers(const PolySet& copper) {
     std::vector<Sliver> found;
     const double limit = 2 * std::cos(sliver_angle * (std::numbers::pi / 180));
+    const double cos2_floor = (limit * limit) * 0.25 - 1e-6;
     const auto near = [](P v) { return std::abs(v.x) < 800 && std::abs(v.y) < 800; };
     const auto edge = [](Point a, Point b) {
         const P v = delta(a, b);
@@ -2579,25 +2852,40 @@ std::vector<Sliver> slivers(const PolySet& copper) {
         const Ring& r = region.outline;
         const auto n = r.size();
         if (n <= 5) continue;
+        const Point* const pts = r.data();
         // The chord must go into the polygon at its first end.
         const auto inside = [&](std::size_t i, Point b) {
-            const Point p = r[(i + n - 1) % n], a = r[i], q = r[(i + 1) % n];
+            const Point p = pts[i ? i - 1 : n - 1], a = pts[i], q = pts[i + 1 == n ? 0 : i + 1];
             if (turn(p, a, q) < 0) return turn(a, b, q) >= 0 && turn(a, p, b) >= 0;
             return turn(a, b, p) < 0 || turn(a, q, b) < 0;
         };
         for (std::size_t i = 0, step = 1; i < n; i += step) {
-            const auto prior = (i + n - 1) % n;
-            Point tip = r[i];
+            const auto prior = i ? i - 1 : n - 1;
+            const Point p_prior = pts[prior];
+            Point tip = pts[i];
             step = 1;
-            while (near(edge(tip, r[prior])) && step < n) tip = r[(i + step++) % n];
+            P u = edge(tip, p_prior);
+            while (near(u) && step < n) {
+                const std::size_t idx = i + step++;
+                tip = pts[idx < n ? idx : idx - n];
+                u = edge(tip, p_prior);
+            }
             if (step >= n) break;
             // Both searches start at i, even if the first one moved the tip.
-            Point after = r[(i + 1) % n];
-            for (std::size_t j = 1; near(edge(tip, after)) && j < n; ++j) after = r[(i + j) % n];
-            const P u = edge(tip, r[prior]), v = edge(tip, after);
-            if (u.x * v.x + u.y * v.y <= 0 || !inside(prior, after)) continue;
+            Point after = pts[i + 1 == n ? 0 : i + 1];
+            P v = edge(tip, after);
+            for (std::size_t j = 2; near(v) && j < n; ++j) {
+                const std::size_t idx = i + j;
+                after = pts[idx < n ? idx : idx - n];
+                v = edge(tip, after);
+            }
+            const std::int64_t dot_uv = u.x * v.x + u.y * v.y;
+            if (dot_uv <= 0) continue;
             const double a = static_cast<double>(squared(u)), b = static_cast<double>(squared(v));
-            const double width2 = static_cast<double>(squared(edge(r[prior], after)));
+            const double d = static_cast<double>(dot_uv);
+            if (d * d <= cos2_floor * a * b) continue;
+            if (!inside(prior, after)) continue;
+            const double width2 = static_cast<double>(squared(edge(p_prior, after)));
             const double twice_cos = std::abs((width2 - a - b) / (std::sqrt(a) * std::sqrt(b)));
             if (twice_cos > limit && 2 - twice_cos > std::numeric_limits<float>::epsilon() && width2 > 80000.0 * 80000)
                 found.push_back({tip, std::acos(twice_cos / 2) * (180 / std::numbers::pi)});
@@ -2619,7 +2907,8 @@ std::vector<Ring> fracture_cached(PolySet input, PlaneCache* cache, const std::v
         Point low;
     };
     std::vector<Ring> result;
-    for (Region& region : simplify_cached(std::move(input), cache, cache_ids)) {
+    // A separate union can change hole order. Fracture uses that order for cuts.
+    for (Region& region : simplify_components(std::move(input), cache, cache_ids, false)) {
         if (region.holes.empty()) {
             result.push_back(std::move(region.outline));
             continue;
@@ -2643,8 +2932,9 @@ std::vector<Ring> fracture_cached(PolySet input, PlaneCache* cache, const std::v
         edges.reserve(capacity);
         auto append = [&](const Ring& r) {
             const auto base = edges.size();
-            for (std::size_t i = 0; i < r.size(); ++i) {
-                const auto next = (i + 1) % r.size();
+            const std::size_t m = r.size();
+            for (std::size_t i = 0; i < m; ++i) {
+                const auto next = i + 1 == m ? std::size_t{0} : i + 1;
                 edges.push_back({r[i], r[next], base + next});
             }
         };
@@ -2656,28 +2946,43 @@ std::vector<Ring> fracture_cached(PolySet input, PlaneCache* cache, const std::v
             low = std::min(low, p.y);
             high = std::max(high, p.y);
         }
+        struct BinEdge {
+            std::int32_t max_x;
+            std::uint32_t idx;
+        };
         const auto count = std::min<std::size_t>(holes.size(), 2048);
-        std::vector<std::vector<std::size_t>> bins(count);
+        const std::uint64_t y_span = static_cast<std::uint64_t>(std::int64_t{high} - low + 1);
+        const std::uint64_t y_scale = ((static_cast<std::uint64_t>(count) << 32) - 1) / y_span;
+        std::vector<std::vector<BinEdge>> bins(count);
         auto bin = [&](std::int32_t y) {
-            const auto dy = std::int64_t{std::clamp(y, low, high)} - low;
-            return static_cast<std::size_t>(dy * static_cast<std::int64_t>(count) / (std::int64_t{high} - low + 1));
+            const auto dy = static_cast<std::uint64_t>(std::int64_t{std::clamp(y, low, high)} - low);
+            return static_cast<std::size_t>((dy * y_scale) >> 32);
         };
         std::size_t indexed = 0;
         for (const Hole& h : holes) {
             for (; indexed < edges.size(); ++indexed) {
                 const Edge& e = edges[indexed];
+                const BinEdge be{std::max(e.a.x, e.b.x), static_cast<std::uint32_t>(indexed)};
                 const auto last = bin(std::max(e.a.y, e.b.y));
-                for (auto k = bin(std::min(e.a.y, e.b.y)); k <= last; ++k) bins[k].push_back(indexed);
+                for (auto k = bin(std::min(e.a.y, e.b.y)); k <= last; ++k) bins[k].push_back(be);
             }
             const Point p = (*h.ring)[h.start];
             std::size_t hit = edges.size();
             Point split_at{INT32_MIN, p.y};
-            for (std::size_t i : bins[bin(p.y)]) {
+            // Holes are added left-to-right, so scanning the bin in reverse finds a near edge first
+            // and prunes older edges by their monotone upper bound max_x. Preserve exact first-edge ties.
+            const auto& bvec = bins[bin(p.y)];
+            for (std::size_t bi = bvec.size(); bi-- > 0;) {
+                const BinEdge be = bvec[bi];
+                if (hit != edges.size() && be.max_x < split_at.x) continue;
+                const std::size_t i = be.idx;
                 const auto& [a, b, next] = edges[i];
                 if (p.y < std::min(a.y, b.y) || p.y > std::max(a.y, b.y)) continue;
+                if (std::min(a.x, b.x) > p.x) continue;
+                if (hit != edges.size() && std::max(a.x, b.x) < split_at.x) continue;
                 const P d = delta(a, b);
                 const auto x = d.y ? a.x + rescale(d.x, std::int64_t{p.y} - a.y, d.y) : std::max(a.x, b.x);
-                if (x <= p.x && (hit == edges.size() || x > split_at.x)) {
+                if (x <= p.x && (hit == edges.size() || x > split_at.x || (x == split_at.x && i < hit))) {
                     hit = i;
                     split_at.x = static_cast<std::int32_t>(x);
                 }
