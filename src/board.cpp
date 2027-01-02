@@ -457,7 +457,8 @@ struct SimpleFields {
     // Standard hidden non-copper, non-Edge.Cuts footprint (property "Name" "Value" ...).
     // Fast single-pass scan: requires pure ASCII with no escapes, a single standard silk/fab
     // layer, (hide yes), and balanced simple sublists so invalid/special forms stay on the full parser.
-    bool hidden_property() {
+    // When reject_vars is true, also rejects any '$' or '{' so callers need not rescan for ${ / {dollar}.
+    bool hidden_property(bool reject_vars = false) {
         const char* const d = text.data();
         const std::size_t n = text.size();
         if (n < 28 || std::memcmp(d, "(property ", 10) != 0) return false;
@@ -465,16 +466,44 @@ struct SimpleFields {
         auto skip_ws = [&] {
             while (p < n && static_cast<unsigned char>(d[p]) <= ' ' && scan::is_space(d[p])) ++p;
         };
+#if defined(HD_SCAN_SSE2)
+        const __m128i kQuote = _mm_set1_epi8('"');
+        const __m128i kSlash = _mm_set1_epi8('\\');
+        const __m128i kDollar = _mm_set1_epi8('$');
+        const __m128i kBrace = _mm_set1_epi8('{');
+        const __m128i kMaskFE = _mm_set1_epi8(static_cast<char>(0xfe));
+        const __m128i kLParen = _mm_set1_epi8('(');
+#endif
         auto skip_quoted = [&]() -> bool {
             skip_ws();
             if (p >= n || d[p] != '"') return false;
             ++p;
+#if defined(HD_SCAN_SSE2)
+            while (p + 16 <= n) {
+                const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + p));
+                __m128i bad = _mm_or_si128(_mm_cmpeq_epi8(v, kQuote), _mm_cmpeq_epi8(v, kSlash));
+                if (reject_vars)
+                    bad = _mm_or_si128(bad, _mm_or_si128(_mm_cmpeq_epi8(v, kDollar), _mm_cmpeq_epi8(v, kBrace)));
+                const unsigned m = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(bad, v)));
+                if (m) {
+                    p += static_cast<std::size_t>(std::countr_zero(m));
+                    if (d[p] == '"') {
+                        ++p;
+                        return p >= n || scan::is_space(d[p]) || d[p] == '(' || d[p] == ')';
+                    }
+                    return false;
+                }
+                p += 16;
+            }
+            return false;
+#else
             while (p < n) {
                 const unsigned char ch = static_cast<unsigned char>(d[p++]);
                 if (ch == '"') return p >= n || scan::is_space(d[p]) || d[p] == '(' || d[p] == ')';
-                if (ch >= 0x80 || ch == '\\') return false;
+                if (ch >= 0x80 || ch == '\\' || (reject_vars && (ch == '$' || ch == '{'))) return false;
             }
             return false;
+#endif
         };
         skip_ws();
         const auto name = p;
@@ -495,10 +524,27 @@ struct SimpleFields {
             return t;
         }();
         while (p < n) {
-            while (p < n && kPropCls[static_cast<unsigned char>(d[p])] == 0) ++p;
+#if defined(HD_SCAN_SSE2)
+            while (p + 16 <= n) {
+                const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + p));
+                const __m128i paren = _mm_cmpeq_epi8(_mm_and_si128(v, kMaskFE), kLParen);
+                __m128i hit = _mm_or_si128(paren, _mm_or_si128(_mm_cmpeq_epi8(v, kQuote), _mm_cmpeq_epi8(v, kSlash)));
+                if (reject_vars)
+                    hit = _mm_or_si128(hit, _mm_or_si128(_mm_cmpeq_epi8(v, kDollar), _mm_cmpeq_epi8(v, kBrace)));
+                const unsigned m = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(hit, v)));
+                if (m) {
+                    p += static_cast<std::size_t>(std::countr_zero(m));
+                    break;
+                }
+                p += 16;
+            }
+#endif
+            while (p < n && kPropCls[static_cast<unsigned char>(d[p])] == 0 &&
+                   !(reject_vars && (d[p] == '$' || d[p] == '{')))
+                ++p;
             if (p >= n) break;
             const std::uint8_t cls = kPropCls[static_cast<unsigned char>(d[p])];
-            if (cls == 4) return false;
+            if (cls == 4 || cls == 0) return false;
             if (cls == 1) {
                 const std::size_t rem = n - p;
                 if (depth == 1) {
@@ -540,13 +586,34 @@ struct SimpleFields {
                 if (!scan::starts_string(d, p, string_end)) return false;
                 ++p;
                 bool closed = false;
-                while (p < n) {
-                    const std::uint8_t qc = kPropCls[static_cast<unsigned char>(d[p++])];
+#if defined(HD_SCAN_SSE2)
+                while (p + 16 <= n) {
+                    const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + p));
+                    __m128i bad = _mm_or_si128(_mm_cmpeq_epi8(v, kQuote), _mm_cmpeq_epi8(v, kSlash));
+                    if (reject_vars)
+                        bad = _mm_or_si128(bad, _mm_or_si128(_mm_cmpeq_epi8(v, kDollar), _mm_cmpeq_epi8(v, kBrace)));
+                    const unsigned m = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(bad, v)));
+                    if (m) {
+                        p += static_cast<std::size_t>(std::countr_zero(m));
+                        if (d[p] == '"') {
+                            ++p;
+                            closed = true;
+                            break;
+                        }
+                        return false;
+                    }
+                    p += 16;
+                }
+#endif
+                while (!closed && p < n) {
+                    const std::uint8_t qc = kPropCls[static_cast<unsigned char>(d[p])];
                     if (qc == 3) {
+                        ++p;
                         closed = true;
                         break;
                     }
-                    if (qc == 4) return false;
+                    if (qc == 4 || (reject_vars && (d[p] == '$' || d[p] == '{'))) return false;
+                    ++p;
                 }
                 if (!closed || (p < n && !scan::is_space(d[p]) && d[p] != '(' && d[p] != ')')) return false;
                 string_end = p;
@@ -4247,9 +4314,8 @@ private:
     // KiCad writes most filled vertices as dd.dddddd or ddd.dddddd.
     // Remove the point, then check and combine eight digits in parallel.
     // Leave all other formats, signs and error handling to the scalar reader.
-    static bool fill_decimal(const char*& cur, const char* end, double& nm) {
+    static inline bool fill_decimal_fast(const char*& cur, double& nm) {
         if constexpr (std::endian::native != std::endian::little) return false;
-        if (end - cur < 11) return false;
         const char* p = cur + (cur[2] != '.');
         if (p[2] != '.' || (p[9] != ' ' && p[9] != ')')) return false;
         const unsigned hundreds = p == cur ? 0u : static_cast<unsigned>(cur[0] - '0');
@@ -4262,9 +4328,10 @@ private:
         constexpr auto zeros = 0x3030303030303030ULL;
         if (((digits - zeros) | (digits + 0x4646464646464646ULL)) & 0x8080808080808080ULL) return false;
         digits -= zeros;
-        const auto pairs = (10 * digits + (digits >> 8)) & 0x00ff00ff00ff00ffULL;
-        const auto groups = (100 * pairs + (pairs >> 16)) & 0x0000ffff0000ffffULL;
-        nm = hundreds * 100000000u + static_cast<unsigned>(groups) * 10000u + static_cast<unsigned>(groups >> 32);
+        const auto pairs = ((digits * 2561ULL) >> 8) & 0x00ff00ff00ff00ffULL;
+        const auto groups = ((pairs * 6553601ULL) >> 16) & 0x0000ffff0000ffffULL;
+        nm = static_cast<double>(hundreds * 100000000u + static_cast<unsigned>(groups) * 10000u +
+                                 static_cast<unsigned>(groups >> 32));
         cur = p + 9;
         return true;
     }
@@ -4277,25 +4344,28 @@ private:
         const char* cur = raw.data() + at + 4;
         const char* const end = raw.data() + raw.size();
         out.reserve(static_cast<std::size_t>(end - cur) / 16);
-        const bool has_sentinel = (cur < end && end[-1] == ')');
+        if (cur >= end || end[-1] != ')') return false;
         static constexpr unsigned kScale[] = {1000000, 100000, 10000, 1000, 100, 10, 1};
+        const char* const safe_end = (end - cur >= 16) ? (end - 16) : cur;
         while (cur < end) {
-            const char ch = *cur++;
-            if (ch != '(') continue;
-            if (end - cur < 3 || cur[0] != 'x' || cur[1] != 'y' || !scan::is_space(cur[2])) {
-                out.clear();
-                return false;
+            if (cur[0] == ')' && cur + 6 <= end && cur[1] == ' ' && cur[2] == '(' && cur[3] == 'x' &&
+                cur[4] == 'y' && cur[5] == ' ') {
+                cur += 6;
+            } else {
+                const char ch = *cur++;
+                if (ch != '(') continue;
+                if (end - cur < 3 || cur[0] != 'x' || cur[1] != 'y' || !scan::is_space(cur[2])) {
+                    out.clear();
+                    return false;
+                }
+                cur += 3;
             }
-            cur += 3;
             double v[2];
             for (double& nm : v) {
-                if (!has_sentinel) {
-                    if (parse_coord_ptr(cur, end, nm) != CoordStatus::Ok)
-                        throw ParseError("filled_polygon: bad coordinate", line);
-                    continue;
+                if (static_cast<unsigned char>(*cur) <= ' ') {
+                    while (*cur == ' ' || *cur == '\t' || *cur == '\n' || *cur == '\r') ++cur;
                 }
-                while (*cur == ' ' || *cur == '\t' || *cur == '\n' || *cur == '\r') ++cur;
-                if (fill_decimal(cur, end, nm)) continue;
+                if (cur < safe_end && fill_decimal_fast(cur, nm)) continue;
                 const char* const s0 = cur;
                 const bool neg = *cur == '-';
                 if (neg || *cur == '+') ++cur;
@@ -4635,73 +4705,80 @@ private:
             if (c.is_list && c.head() == "effects") text = new_overbar_notation(text);
     }
 
+    static std::uint64_t field_bloom_bit(std::string_view s) {
+        std::uint64_t h = 14695981039346656037ULL;
+        for (unsigned char c : s) h = (h ^ c) * 1099511628211ULL;
+        return (std::uint64_t{1} << (h & 63)) | (std::uint64_t{1} << ((h >> 6) & 63));
+    }
+
     // A footprint's (property NAME TEXT ...) or (fp_text KIND TEXT ...), put in its fields as
     // KiCad 10.0.9 does (pcb_io_kicad_sexpr_parser.cpp). `own` counts the fields it added.
-    void read_field(const SNode& n, Footprint& fp, int& own) {
+    void read_field(const SNode& n, Footprint& fp, int& own, std::uint64_t& field_mask) {
         const bool property = n.head() == "property";
-        std::string name, text;
+        std::string_view name_sv, text_sv;
         std::string_view raw;
         if (n.skipped) {
             raw = text_.substr(n.raw_begin, n.raw_end - n.raw_begin);
             SimpleFields sf(raw);
-            if (property && sf.take("(property ") && sf.quoted(sf.number) && sf.quoted(sf.value)) {
-                name.assign(sf.number);
-                text.assign(sf.value);
-            } else {
-                SNode raw_atoms[4];
-                std::span<const SNode> atoms{raw_atoms, leading_atoms(raw, raw_atoms)};
-                std::size_t at = 2;
-                if (!property && atoms.size() > 2 && !atoms[2].is_list && !atoms[2].quoted && atoms[2].atom == "locked") at = 3;
-                if (atoms.size() <= at || atoms[1].is_list || atoms[at].is_list) return;
-                name = std::move(raw_atoms[1].atom);
-                text = std::move(raw_atoms[at].atom);
-            }
+            if (!property || !sf.take("(property ") || !sf.quoted(sf.number) || !sf.quoted(sf.value)) return;
+            name_sv = sf.number;
+            text_sv = sf.value;
         } else {
             const auto& atoms = n.items;
             std::size_t at = 2;
             // KiCad 7 and older: (fp_text user locked "text" ...).
             if (!property && atoms.size() > 2 && !atoms[2].is_list && !atoms[2].quoted && atoms[2].atom == "locked") at = 3;
             if (atoms.size() <= at || atoms[1].is_list || atoms[at].is_list) return;
-            name = atoms[1].atom;
-            text = atoms[at].atom;
+            name_sv = atoms[1].atom;
+            text_sv = atoms[at].atom;
         }
-        auto set = [&](std::string_view field) {
+        auto take_text = [&]() -> std::string { return std::string(text_sv); };
+        auto set = [&](std::string_view field, std::string&& val) {
+            const std::uint64_t bit = field_bloom_bit(field);
+            if ((field_mask & bit) != bit) return false;
             for (FootprintField& f : fp.fields)
                 if (f.name == field) {
-                    f.text = std::move(text);
+                    f.text = std::move(val);
                     return true;
                 }
             return false;
         };
         if (property) {
             if (version_ < 20230620) {  // before fields, properties held other things too
-                if (name == "ki_keywords" || name == "ki_locked" || name == "Sheetfile" || name == "Sheet file") return;
-                if (name == "Sheetname" || name == "Sheet name") {
-                    fp.sheet = std::move(text);
+                if (name_sv == "ki_keywords" || name_sv == "ki_locked" || name_sv == "Sheetfile" || name_sv == "Sheet file") return;
+                if (name_sv == "Sheetname" || name_sv == "Sheet name") {
+                    fp.sheet = take_text();
                     return;
                 }
-                if (name == "ki_description") {
-                    set("Description");
+                if (name_sv == "ki_description") {
+                    set("Description", take_text());
                     return;
                 }
             }
-            if (name == "ki_fp_filters" || name == "Footprint") return;
-            apply_legacy_overbars(n, text);
-            if (set(name)) return;
+            if (name_sv == "ki_fp_filters" || name_sv == "Footprint") return;
+            std::string val = take_text();
+            apply_legacy_overbars(n, val);
+            if (set(name_sv, std::move(val))) return;
             // Its ordinal, which names a field that has no name: from 42 up.
             const int ordinal = 42 + own++;
-            if (name.empty()) name = "Field" + std::to_string(ordinal);
-            fp.fields.push_back({std::move(name), std::move(text)});
+            std::string fname = name_sv.empty() ? ("Field" + std::to_string(ordinal))
+                                                : std::string(name_sv);
+            field_mask |= field_bloom_bit(fname);
+            fp.fields.push_back({std::move(fname), std::move(val)});
             return;
         }
-        expand_legacy_text(text);
-        apply_legacy_overbars(n, text);
-        if (name == "reference") set("Reference");
-        else if (name == "value") set("Value");
+        std::string val = take_text();
+        expand_legacy_text(val);
+        apply_legacy_overbars(n, val);
+        if (name_sv == "reference") set("Reference", std::move(val));
+        else if (name_sv == "value") set("Value", std::move(val));
         // Hidden text is a field to KiCad 10, named by how many there are already. A field with
         // that name can be there: the first one counts.
-        else if (name == "user" && (n.skipped ? raw.find("hide") != std::string_view::npos && hidden(parse_sexpr(raw)) : hidden(n)))
-            fp.fields.push_back({"Field" + std::to_string(fp.fields.size()), std::move(text)});
+        else if (name_sv == "user" && (n.skipped ? raw.find("hide") != std::string_view::npos && hidden(parse_sexpr(raw)) : hidden(n))) {
+            std::string fname = "Field" + std::to_string(fp.fields.size());
+            field_mask |= field_bloom_bit(fname);
+            fp.fields.push_back({std::move(fname), std::move(val)});
+        }
     }
 
     // Whether KiCad makes a (property ...) an item of the footprint: some names only carry data.
@@ -4753,8 +4830,12 @@ private:
 
     void read_footprint(const SNode& n) {
         Footprint fp;
-        fp.fields.reserve(16);
-        for (const char* always : {"Reference", "Value", "Datasheet", "Description"}) fp.fields.push_back({always, ""});
+        fp.fields.reserve(std::clamp<std::size_t>(n.items.size(), 16, 64));
+        std::uint64_t field_mask = 0;
+        for (const char* always : {"Reference", "Value", "Datasheet", "Description"}) {
+            field_mask |= field_bloom_bit(always);
+            fp.fields.push_back({always, ""});
+        }
         fp.line = n.line;
         fp.locked = locked(n);
         if (const auto* d = n.find("descr")) fp.description = d->atom_at(1);
@@ -4872,14 +4953,14 @@ private:
             }
             if (c.skipped) {
                 if (h == "property") {
-                    read_field(c, fp, own_fields);
+                    read_field(c, fp, own_fields, field_mask);
                     continue;
                 }
                 if (drawings_ && (h == "image" || h == "point")) add_raw_uuid(text_.substr(c.raw_begin, c.raw_end - c.raw_begin));
                 if (h != "pad" || !(b_.read & reads::kPads)) continue;
             } else inspect_item(c, h, true);
             if (h == "property" || h == "fp_text") {
-                read_field(c, fp, own_fields);
+                read_field(c, fp, own_fields, field_mask);
                 if (!hidden(c)) unread_physical(c);
                 if (usable && (b_.read & reads::kText)) read_text(c, index, place, nullptr, fp.back);
                 // Before KiCad 8 the sheet of a footprint was a property.
@@ -5173,11 +5254,141 @@ bool keep_in_footprint(std::string_view kw, std::string_view raw, Reads what, st
     return true;
 }
 
+// Skip the standard KiCad spelling of a hidden footprint property in one pass.
+// Matches the exact criteria of SimpleFields::hidden_property(RejectVars) and
+// leaves pos/line at the byte just after the closing ')'.
+template <bool RejectVars>
+bool fast_skip_fp_property(std::string_view text, std::size_t& pos, int& line) {
+    const char* cur = text.data() + pos;
+    const char* const end = text.data() + text.size();
+    auto take = [&]<std::size_t N>(const char (&literal)[N]) {
+        if (static_cast<std::size_t>(end - cur) < N - 1 || std::memcmp(cur, literal, N - 1) != 0) return false;
+        cur += N - 1;
+        return true;
+    };
+#if defined(HD_SCAN_SSE2)
+    const __m128i kQuote = _mm_set1_epi8('"');
+    const __m128i kSlash = _mm_set1_epi8('\\');
+    const __m128i kNl = _mm_set1_epi8('\n');
+    const __m128i kDollar = _mm_set1_epi8('$');
+    const __m128i kBrace = _mm_set1_epi8('{');
+    const __m128i kMaskFE = _mm_set1_epi8(static_cast<char>(0xfe));
+    const __m128i kLParen = _mm_set1_epi8('(');
+#endif
+    auto scan_quoted = [&]() -> std::string_view {
+        if (cur >= end || *cur != '"') return {};
+        const char* const q0 = cur++;
+#if defined(HD_SCAN_SSE2)
+        while (end - cur >= 16) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cur));
+            __m128i bad = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, kQuote), _mm_cmpeq_epi8(v, kSlash)),
+                                       _mm_cmpeq_epi8(v, kNl));
+            if constexpr (RejectVars)
+                bad = _mm_or_si128(bad, _mm_or_si128(_mm_cmpeq_epi8(v, kDollar), _mm_cmpeq_epi8(v, kBrace)));
+            const unsigned m = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(bad, v)));
+            if (m) {
+                cur += std::countr_zero(m);
+                if (*cur == '"') {
+                    ++cur;
+                    return {q0, static_cast<std::size_t>(cur - q0)};
+                }
+                return {};
+            }
+                cur += 16;
+            }
+            return {};
+#else
+        while (cur < end) {
+            const unsigned char c = static_cast<unsigned char>(*cur++);
+            if (c == '"') return {q0, static_cast<std::size_t>(cur - q0)};
+            if (c >= 0x80 || c == '\\' || c == '\n' || (RejectVars && (c == '$' || c == '{'))) return {};
+        }
+        return {};
+#endif
+    };
+    auto scan_field = [&]() -> bool {
+#if defined(HD_SCAN_SSE2)
+        while (end - cur >= 16) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cur));
+            const __m128i paren = _mm_cmpeq_epi8(_mm_and_si128(v, kMaskFE), kLParen);
+            __m128i bad = _mm_or_si128(
+                _mm_or_si128(paren, _mm_or_si128(_mm_cmpeq_epi8(v, kQuote), _mm_cmpeq_epi8(v, kSlash))),
+                _mm_cmpeq_epi8(v, kNl));
+            if constexpr (RejectVars)
+                bad = _mm_or_si128(bad, _mm_or_si128(_mm_cmpeq_epi8(v, kDollar), _mm_cmpeq_epi8(v, kBrace)));
+            const unsigned m = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(bad, v)));
+            if (m) {
+                cur += std::countr_zero(m);
+                return *cur++ == ')';
+            }
+            cur += 16;
+        }
+        return false;
+#else
+        while (cur < end) {
+            const unsigned char c = static_cast<unsigned char>(*cur++);
+            if (c == ')') return true;
+            if (c >= 0x80 || c == '(' || c == '"' || c == '\\' || c == '\n' ||
+                (RejectVars && (c == '$' || c == '{')))
+                return false;
+        }
+        return false;
+#endif
+    };
+    if (!take(" ")) return false;
+    const std::string_view key = scan_quoted();
+    if (key.empty() || key == "\"Sheetname\"" || key == "\"Sheet name\"") return false;
+    if (!take(" ")) return false;
+    if (scan_quoted().empty()) return false;
+    int nl = 0;
+    if (!take("\n\t\t\t(at ") || !scan_field()) return false;
+    ++nl;
+    if (take("\n\t\t\t(unlocked yes)")) ++nl;
+    if (!take("\n\t\t\t(layer \"")) return false;
+    if (!(take("F.Fab\")") || take("B.Fab\")") || take("F.SilkS\")") || take("B.SilkS\")"))) return false;
+    ++nl;
+    if (!take("\n\t\t\t(hide yes)")) return false;
+    ++nl;
+    if (!take("\n\t\t\t(uuid \"") || end - cur < 36) return false;
+    {
+#if defined(HD_SCAN_SSE2)
+        auto special = [&](const char* p) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            __m128i bad = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, kQuote), _mm_cmpeq_epi8(v, kSlash)),
+                                       _mm_cmpeq_epi8(v, kNl));
+            if constexpr (RejectVars)
+                bad = _mm_or_si128(bad, _mm_or_si128(_mm_cmpeq_epi8(v, kDollar), _mm_cmpeq_epi8(v, kBrace)));
+            return _mm_movemask_epi8(_mm_or_si128(bad, v));
+        };
+        if (special(cur) || special(cur + 16) || special(cur + 20)) return false;
+#else
+        for (int i = 0; i < 36; ++i) {
+            const unsigned char c = static_cast<unsigned char>(cur[i]);
+            if (c >= 0x80 || c == '"' || c == '\\' || c == '\n' || (RejectVars && (c == '$' || c == '{')))
+                return false;
+        }
+#endif
+        cur += 36;
+    }
+    if (!take("\")\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size ") || !scan_field() ||
+        !take("\n\t\t\t\t\t(thickness ") || !scan_field() || !take("\n\t\t\t\t)"))
+        return false;
+    nl += 6;
+    if (take("\n\t\t\t\t(justify ")) {
+        if (!scan_field()) return false;
+        ++nl;
+    }
+    if (!take("\n\t\t\t)\n\t\t)")) return false;
+    nl += 2;
+    line += nl;
+    pos = static_cast<std::size_t>(cur - text.data());
+    return true;
+}
+
 // Skip the standard KiCad spelling of a footprint line on a drawing layer.
 // On any other spelling, let the ordinary list scanner handle the entire line.
 // Check all variable fields for syntax that could change nesting or line counts.
-bool fast_skip_fp_graphic(std::string_view, std::string_view kw, std::string_view text,
-                          std::size_t& pos, int& line) {
+bool fast_skip_fp_graphic(std::string_view kw, std::string_view text, std::size_t& pos, int& line) {
     if (kw != "fp_line") return false;
     const char* cur = text.data() + pos;
     const char* const end = text.data() + text.size();
@@ -5245,6 +5456,17 @@ bool fast_skip_fp_graphic(std::string_view, std::string_view kw, std::string_vie
     return true;
 }
 
+template <bool SkipGraphics, bool SkipProps, bool RejectVars>
+int fast_skip_fp_child(std::string_view, std::string_view kw, std::string_view text, std::size_t& pos, int& line) {
+    if constexpr (SkipProps) {
+        if (kw == "property" && fast_skip_fp_property<RejectVars>(text, pos, line)) return 2;
+    }
+    if constexpr (SkipGraphics) {
+        if (fast_skip_fp_graphic(kw, text, pos, line)) return 1;
+    }
+    return 0;
+}
+
 int keep_nested_kw(std::string_view parent, std::string_view kw, Reads what) {
     if (parent == "zone") return (kw == "filled_polygon" || kw == "fill_segments") ? -1 : 1;
     if (kw.size() >= 3 && kw[0] == 'f' && kw[1] == 'p' && kw[2] == '_') return kw == "fp_text" ? 1 : 0;
@@ -5260,9 +5482,8 @@ bool keep_nested(std::string_view parent, std::string_view kw, std::string_view 
                  std::atomic<bool>* user_line) {
     if (parent == "zone") return kw != "filled_polygon" && kw != "fill_segments";  // fills: read from the text
     if (kw == "property")
-        return (what & reads::kDrawings) || !SimpleFields(raw).hidden_property() ||
-               (may_have_properties && raw.find("custom_property") != raw.npos) ||
-               ((what & reads::kText) && (raw.find("${") != raw.npos || raw.find("{dollar}") != raw.npos));
+        return (what & reads::kDrawings) || !SimpleFields(raw).hidden_property((what & reads::kText) != 0) ||
+               (may_have_properties && raw.find("custom_property") != raw.npos);
     if (kw == "at" || kw == "layer" || kw == "uuid") return !SimpleFields(raw).header(kw);
     if (kw == "pad") return ((what & reads::kPads) || may_have_kicad11_fields(raw)) && !SimpleFields(raw).pad();
     if (may_have_properties && raw.find("custom_property") != raw.npos) return true;
@@ -5372,7 +5593,15 @@ Board read_impl(std::string_view text, StageTimes* times, unsigned threads, Read
     filter.parents[0] = "footprint";
     filter.parents[1] = "zone";
     filter.nested_kw = [what](std::string_view parent, std::string_view kw) { return keep_nested_kw(parent, kw, what); };
-    if (!(what & (reads::kPhysical | reads::kDrawings | reads::kMaskRuleGraphics))) filter.fast_skip = fast_skip_fp_graphic;
+    const bool skip_graphics = !(what & (reads::kPhysical | reads::kDrawings | reads::kMaskRuleGraphics));
+    const bool skip_props = !(what & reads::kDrawings) && !may_have_properties;
+    const bool reject_vars = (what & reads::kText) != 0;
+    static constexpr FastSkipFn kFastSkip[2][2][2] = {
+        {{nullptr, nullptr}, {&fast_skip_fp_child<false, true, false>, &fast_skip_fp_child<false, true, true>}},
+        {{&fast_skip_fp_child<true, false, false>, &fast_skip_fp_child<true, false, false>},
+         {&fast_skip_fp_child<true, true, false>, &fast_skip_fp_child<true, true, true>}},
+    };
+    filter.fast_skip = kFastSkip[skip_graphics ? 1 : 0][skip_props ? 1 : 0][reject_vars ? 1 : 0];
     if (!(what & (reads::kPhysical | reads::kDrawings)) && (what & reads::kCourtyards) && (what & reads::kCopperGraphics))
         filter.direct = [what](std::string_view parent, std::string_view kw, std::string_view raw) {
             if (kw != "fp_line" || parent != "footprint" || raw.find("User.") != raw.npos) return false;

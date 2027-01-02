@@ -2466,3 +2466,83 @@ TEST_CASE("filtered reads stay monotonic with full reads on skipped items contai
         }
     }
 }
+
+TEST_CASE("fast-skipped KiCad 8/9 hidden footprint properties keep fields and line numbers", "[board][sexpr]") {
+    const std::string pcb =
+        "(kicad_pcb\n"
+        "\t(version 20241229)\n"
+        "\t(layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "\t(net 1 \"GND\")\n"
+        "\t(footprint \"R_0402\"\n"
+        "\t\t(layer \"F.Cu\")\n"
+        "\t\t(at 10 20)\n"
+        "\t\t(property \"Reference\" \"R1\"\n"
+        "\t\t\t(at 0 -1 0)\n"
+        "\t\t\t(unlocked yes)\n"
+        "\t\t\t(layer \"F.SilkS\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000001\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t\t(justify mirror)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"Value\" \"10k\"\n"
+        "\t\t\t(at 0 1 0)\n"
+        "\t\t\t(layer \"B.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000002\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"EscapedTag\" \"x\" (layer \"F.Fab\") (hide yes) (tag \"hello\\\\world0123456789\") (effects (font (size 1 1))))\n"
+        "\t\t(property \"LongTag\" \"y\" (layer \"F.Fab\") (hide yes) (tag \"01234567890123456789\") (effects (font (size 1 1))))\n"
+        "\t\t(property \"NoThick\" \"z\"\n"
+        "\t\t\t(at 0 3 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000003\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"LongKey_0123456789_abcdef\" \"LongVal_0123456789_abcdef\"\n"
+        "\t\t\t(at 0.1234567890123456 2.1234567890123456 0)\n"
+        "\t\t\t(layer \"B.SilkS\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000004\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t)\n"
+        "\t(zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (polygon (pts (xy 150 250) (xy 160 250) (xy 160 260)))\n"
+        "\t\t(filled_polygon (layer \"F.Cu\") (pts (xy 153.558434 253.120535) (xy 154.558434 253.120535) (xy 154.558434 254.120535))))\n"
+        "\t(segment (start 0 0) (end 1 0) (width 0.2) (layer \"F.Cu\") (net 0))\n"
+        ")\n";
+    for (const Reads what : {reads::kAll, reads::kTracks | reads::kPads, reads::kAll | reads::kMaskRuleGraphics}) {
+        CAPTURE(what);
+        const Board b = read_board(pcb, nullptr, 1, what);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].reference == "R1");
+        CHECK(b.footprints[0].field("Value") == "10k");
+        CHECK(b.footprints[0].field("LongKey_0123456789_abcdef") == "LongVal_0123456789_abcdef");
+        CHECK(b.footprints[0].field("EscapedTag") == "x");
+        CHECK(b.footprints[0].field("LongTag") == "y");
+        CHECK(b.footprints[0].field("NoThick") == "z");
+        REQUIRE(b.tracks.size() == 1);
+        CHECK(b.tracks[0].line == 62);
+    }
+}

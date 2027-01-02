@@ -200,8 +200,9 @@ namespace Clipper2Lib {
 #endif
 
 	typedef std::vector<HorzSegment> HorzSegmentList;
-	typedef std::unique_ptr<LocalMinima> LocalMinima_ptr;
-	typedef std::vector<LocalMinima_ptr> LocalMinimaList;
+	// HyperDRC: store LocalMinima by value to avoid one heap allocation per minimum.
+	// Active::local_min pointers are only taken after Reset() sorts minima_list_.
+	typedef std::vector<LocalMinima> LocalMinimaList;
 	typedef std::vector<IntersectNode> IntersectNodeList;
 
 	// ReuseableDataContainer64 ------------------------------------------------
@@ -248,9 +249,11 @@ namespace Clipper2Lib {
 		IntersectNodeList intersect_nodes_;
         HorzSegmentList horz_seg_list_;
 		std::vector<HorzJoin> horz_join_list_;
-		// HyperDRC: one operation owns all its output nodes. Appending
-		// to a deque preserves the addresses in the linked rings.
+		// HyperDRC: one operation owns all its output nodes, records and edges.
+		// Deques preserve addresses without per-node heap allocations.
 		std::deque<OutPt> points_;
+		std::deque<OutRec> outrec_pool_;
+		std::deque<Active> edge_pool_;
 		OutPt* DuplicateOp(OutPt* op, bool insert_after);
 		void Reset();
 		inline void InsertScanline(int64_t y);
@@ -324,6 +327,15 @@ namespace Clipper2Lib {
 		void CleanUp();  // unlike Clear, CleanUp preserves added paths
 		void AddPath(const Path64& path, PathType polytype, bool is_open);
 		void AddPaths(const Paths64& paths, PathType polytype, bool is_open);
+	public:
+		// HyperDRC: add closed 32-bit coordinate rings directly without Paths64 copies.
+		struct Path32View {
+			const int32_t* xy;
+			size_t count;
+			bool reverse;
+		};
+	protected:
+		void AddClosedPaths32(const Path32View* paths, size_t count, PathType polytype);
 	public:
 		virtual ~ClipperBase();
 		// HyperDRC: sorted scan lines of the other components of this union.
@@ -533,6 +545,14 @@ namespace Clipper2Lib {
 		void AddClip(const Paths64& clips)
 		{
 			AddPaths(clips, PathType::Clip, false);
+		}
+		void AddSubject32(const Path32View* paths, size_t count)
+		{
+			AddClosedPaths32(paths, count, PathType::Subject);
+		}
+		void AddClip32(const Path32View* paths, size_t count)
+		{
+			AddClosedPaths32(paths, count, PathType::Clip);
 		}
 
 		bool Execute(ClipType clip_type,

@@ -150,9 +150,12 @@ bool boxes_apart(const BBox& a, const BBox& b, double grown, double limit) {
 }
 
 std::uint64_t span_mask(int from, int to) {
-    std::uint64_t m = 0;
-    for (int l = std::max(from, 0); l <= to && l < 64; ++l) m |= std::uint64_t{1} << l;
-    return m;
+    const int lo = std::max(from, 0);
+    const int hi = std::min(to, 63);
+    if (lo > hi) return 0;
+    const int len = hi - lo + 1;
+    const std::uint64_t bits = len == 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << len) - 1);
+    return bits << lo;
 }
 
 int lowest_layer(std::uint64_t m) { return m ? std::countr_zero(m) : -1; }
@@ -251,6 +254,10 @@ public:
     }
 
     std::size_t cells() const { return nx_ * ny_; }
+    std::size_t cell_count(const BBox& b) const {
+        if (entries_.empty()) return 0;
+        return (ix(b.maxx) - ix(b.minx) + 1) * (iy(b.maxy) - iy(b.miny) + 1);
+    }
 
     template <class F>
     void each_cell(const BBox& b, F&& f) const { for_cells(b, f); }
@@ -263,20 +270,39 @@ public:
     template <class F>
     void pairs_in(std::size_t c, F&& f) const {
         const std::uint32_t *b = entries_.data() + start_[c], *e = entries_.data() + start_[c + 1];
+        if (e - b < 2) return;
+        const std::size_t cy = c / nx_, cx = c - cy * nx_;
+        const double cx_lo = ox_ + static_cast<double>(cx) * cell_;
+        const double cy_lo = oy_ + static_cast<double>(cy) * cell_;
+        const double eps = cell_ * 1e-12 + 1.0;
         for (const std::uint32_t* i = b; i != e; ++i) {
             const BBox& bi = shapes_[*i].box;
             for (const std::uint32_t* j = i + 1; j != e; ++j)
-                if (const BBox& bj = shapes_[*j].box; bi.overlaps(bj) && low_corner(bi, bj) == c) f(*i, *j);
+                if (const BBox& bj = shapes_[*j].box;
+                    bi.overlaps(bj) && low_corner_is(bi, bj, cx, cy, cx_lo, cy_lo, eps))
+                    f(*i, *j);
         }
     }
     // Every shape whose box meets `b`, once each, by the same rule.
     template <class F>
     void each_near(const BBox& b, F&& f) const {
         if (entries_.empty()) return;
-        for_cells(b, [&](std::size_t c) {
-            for (std::size_t k = start_[c]; k < start_[c + 1]; ++k)
-                if (const BBox& s = shapes_[entries_[k]].box; s.overlaps(b) && low_corner(s, b) == c) f(entries_[k]);
-        });
+        const std::size_t x0 = ix(b.minx), x1 = ix(b.maxx), y0 = iy(b.miny), y1 = iy(b.maxy);
+        const double eps = cell_ * 1e-12 + 1.0;
+        for (std::size_t cy = y0; cy <= y1; ++cy) {
+            const double cy_lo = oy_ + static_cast<double>(cy) * cell_;
+            const std::size_t row = cy * nx_;
+            for (std::size_t cx = x0; cx <= x1; ++cx) {
+                const std::size_t c = row + cx;
+                const std::size_t s0 = start_[c], s1 = start_[c + 1];
+                if (s0 == s1) continue;
+                const double cx_lo = ox_ + static_cast<double>(cx) * cell_;
+                for (std::size_t k = s0; k < s1; ++k)
+                    if (const BBox& s = shapes_[entries_[k]].box;
+                        s.overlaps(b) && low_corner_is(s, b, cx, cy, cx_lo, cy_lo, eps))
+                        f(entries_[k]);
+            }
+        }
     }
 
 private:
@@ -286,8 +312,20 @@ private:
     std::vector<std::size_t> start_;
     std::vector<std::uint32_t> entries_;
 
-    std::size_t low_corner(const BBox& a, const BBox& b) const {
-        return iy(std::max(a.miny, b.miny)) * nx_ + ix(std::max(a.minx, b.minx));
+    bool low_corner_is(const BBox& a, const BBox& b, std::size_t cx, std::size_t cy, double cx_lo, double cy_lo,
+                       double eps) const {
+        // Both boxes lie in cell (cx, cy), so ix(max(minx)) <= cx and iy(max(miny)) <= cy.
+        if (cx > 0) {
+            const double mx = std::max(a.minx, b.minx);
+            if (mx < cx_lo - eps) return false;
+            if (mx <= cx_lo + eps && ix(mx) != cx) return false;
+        }
+        if (cy > 0) {
+            const double my = std::max(a.miny, b.miny);
+            if (my < cy_lo - eps) return false;
+            if (my <= cy_lo + eps && iy(my) != cy) return false;
+        }
+        return true;
     }
 
     std::size_t ix(double x) const {
@@ -2979,11 +3017,11 @@ struct Checker {
             if (kiid(uuid_of(*b)) < kiid(uuid_of(*a))) std::swap(a, b);
         }
         if (a->gone || b->gone) return;
-        Shape hole_a, hole_b;
+        std::optional<Shape> hole_a, hole_b;
         if (any_bored) {
             const bool ha = found_as_hole(*a, *b), hb = found_as_hole(*b, *a);
-            if (ha) a = &(hole_a = hole_of(*a));
-            if (hb) b = &(hole_b = hole_of(*b));
+            if (ha) a = &hole_a.emplace(hole_of(*a));
+            if (hb) b = &hole_b.emplace(hole_of(*b));
         }
         std::uint64_t common = a->layers & b->layers;
         const bool pad_holes = a->kind == SKind::Hole && b->kind == SKind::Hole && (a->src == ItemKind::Pad || b->src == ItemKind::Pad);
@@ -3221,7 +3259,7 @@ struct Checker {
             // KiCad's pad test also looks from a pad at a via's hole, and there the pad is its bore.
             if (pa && !pb && a->bored && a->bare_hole && req.value > 0) {
                 measure(limit(req.value));
-                if (!collides(gap, limit(req.value), *a, *b)) static_cast<CoreShape&>(hole_a) = bore_core(*pa);
+                if (!collides(gap, limit(req.value), *a, *b) && hole_a) static_cast<CoreShape&>(*hole_a) = bore_core(*pa);
             }
             measure(limit(req.value));
             if (!collides(gap, limit(req.value), *a, *b, &integer_actual)) return;
@@ -10959,16 +10997,34 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
 
         StageTimer zones(times, Stage::Zones);
         // Zone fills against everything near them: each fill looks at the cells under it in both
-        // grids.
+        // grids, or directly over the layer's relevant shapes when the fill spans many cells.
         std::vector<std::pair<std::size_t, const ZoneFill*>> fills_todo;
         for (std::size_t zi = 0; parts.zones() && zi < board.zones.size(); ++zi)
             if (!board.zones[zi].rule_area)
                 for (const auto& f : board.zones[zi].fills) fills_todo.emplace_back(zi, &f);
+        std::array<std::vector<std::uint32_t>, 64> layer_shapes;
+        std::vector<std::uint32_t> edge_shapes;
+        if (!fills_todo.empty()) {
+            const std::uint64_t enabled = ck.all_layers();
+            for (std::uint32_t i = 0; i < ck.shapes.size(); ++i) {
+                const Shape& s = ck.shapes[i];
+                if (s.kind == SKind::Edge) {
+                    if (parts.edge) edge_shapes.push_back(i);
+                } else if ((s.kind == SKind::Copper && parts.zone_copper) ||
+                           (s.kind == SKind::Hole && parts.hole_clearance)) {
+                    if (s.gone) continue;
+                    for (std::uint64_t m = s.layers & enabled; m; m &= m - 1)
+                        layer_shapes[static_cast<std::size_t>(std::countr_zero(m))].push_back(i);
+                }
+            }
+        }
         std::atomic<std::size_t> next_fill{0};
         std::vector<std::vector<Violation>> zfound(static_cast<std::size_t>(nthreads));
         auto zone_work = [&](int w) {
             try {
                 ResolveCache cache = ck.make_cache();
+                auto& out = zfound[static_cast<std::size_t>(w)];
+                const std::uint64_t enabled = ck.all_layers();
                 for (;;) {
                     std::size_t k = next_fill.fetch_add(1);
                     if (k >= fills_todo.size()) break;
@@ -10978,11 +11034,33 @@ DrcResult check_order(const Board& input, const Rules& rules, const DrcOptions& 
                     const BBox& pb = f->poly.box();
                     const double zm = ck.zone_margin[zi];
                     const BBox fb{pb.minx - zm, pb.miny - zm, pb.maxx + zm, pb.maxy + zm};
-                    auto near = [&, zone_i = zi, fill = f](std::uint32_t i) {
-                        ck.test_zone(ck.shapes[i], zone_i, zs, *fill, zfound[static_cast<std::size_t>(w)], cache);
-                    };
-                    bp.fine.each_near(fb, near);
-                    bp.coarse.each_near(fb, near);
+                    const bool on_enabled =
+                        f->layer >= 0 && f->layer < 64 && ((std::uint64_t{1} << f->layer) & enabled) != 0;
+                    const std::size_t cand =
+                        (on_enabled ? layer_shapes[static_cast<std::size_t>(f->layer)].size() : 0) +
+                        edge_shapes.size();
+                    const std::size_t grid_cells = bp.fine.cell_count(fb) + bp.coarse.cell_count(fb);
+                    if (grid_cells * 2 >= cand) {
+                        const int znet = board.zones[zi].net;
+                        if (on_enabled) {
+                            for (std::uint32_t i : layer_shapes[static_cast<std::size_t>(f->layer)]) {
+                                const Shape& s = ck.shapes[i];
+                                if ((znet != 0 && s.net == znet) || !s.box.overlaps(fb)) continue;
+                                ck.test_zone(s, zi, zs, *f, out, cache);
+                            }
+                        }
+                        for (std::uint32_t i : edge_shapes) {
+                            const Shape& s = ck.shapes[i];
+                            if (!s.box.overlaps(fb)) continue;
+                            ck.test_zone(s, zi, zs, *f, out, cache);
+                        }
+                    } else {
+                        auto near = [&, zone_i = zi, fill = f](std::uint32_t i) {
+                            ck.test_zone(ck.shapes[i], zone_i, zs, *fill, out, cache);
+                        };
+                        bp.fine.each_near(fb, near);
+                        bp.coarse.each_near(fb, near);
+                    }
                 }
             } catch (...) {
                 std::lock_guard<std::mutex> lock(error_mu);

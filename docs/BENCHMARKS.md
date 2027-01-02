@@ -1,5 +1,89 @@
 # Benchmarks
 
+## Pass 4 optimization across parsing, zones, geometry, and Clipper2 on 2027-01-02
+
+On ub-5 we measured pass 4 on top of `6fa0d35`. All three demo boards
+now pass the original 2% Callgrind gate from `95afe2b` without changing
+`tools/perf_budget.json`, `tools/parity_fuzz_ignore.json`, or any check.
+
+We used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0 on Ubuntu 26.04
+x86-64. Each Release build used one thread for the checker,
+`--all-track-errors` and `--creepage-kicad`, with outline fonts off.
+All three input hashes matched the original budget at `95afe2b`.
+
+| Board | Instructions at `6fa0d35` | Instructions after | Change | Change from budget | Gate |
+|---|---:|---:|---:|---:|---|
+| video | 602,157,909 | 544,626,433 | −9.55% | −25.36% | Pass |
+| vme-wren | 7,488,384,962 | 6,597,961,348 | −11.89% | +0.48% | Pass |
+| jetson-agx-thor-baseboard | 5,785,567,647 | 5,267,047,914 | −8.96% | −13.42% | Pass |
+
+**vme-wren now passes the original 2% gate.** The count fell by
+890,423,614 instructions from `6fa0d35` and is 99,762,107 below the
+limit of 6,697,723,455. The budget self-test detected a +5.02% slowdown
+added to video.
+
+The table gives millions of instructions on vme-wren, including calls.
+Rows can include other rows.
+
+| Function on vme-wren | `95afe2b` | `6fa0d35` | Pass 4 | Change from `6fa0d35` |
+|---|---:|---:|---:|---:|
+| `load_board` | 1,901.4 | 1,908.3 | 1,545.5 | −362.8 |
+| `parse_board_tree` | 829.4 | 792.9 | 550.3 | −242.6 |
+| `keep_nested` | 250.4 | 259.2 | 78.4 | −180.8 |
+| `Reader::skip_list` | 166.4 | 168.8 | 128.5 | −40.3 |
+| `Loader::read_footprint` | 283.7 | 322.2 | 285.0 | −37.2 |
+| `Loader::read_fill` | 211.2 | 211.4 | 198.6 | −12.8 |
+| `Polygon::Polygon` | 257.9 | 266.4 | 217.9 | −48.5 |
+| `Polygon::edges_near` | 153.4 | 167.9 | 14.7 | −153.2 |
+| `closest_segment_polygon` | 489.4 | 513.0 | 403.1 | −110.0 |
+| `compute_connectivity` | 335.6 | 337.0 | 227.5 | −109.5 |
+| `Checker::test_zone` | 578.7 | 561.6 | 399.7 | −161.9 |
+| `copper_slivers` | — | 1,760.0 | 1,650.5 | −109.5 |
+| `connection_width` | 2,074.5 | 1,552.2 | 1,461.6 | −90.7 |
+| `simplify_components` | — | 2,258.4 | 2,086.0 | −172.4 |
+| `ClipperBase::ExecuteInternal` | 425.5 | 865.2 | 820.9 | −44.3 |
+
+The main changes preserve exact results:
+
+- In `src/board.cpp` and `src/sexpr.cpp`, fast-skip standard hidden
+  KiCad 8/9 footprint properties in one pass, allocate skipped list
+  placeholders in the parser arena, advance quote-free deep chunks in
+  `skip_list` in bulk, scan quoted atoms with SSE2, decode standard
+  fill coordinates with SWAR, and filter footprint field lookups with
+  a 64-bit mask.
+- In `src/drc.cpp` and `src/connectivity.cpp`, iterate per-layer item
+  and shape lists directly for large zone fills, avoid division on
+  interior cell checks in `Grid` and `BoxGrid`, compute `span_mask`
+  with bit shifts, and construct bored hole shapes only when needed.
+- In `src/polygon.cpp`, scan grid cells directly in
+  `closest_segment_polygon` with exact lowest-edge tie-breaking and
+  dynamic box shrinking, shrink `Span` to 16-bit bin indices, and skip
+  out-of-range edges in `Polygon::contains`.
+- In `third_party/clipper2` and `src/polyset.cpp`, pool `OutRec` and
+  `Active` nodes in deques, store `LocalMinima` by value, import 32-bit
+  rings without copies, reuse a thread-local `Clipper64`, skip
+  separated scanline intervals, fuse collinearity/area/box checks in
+  `try_unfracture`, scan `fracture_cached` bins right-to-left with
+  exact first-edge tie-breaking, and simplify `strictly_convex` and
+  `slivers` pre-checks.
+
+Verification on native Ubuntu with KiCad 10.0.9:
+
+- All 1,565 Release CTest cases passed.
+- On 501 public boards (13 demos and 488 fixtures), KiCad 10.0.9 and
+  HyperDRC matched 11,505 findings with zero missed findings, zero
+  extra findings, and zero severity differences (580 findings beyond
+  KiCad's limits).
+- All 200 fixed seeds and 313 saved seeds passed (1 fixed and 4 saved
+  had KiCad repeat-run variation matching HyperDRC).
+- All 13 demos and seed 104094224 gave identical reports at 1 and 8
+  threads in default and KiCad modes, and matched `ba28f27` across
+  `platform_reports` modes and full-union contours/holes.
+- C++ coverage reached 96.4% overall and 100.0% across all 725 changed
+  executable lines in `src/`. Python coverage reached 99%. Compared
+  coverage fell from 2,734 to 2,727 uncovered lines against the
+  unchanged baseline of 2,760.
+
 ## Copper sliver checks after the hole correction on 2027-01-01
 
 On ub-5 we compared the corrected checker at `ba28f27` with the next

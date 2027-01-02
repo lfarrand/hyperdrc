@@ -247,3 +247,18 @@ TEST_CASE("large files are parsed in parallel, with the same tree and lines", "[
         CHECK_THAT(e.what(), Catch::Matchers::ContainsSubstring("line"));
     }
 }
+
+TEST_CASE("skip_list handles deep quote-free 64-byte chunks with zero or two closing parens", "[sexpr]") {
+    // Chunk 0 (bytes 0..63 after "(blob"): opens depth 2 via "(deep" then stays in depth 2.
+    // Chunk 1 (bytes 64..127): 64 bytes with no ')' -> hits m_rp == 0 bulk advance.
+    // Chunk 2 (bytes 128..191): starts with "))" at depth 2 with no prior '(' -> breaks out of bulk loop.
+    // Tail padding ensures n - base > 64 when entering chunk 2.
+    const std::string text = "(root\n (blob (deep " + std::string(121, 'a') + ")) " + std::string(80, ' ') +
+                             "\n (after 1)\n)";
+    SNode full = parse_sexpr(text);
+    SNode skipped = parse_sexpr(text, [](std::string_view kw) { return kw != "blob"; });
+    REQUIRE(skipped.items.size() == full.items.size());
+    CHECK(skipped.items[1].skipped);
+    CHECK(skipped.items[2].head() == "after");
+    CHECK(skipped.items[2].line == full.items[2].line);
+}

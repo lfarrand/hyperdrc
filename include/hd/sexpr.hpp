@@ -78,11 +78,13 @@ using NestedKeepFn = std::function<bool(std::string_view parent, std::string_vie
 // Optional fast keyword-only precheck for `nested`: >0 keep without skipping/reading raw,
 // <0 skip without calling `nested`, 0 fall back to skipping and calling `nested(parent, kw, raw)`.
 using NestedKwFn = std::function<int(std::string_view parent, std::string_view keyword)>;
-// Optional single-pass fast skip for ignored depth-2 children when no placeholder node is needed.
-// Called at the byte just after the child's keyword; returns true after advancing pos and line
-// past the child's closing ')' if and only if the child is valid and dropped without placeholder.
-using FastSkipFn = bool (*)(std::string_view parent, std::string_view keyword, std::string_view text,
-                            std::size_t& pos, int& line);
+// Optional single-pass fast skip for ignored depth-2 children.
+// Called at the byte just after the child's keyword; returns:
+//   0 = not matched (caller falls back to normal skip_list/nested)
+//   1 = matched and dropped without placeholder (pos and line advanced past closing ')')
+//   2 = matched and kept as a skipped_list placeholder (pos and line advanced past closing ')')
+using FastSkipFn = int (*)(std::string_view parent, std::string_view keyword, std::string_view text,
+                           std::size_t& pos, int& line);
 struct ParseFilter {
     KeepFn top;
     bool keep_drawing_ids = false;  // Keep raw image and point lists for UUID references.
