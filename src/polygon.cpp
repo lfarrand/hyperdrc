@@ -346,7 +346,7 @@ Closest closest_segment_polygon(Vec a, Vec b, const Polygon& poly, double limit)
     const Vec ab = b - a;
     const bool is_point = (a.x == b.x && a.y == b.y);
     const double ab_len2 = is_point ? 0.0 : dot(ab, ab);
-    double best_sq = kNoLimit;
+    double best_tie_sq = kNoLimit;
     std::uint32_t best_edge = UINT32_MAX;
     BBox cur_box = q;
     const auto proj = [](Vec p, Vec s, Vec ds, double len2) -> Vec {
@@ -357,20 +357,26 @@ Closest closest_segment_polygon(Vec a, Vec b, const Polygon& poly, double limit)
     const auto offer = [&](Vec pa, Vec pb, std::uint32_t edge_idx) {
         const Vec dv = pa - pb;
         const double sq = dot(dv, dv);
-        if (sq < best_sq) {
+        if (sq <= best_tie_sq) {
             const double dist = std::sqrt(sq);
-            if (dist < best.dist || (dist == best.dist && edge_idx < best_edge)) {
-                best_sq = sq;
+            if (dist < best.dist) {
                 best = {dist, pa, pb};
                 best_edge = edge_idx;
-                const double pad = dist + 1.0;
+                if (dist == 0.0) {
+                    best_tie_sq = 0.0;
+                } else {
+                    const double next_d = std::nextafter(dist, kNoLimit);
+                    best_tie_sq = next_d * next_d;
+                }
+                const double pad = std::max(dist + 1.0, dist * (1.0 + 1e-12));
                 cur_box = {std::max(q.minx, sbox.minx - pad), std::max(q.miny, sbox.miny - pad),
                            std::min(q.maxx, sbox.maxx + pad), std::min(q.maxy, sbox.maxy + pad)};
                 return true;
             }
-        } else if (sq == best_sq && edge_idx < best_edge) {
-            best = {best.dist, pa, pb};
-            best_edge = edge_idx;
+            if (dist == best.dist && edge_idx < best_edge) {
+                best = {dist, pa, pb};
+                best_edge = edge_idx;
+            }
         }
         return false;
     };
@@ -396,7 +402,7 @@ Closest closest_segment_polygon(Vec a, Vec b, const Polygon& poly, double limit)
                 const Vec p = a + ab * t;
                 const bool was_pos = best.dist > 0.0;
                 best = {0.0, p, p};
-                best_sq = 0.0;
+                best_tie_sq = 0.0;
                 best_edge = edge_idx;
                 cur_box = {std::max(q.minx, sbox.minx - 1.0), std::max(q.miny, sbox.miny - 1.0),
                            std::min(q.maxx, sbox.maxx + 1.0), std::min(q.maxy, sbox.maxy + 1.0)};

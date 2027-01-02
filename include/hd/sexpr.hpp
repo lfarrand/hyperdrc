@@ -79,7 +79,8 @@ using NestedKeepFn = std::function<bool(std::string_view parent, std::string_vie
 // <0 skip without calling `nested`, 0 fall back to skipping and calling `nested(parent, kw, raw)`.
 using NestedKwFn = std::function<int(std::string_view parent, std::string_view keyword)>;
 // Optional single-pass fast skip for ignored depth-2 children.
-// Called at the byte just after the child's keyword; returns:
+// Called at the byte just after the child's keyword only when the keyword immediately follows '('
+// with no intervening whitespace; returns:
 //   0 = not matched (caller falls back to normal skip_list/nested)
 //   1 = matched and dropped without placeholder (pos and line advanced past closing ')')
 //   2 = matched and kept as a skipped_list placeholder (pos and line advanced past closing ')')

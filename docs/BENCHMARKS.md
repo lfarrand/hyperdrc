@@ -1,5 +1,59 @@
 # Benchmarks
 
+## Pass 5 PR #72 review fixes on 2027-01-02
+
+On ub-5 we measured the three review fixes on top of `6923a3b` (pass 4 +
+PR #34 CSV tests):
+
+- Require no leading whitespace between `(` and the child keyword before
+  taking `fast_skip_` in `src/sexpr.cpp`, and fall back to
+  `parse_sexpr_at` in `Loader::read_field` (`src/board.cpp`) if a skipped
+  property ever fails `SimpleFields`.
+- Compare against `best_tie_sq = nextafter(dist, +inf)^2` with a
+  `max(dist + 1.0, dist * (1.0 + 1e-12))` box margin in
+  `closest_segment_polygon` (`src/polygon.cpp`) so IEEE-754 `double`
+  `sqrt` ties always select the lowest edge index as `3826c8b` does.
+- Replace `Path32View`'s `const int32_t*` cross-member indexing with a
+  typed `Path32View<Pt>` template in `clipper.engine.h` and
+  `src/polyset.cpp` (`constexpr`-verified, zero C++20 UB).
+
+We used GCC 13.4.0, glibc 2.43 and Callgrind 3.26.0 on Ubuntu 26.04
+x86-64. Each Release build used one thread for the checker,
+`--all-track-errors` and `--creepage-kicad`, with outline fonts off.
+All three input hashes matched the unchanged budget at `95afe2b`.
+
+| Board | Instructions at `6923a3b` | Instructions after | Change | Change from budget | Gate |
+|---|---:|---:|---:|---:|---|
+| video | 544,611,383 | 544,178,537 | −0.08% | −25.42% | Pass |
+| vme-wren | 6,597,924,995 | 6,601,658,190 | +0.06% | +0.54% | Pass |
+| jetson-agx-thor-baseboard | 5,267,129,378 | 5,265,668,060 | −0.03% | −13.44% | Pass |
+
+**All three demo boards remain under the unchanged `95afe2b` 2% Callgrind
+gate.** `vme-wren` is 96,065,265 instructions below the limit of
+6,697,723,455. The budget self-test detected a +5.02% slowdown added to
+video.
+
+Verification on native Ubuntu with KiCad 10.0.9:
+
+- All 1,570 Release CTest cases passed (`-DHD_WERROR=ON`).
+- Scalar `-DHD_NO_SIMD -DHD_WERROR=ON` build compiled cleanly, passed
+  `[sexpr],[board],[scan],[polygon],[polyset]`, and matched SSE2 output
+  byte-for-byte on `vme-wren` at 1 and 8 threads.
+- ASan/UBSan (`Debug`, `-DHD_WERROR=ON`, 102,753 assertions in 434 cases)
+  and TSan (102,231 assertions in 434 cases, plus `vme-wren` at 8 threads
+  race-free and byte-identical to Release 1-thread) all passed.
+- On 501 public boards (13 demos and 488 fixtures), KiCad 10.0.9 and
+  HyperDRC matched 11,505 findings with 0 missed, 0 extra, and 0
+  severity differences (580 beyond KiCad's limits), and `check_report.py`
+  matched 9,500 findings with 0 differences. Live KiCad 10.0.9 also
+  matched `items_not_allowed` on the leading-whitespace
+  `( property "Value" "10k" ...)` disallow repro.
+- All 200 fixed seeds (198 ok, 2 `kicad_varies`) and 313 saved seeds
+  (308 ok, 5 `kicad_varies`) passed with 0 failures.
+- GCC 13 compared coverage stayed at 2,727 uncovered lines of 37,827
+  (baseline 2,760), and `gcovr` changed-line coverage reached 18/18
+  (100.00%).
+
 ## Pass 4 optimization across parsing, zones, geometry, and Clipper2 on 2027-01-02
 
 On ub-5 we measured pass 4 on top of `6fa0d35`. All three demo boards

@@ -4720,7 +4720,7 @@ private:
         if (n.skipped) {
             raw = text_.substr(n.raw_begin, n.raw_end - n.raw_begin);
             SimpleFields sf(raw);
-            if (!property || !sf.take("(property ") || !sf.quoted(sf.number) || !sf.quoted(sf.value)) return;
+            if (!property || !sf.take("(property ") || !sf.quoted(sf.number) || !sf.quoted(sf.value)) return read_field(parse_sexpr_at(raw, n.line), fp, own, field_mask);
             name_sv = sf.number;
             text_sv = sf.value;
         } else {

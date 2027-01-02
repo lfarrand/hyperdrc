@@ -12,6 +12,8 @@
 
 #include "fixtures.hpp"
 #include "hd/board.hpp"
+#include "hd/drc.hpp"
+#include "hd/dru.hpp"
 #include "hd/sexpr.hpp"
 
 using namespace hd;
@@ -2544,5 +2546,113 @@ TEST_CASE("fast-skipped KiCad 8/9 hidden footprint properties keep fields and li
         CHECK(b.footprints[0].field("NoThick") == "z");
         REQUIRE(b.tracks.size() == 1);
         CHECK(b.tracks[0].line == 62);
+    }
+}
+
+TEST_CASE("non-canonical whitespace and escapes in hidden properties are never dropped", "[board][sexpr]") {
+    const std::string pcb =
+        "(kicad_pcb\n"
+        "\t(version 20241229)\n"
+        "\t(layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal))\n"
+        "\t(net 1 \"GND\")\n"
+        "\t(footprint \"R_0402\"\n"
+        "\t\t(layer \"F.Cu\")\n"
+        "\t\t(at 10 20)\n"
+        "\t\t( property \"Reference\" \"R1\"\n"
+        "\t\t\t(at 0 -1 0)\n"
+        "\t\t\t(layer \"F.SilkS\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000011\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t( property \"Value\" \"10k\"\n"
+        "\t\t\t(at 0 1 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000012\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(  property\t\"TabProp\"\n\"tab_val\"\n"
+        "\t\t\t(at 0 2 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000013\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"SpacedHide\" \"sh_val\"\n"
+        "\t\t\t(at 0 3 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t( hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000014\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t(property \"Escaped\" \"10\\\"k\"\n"
+        "\t\t\t(at 0 4 0)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(hide yes)\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000015\")\n"
+        "\t\t\t(effects\n"
+        "\t\t\t\t(font\n"
+        "\t\t\t\t\t(size 1 1)\n"
+        "\t\t\t\t\t(thickness 0.15)\n"
+        "\t\t\t\t)\n"
+        "\t\t\t)\n"
+        "\t\t)\n"
+        "\t\t( fp_line\n"
+        "\t\t\t(start 0 0)\n"
+        "\t\t\t(end 1 0)\n"
+        "\t\t\t(stroke\n"
+        "\t\t\t\t(width 0.1)\n"
+        "\t\t\t\t(type solid)\n"
+        "\t\t\t)\n"
+        "\t\t\t(layer \"F.Fab\")\n"
+        "\t\t\t(uuid \"00000000-0000-0000-0000-000000000016\")\n"
+        "\t\t)\n"
+        "\t)\n"
+        ")\n";
+    const std::string dru_text =
+        "(version 1)\n"
+        "(rule no_10k\n"
+        "  (constraint disallow footprint)\n"
+        "  (condition \"A.getField('Value') == '10k'\"))\n";
+    for (const Reads what : {reads::kAll, reads::kTracks | reads::kPads, reads::kAll | reads::kMaskRuleGraphics}) {
+        CAPTURE(what);
+        Board b = read_board(pcb, nullptr, 1, what);
+        REQUIRE(b.footprints.size() == 1);
+        CHECK(b.footprints[0].reference == "R1");
+        CHECK(b.footprints[0].field("Value") == "10k");
+        CHECK(b.footprints[0].field("TabProp") == "tab_val");
+        CHECK(b.footprints[0].field("SpacedHide") == "sh_val");
+        CHECK(b.footprints[0].field("Escaped") == "10\"k");
+        if (what == reads::kAll) {
+            Rules rules;
+            rules.custom = std::make_shared<RuleFile>(parse_rule_file(dru_text, {{"F.Cu"}, {"B.Cu"}}));
+            REQUIRE(rules.custom->errors.empty());
+            const DrcResult rep = run_drc(b, rules);
+            int disallowed = 0;
+            for (const auto& v : rep.violations)
+                if (v.type == vt::kNotAllowed) ++disallowed;
+            CHECK(disallowed == 1);
+        }
     }
 }

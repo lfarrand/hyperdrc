@@ -44,13 +44,19 @@ void add_path(const Ring& r, bool outline, Clipper2Lib::Paths64& out) {
     out.push_back(std::move(p));
 }
 
-void add_path32(const Ring& r, bool outline, std::vector<Clipper2Lib::ClipperBase::Path32View>& out) {
-    static_assert(sizeof(Point) == 2 * sizeof(std::int32_t) && alignof(Point) == alignof(std::int32_t));
+constexpr bool check_path32_view_constexpr() {
+    constexpr Point ring[2] = {{10, -20}, {30, 40}};
+    const Clipper2Lib::ClipperBase::Path32View<Point> view{ring, 2, false};
+    return view.pts[0].x == 10 && view.pts[0].y == -20 && view.pts[1].x == 30 && view.pts[1].y == 40;
+}
+static_assert(check_path32_view_constexpr());
+
+void add_path32(const Ring& r, bool outline, std::vector<Clipper2Lib::ClipperBase::Path32View<Point>>& out) {
     if (r.empty()) return;
-    out.push_back({&r[0].x, r.size(), (kicad_area(r) >= 0) != outline});
+    out.push_back({r.data(), r.size(), (kicad_area(r) >= 0) != outline});
 }
 
-void collect_paths32(const PolySet& s, std::vector<Clipper2Lib::ClipperBase::Path32View>& out) {
+void collect_paths32(const PolySet& s, std::vector<Clipper2Lib::ClipperBase::Path32View<Point>>& out) {
     out.clear();
     out.reserve(s.size());
     for (const Region& g : s) {
@@ -1242,7 +1248,7 @@ PolySet combine_impl(Op op, const PolySet& a, const PolySet& b, TreeImport mode,
     using Clipper2Lib::ClipType;
     const ClipType type = op == Op::Union ? ClipType::Union : op == Op::Intersection ? ClipType::Intersection : ClipType::Difference;
     thread_local Clipper2Lib::Clipper64 c;
-    thread_local std::vector<Clipper2Lib::ClipperBase::Path32View> views;
+    thread_local std::vector<Clipper2Lib::ClipperBase::Path32View<Point>> views;
     struct Guard {
         Clipper2Lib::Clipper64& clipper;
         ~Guard() {

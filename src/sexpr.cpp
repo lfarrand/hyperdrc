@@ -204,7 +204,7 @@ private:
                 std::size_t save = pos_;
                 int save_line = line_;
                 std::string_view kw = peek_keyword();
-                if (fast_skip_ && arena_ && parent_is_fp && node.size() >= 2) {
+                if (fast_skip_ && arena_ && parent_is_fp && node.size() >= 2 && pos_ == save + 1 + kw.size()) {
                     const int fast = fast_skip_(parent_kw, kw, text_, pos_, line_);
                     if (fast == 1) return;
                     if (fast == 2) {
