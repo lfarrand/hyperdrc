@@ -2899,3 +2899,120 @@ TEST_CASE("cli: KiCad 11 footprint line endings count unchecked courtyards and n
     CHECK_THAT(r.out, ContainsSubstring("\"courtyards_not_checked\": 1"));
     CHECK_THAT(r.out, ContainsSubstring("\"net_ties_not_checked\": 1"));
 }
+
+TEST_CASE("cli: --creepage-table writes deterministic CSV matching findings and handles errors", "[cli][creepage][creepage_table]") {
+    CHECK_THAT(run({"--help"}).out, ContainsSubstring("--creepage-table"));
+
+    // Usage errors.
+    auto usage = [](std::vector<std::string> a, const std::string& msg) {
+        Run r = run(a);
+        CHECK(r.rc == kExitUsage);
+        CHECK_THAT(r.err, ContainsSubstring(msg));
+    };
+    usage({"--input", "x", "--creepage-table"}, "--creepage-table needs a file");
+    usage({"--input", "x", "--report", "-", "--creepage-table", "-"}, "cannot both write to stdout");
+
+    Pcb p(false);
+    p.edge_rect(0, 0, 60, 30);
+    p.segment(5, 5, 15, 5, 0.2, "F.Cu", "HV").segment(5, 10, 15, 10, 0.2, "F.Cu", "LV");  // 4.8 < 6 (fail)
+    p.segment(25, 5, 35, 5, 0.2, "F.Cu", "A").segment(25, 10, 35, 10, 0.2, "F.Cu", "B");  // 4.8 >= 2 (pass)
+    p.raw("(footprint \"L:S1\" (layer \"F.Cu\") (at 45 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"S1\")))");
+    p.raw("(footprint \"L:S2\" (layer \"F.Cu\") (at 50 15) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (net \"S2\")))");
+    p.raw("(gr_rect (start 47 5) (end 48 25) (layer \"Edge.Cuts\") (uuid \"slot\"))");
+    auto in = hd::test::write_tmp("cli_ctable.kicad_pcb", p.str());
+    auto dru = hd::test::write_tmp(
+        "cli_ctable.kicad_dru",
+        "(version 1)\n"
+        "(rule base (constraint creepage (min 2mm)))\n"
+        "(rule hv (condition \"A.NetName == 'HV' || B.NetName == 'HV'\") (constraint creepage (min 6mm)))\n"
+        "(rule pads (condition \"A.Type == 'Pad' && (A.NetName == 'A' || A.NetName == 'S1')\") (constraint creepage (min 6mm)))\n");
+    auto rep = hd::test::tmp_dir() / "cli_ctable.json";
+    auto tbl = hd::test::tmp_dir() / "cli_ctable.csv";
+    fs::remove(rep);
+    fs::remove(tbl);
+
+    // Overwrite guards: input, project, dru, and report.
+    usage({"--input", in.string(), "--creepage-table", in.string()}, "must not name the input");
+    usage({"--input", in.string(), "--creepage-table", hd::test::project_path(in).string()}, "must not name the input");
+    usage({"--input", in.string(), "--creepage-table", dru.string()}, "must not name the input");
+    usage({"--input", in.string(), "--report", rep.string(), "--creepage-table", rep.string()}, "same file as --report");
+
+    // Unwritable target: missing directory and directory in the way.
+    auto bad = hd::test::tmp_dir() / "no-such-ctable-dir" / "t.csv";
+    Run w = run({"--input", in.string(), "--no-project", "--creepage-table", bad.string()});
+    CHECK(w.rc == kExitError);
+    CHECK_THAT(w.err, ContainsSubstring("cannot write"));
+    auto dir = hd::test::tmp_dir() / "ctable-is-a-dir";
+    fs::create_directories(dir / "child");
+    Run d = run({"--input", in.string(), "--no-project", "--creepage-table", dir.string()});
+    CHECK(d.rc == kExitError);
+    CHECK_FALSE(fs::exists(dir.string() + ".hyperdrc-tmp"));
+
+    // Run with both --report and --creepage-table in physical and KiCad models.
+    for (const bool kicad : {false, true}) {
+        INFO(kicad);
+        std::vector<std::string> base_args{"--input", in.string(), "--no-project", "--report", rep.string(), "-q"};
+        if (kicad) base_args.push_back("--creepage-kicad");
+        Run without = run(base_args);
+        CHECK(without.rc == kExitViolations);
+        const std::string json_without = hd::test::read_file(rep);
+
+        std::vector<std::string> with_args = base_args;
+        with_args.push_back("--creepage-table");
+        with_args.push_back(tbl.string());
+        Run with = run(with_args);
+        CHECK(with.rc == kExitViolations);
+        CHECK_FALSE(fs::exists(tbl.string() + ".hyperdrc-tmp"));
+        const std::string csv = hd::test::read_file(tbl);
+        CHECK_THAT(csv, ContainsSubstring("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n"));
+        CHECK_THAT(csv, ContainsSubstring("base,A,B,2.000000,4.800000,2.800000,F.Cu\n"));
+        CHECK_THAT(csv, ContainsSubstring("hv,HV,LV,6.000000,4.800000,-1.200000,F.Cu\n"));
+        CHECK_THAT(csv, ContainsSubstring("pads,S1,S2,6.000000,more than 6.000000,more than 0.000000,F.Cu\n"));
+        // Verify fixed row sequence: base comes before hv, which comes before pads.
+        CHECK(csv.find("base,A,B,") < csv.find("hv,HV,LV,"));
+        CHECK(csv.find("hv,HV,LV,") < csv.find("pads,S1,S2,"));
+        // Findings in JSON report are unchanged.
+        const std::string json_with = hd::test::read_file(rep);
+        CHECK(json_with.find("\"violations\": [") != std::string::npos);
+        CHECK(json_with.substr(json_with.find("\"violations\": [")) ==
+              json_without.substr(json_without.find("\"violations\": [")));
+    }
+
+    // Stdout mode ("-") writes only the CSV table and no summary.
+    Run to_stdout = run({"--input", in.string(), "--no-project", "--creepage-table", "-"});
+    CHECK(to_stdout.rc == kExitViolations);
+    CHECK(to_stdout.out == hd::test::read_file(tbl));
+    CHECK_THAT(to_stdout.out, !ContainsSubstring("violation"));
+
+    // Board with no creepage rules (or --no-creepage): writes header only and keeps normal exit codes.
+    // The four standalone tracks produce dangling-track findings (exit 2) with or without CSV output.
+    Run no_cr_plain = run({"--input", in.string(), "--no-project", "--no-creepage", "-q"});
+    Run no_cr = run({"--input", in.string(), "--no-project", "--no-creepage", "--creepage-table", tbl.string(), "-q"});
+    CHECK(no_cr.rc == kExitViolations);
+    CHECK(no_cr.rc == no_cr_plain.rc);
+    CHECK(hd::test::read_file(tbl) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+    Run no_dru_plain = run({"--input", in.string(), "--no-project", "--no-custom-rules", "-q"});
+    Run no_dru = run({"--input", in.string(), "--no-project", "--no-custom-rules", "--creepage-table", tbl.string(), "-q"});
+    CHECK(no_dru.rc == kExitViolations);
+    CHECK(no_dru.rc == no_dru_plain.rc);
+    CHECK(hd::test::read_file(tbl) == "rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n");
+
+    // 1 vs 8 threads byte-identical table output on a real fixture board, in both models.
+    const fs::path fixture = fs::path(__FILE__).parent_path() / "kicad" / "creep_layers.kicad_pcb";
+    auto t1 = hd::test::tmp_dir() / "fixture_ctable_1.csv";
+    auto t8 = hd::test::tmp_dir() / "fixture_ctable_8.csv";
+    for (const bool kicad : {false, true}) {
+        INFO(kicad);
+        std::vector<std::string> a1{"--input", fixture.string(), "--threads", "1", "--creepage-table", t1.string(), "-q"};
+        std::vector<std::string> a8{"--input", fixture.string(), "--threads", "8", "--creepage-table", t8.string(), "-q"};
+        if (kicad) {
+            a1.push_back("--creepage-kicad");
+            a8.push_back("--creepage-kicad");
+        }
+        CHECK(run(a1).rc == run(a8).rc);
+        const std::string c1 = hd::test::read_file(t1);
+        const std::string c8 = hd::test::read_file(t8);
+        CHECK(c1 == c8);
+        CHECK(c1.size() > std::string("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n").size());
+    }
+}

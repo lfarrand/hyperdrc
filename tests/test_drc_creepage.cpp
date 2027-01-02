@@ -2421,3 +2421,185 @@ TEST_CASE("creepage: a physical path must cross the gap between separate saved g
     REQUIRE(separate.size() == 1);
     CHECK(separate[0].actual == Approx(4 * MM).margin(1));
 }
+
+TEST_CASE("creepage: design-review table records failing, passing, and beyond-limit pairs", "[creepage][drc][creepage_table]") {
+    Pcb p(false, 2);
+    p.edge_rect(0, 0, 120, 60);
+    // Failing pair on F.Cu: Z_HV vs A_LV, 4.8 mm < 6.0 mm (net_a must be A_LV, net_b Z_HV).
+    p.segment(5, 5, 15, 5, 0.2, "F.Cu", "Z_HV", "t-hv").segment(5, 10, 15, 10, 0.2, "F.Cu", "A_LV", "t-lv");
+    // Passing pair on F.Cu: searched because of per-item pad rule (6 mm), track-to-track is 4.8 mm >= 3 mm base rule.
+    p.segment(25, 5, 35, 5, 0.2, "F.Cu", "P1", "t-p1").segment(25, 10, 35, 10, 0.2, "F.Cu", "P2", "t-p2");
+    // Beyond-limit pair separated by a tall slot: straight-line 4 mm <= 6 mm, surface path > 12 mm.
+    p.raw(pad("S1", 50, 15, 1, 1, "S1")).raw(pad("S2", 55, 15, 1, 1, "S2"));
+    p.raw("(gr_rect (start 52 5) (end 53 25) (layer \"Edge.Cuts\") (uuid \"slot-s\"))");
+    // Multi-layer pair on both F.Cu (4.8 mm) and B.Cu (2.8 mm) under the same rule: tightest (B.Cu, 2.8 mm) wins.
+    p.segment(70, 5, 80, 5, 0.2, "F.Cu", "M1").segment(70, 10, 80, 10, 0.2, "F.Cu", "M2");
+    p.segment(70, 5, 80, 5, 0.2, "B.Cu", "M1").segment(70, 8, 80, 8, 0.2, "B.Cu", "M2");
+    // Back-only beyond-limit pair (slot between them on B.Cu only) to verify B.Cu layer attribution.
+    p.segment(95, 15, 96, 15, 0.2, "B.Cu", "B1").segment(98.5, 15, 99.5, 15, 0.2, "B.Cu", "B2");
+    p.raw("(gr_rect (start 97 5) (end 97.5 25) (layer \"Edge.Cuts\") (uuid \"slot-b\"))");
+    // Ignored rule pair: must not appear in table or violations.
+    p.segment(5, 40, 15, 40, 0.2, "F.Cu", "Q1").segment(5, 45, 15, 45, 0.2, "F.Cu", "Q2");
+    // Special characters in net and rule names (comma and quote), plus no-net copper.
+    p.segment(30, 40, 40, 40, 0.2, "F.Cu", "N,1").segment(30, 42, 40, 42, 0.2, "F.Cu", "N\\\"2");
+    p.segment(55, 40, 65, 40, 0.2, "F.Cu", "").segment(55, 42, 65, 42, 0.2, "F.Cu", "FLO");
+
+    const Board b = read_board(p.str());
+    const Rules r = with_rules(
+        b,
+        "(version 1)\n"
+        "(rule base (constraint creepage (min 3mm)))\n"
+        "(rule hv (condition \"A.NetName == 'Z_HV' || B.NetName == 'Z_HV'\") (constraint creepage (min 6mm)))\n"
+        "(rule pads (layer \"F.Cu\") (condition \"A.Type == 'Pad' && (A.NetName == 'P*' || A.NetName == 'S*')\") "
+        "(constraint creepage (min 6mm)))\n"
+        "(rule quiet (severity ignore) (condition \"A.NetName == 'Q*' || B.NetName == 'Q*'\") (constraint creepage (min 6mm)))\n"
+        "(rule \"r,special\\\"name\" (condition \"A.NetName == 'N,1' || B.NetName == 'N,1'\") (constraint creepage (min 4mm)))\n");
+
+    // Without creepage_table: table stays empty and violations are identical.
+    for (bool kicad : {true, false}) {
+        INFO(kicad);
+        DrcOptions o_off;
+        o_off.threads = 1;
+        o_off.propagate_nets = false;
+        o_off.creepage_kicad = kicad;
+        DrcOptions o_on = o_off;
+        o_on.creepage_table = true;
+        const DrcResult off = run_drc(b, r, o_off);
+        const DrcResult on = run_drc(b, r, o_on);
+        CHECK(off.creepage_table.empty());
+        CHECK(on.violations.size() == off.violations.size());
+        REQUIRE_FALSE(on.creepage_table.empty());
+
+        auto find_row = [&](const std::string& rule, const std::string& na, const std::string& nb) -> const CreepageRow* {
+            for (const auto& row : on.creepage_table) {
+                if (row.rule_name == rule && b.nets[static_cast<std::size_t>(row.net_a)] == na &&
+                    b.nets[static_cast<std::size_t>(row.net_b)] == nb)
+                    return &row;
+            }
+            return nullptr;
+        };
+
+        // Failing pair agrees with violation and orders nets lexicographically (A_LV < Z_HV).
+        const CreepageRow* hv = find_row("hv", "A_LV", "Z_HV");
+        REQUIRE(hv != nullptr);
+        CHECK(hv->found);
+        CHECK(hv->required == Approx(6 * MM));
+        CHECK(hv->distance == Approx(4.8 * MM).margin(1));
+        CHECK(hv->layer == 0);
+
+        // Passing pair (tracks under base rule 3 mm, searched up to 6 mm because of pads rule).
+        const CreepageRow* pass = find_row("base", "P1", "P2");
+        REQUIRE(pass != nullptr);
+        CHECK(pass->found);
+        CHECK(pass->required == Approx(3 * MM));
+        CHECK(pass->distance == Approx(4.8 * MM).margin(1));
+        CHECK(pass->distance > pass->required);
+
+        // Beyond-limit pair separated by a slot.
+        const CreepageRow* slot = find_row("pads", "S1", "S2");
+        REQUIRE(slot != nullptr);
+        CHECK_FALSE(slot->found);
+        CHECK(slot->required == Approx(6 * MM));
+        CHECK(slot->limit == Approx(6 * MM));
+        CHECK(slot->layer == 0);
+
+        // Multi-layer pair under base rule picks tighter B.Cu (2.8 mm vs 4.8 mm).
+        const CreepageRow* ml = find_row("base", "M1", "M2");
+        REQUIRE(ml != nullptr);
+        CHECK(ml->found);
+        CHECK(ml->distance == Approx(2.8 * MM).margin(1));
+        CHECK(b.copper_layers[static_cast<std::size_t>(ml->layer)] == "B.Cu");
+
+        // Back-only beyond-limit pair attributes B.Cu.
+        const CreepageRow* back = find_row("base", "B1", "B2");
+        REQUIRE(back != nullptr);
+        CHECK_FALSE(back->found);
+        CHECK(b.copper_layers[static_cast<std::size_t>(back->layer)] == "B.Cu");
+
+        // Ignored rule pair is absent.
+        CHECK(find_row("quiet", "Q1", "Q2") == nullptr);
+
+        // No-net copper pair ("", "FLO") is present.
+        const CreepageRow* fl = find_row("base", "", "FLO");
+        REQUIRE(fl != nullptr);
+        CHECK(fl->found);
+        CHECK(fl->distance == Approx(1.8 * MM).margin(1));
+
+        // Special characters in rule and net names are CSV-escaped per RFC 4180.
+        std::ostringstream csv;
+        write_creepage_table(csv, b, on);
+        CHECK_THAT(csv.str(), ContainsSubstring("rule,net_a,net_b,required_mm,distance_mm,margin_mm,layer\n"));
+        CHECK_THAT(csv.str(), ContainsSubstring("hv,A_LV,Z_HV,6.000000,4.800000,-1.200000,F.Cu\n"));
+        CHECK_THAT(csv.str(), ContainsSubstring("base,P1,P2,3.000000,4.800000,1.800000,F.Cu\n"));
+        CHECK_THAT(csv.str(), ContainsSubstring("pads,S1,S2,6.000000,more than 6.000000,more than 0.000000,F.Cu\n"));
+        CHECK_THAT(csv.str(), ContainsSubstring("\"r,special\"\"name\",\"N\"\"2\",\"N,1\",4.000000,1.800000,-2.200000,F.Cu\n"));
+        CHECK_THAT(csv.str(), ContainsSubstring("base,,FLO,3.000000,1.800000,-1.200000,F.Cu\n"));
+
+        // Every creepage violation in the report has a matching failing row in the table.
+        for (const auto& v : creepage(on)) {
+            REQUIRE(v.items.size() == 2);
+            std::string na = b.nets[static_cast<std::size_t>(v.nets[0])];
+            std::string nb = b.nets[static_cast<std::size_t>(v.nets[1])];
+            if (na > nb) std::swap(na, nb);
+            const CreepageRow* row = find_row(rule_name(r, v), na, nb);
+            REQUIRE(row != nullptr);
+            CHECK(row->found);
+            CHECK(row->distance <= v.actual + 1e-6);
+            CHECK(row->distance < row->required);
+        }
+    }
+
+    // Board-wide creepage severity "ignore": table is empty, matching the report.
+    Rules ignored = r;
+    ignored.severities[vt::kCreepage] = "ignore";
+    DrcOptions o_ign;
+    o_ign.threads = 1;
+    o_ign.propagate_nets = false;
+    o_ign.creepage_table = true;
+    const DrcResult res_ign = run_drc(b, ignored, o_ign);
+    CHECK(creepage(res_ign).empty());
+    CHECK(res_ign.creepage_table.empty());
+}
+
+TEST_CASE("creepage: table merges beyond-limit pairs across layers and handles per-item rules", "[creepage][drc][creepage_table]") {
+    // Two layers where a pair has no path within the search limit on either layer, and a per-item
+    // rule raises the search limit on one layer (or on a disabled/empty layer set).
+    Pcb p(false, 2);
+    p.edge_rect(0, 0, 50, 30);
+    p.raw(pad("A", 10, 15, 1, 1, "A", "\"*.Cu\"", "thru_hole", " (drill 0.5)"));
+    p.raw(pad("B", 16, 15, 1, 1, "B", "\"*.Cu\"", "thru_hole", " (drill 0.5)"));
+    p.raw("(gr_rect (start 12.5 2) (end 13.5 28) (layer \"Edge.Cuts\") (uuid \"slot-full\"))");
+    const Board b = read_board(p.str());
+    const Rules r = with_rules(
+        b,
+        "(version 1)\n"
+        "(rule base (constraint creepage (min 5mm)))\n"
+        "(rule inner_pad (layer \"In1.Cu\") (condition \"A.Type == 'Pad'\") (constraint creepage (min 7mm)))\n"
+        "(rule ign_pad (layer \"B.Cu\") (severity ignore) (condition \"A.Type == 'Pad'\") (constraint creepage (min 8mm)))\n");
+    DrcOptions o;
+    o.threads = 1;
+    o.propagate_nets = false;
+    o.creepage_kicad = true;
+    o.creepage_table = true;
+    const DrcResult res = run_drc(b, r, o);
+    REQUIRE_FALSE(res.creepage_table.empty());
+    bool saw_base = false, saw_inner = false;
+    for (const auto& row : res.creepage_table) {
+        if (row.rule_name == "base") {
+            saw_base = true;
+            CHECK_FALSE(row.found);
+            CHECK(row.required == Approx(5 * MM));
+            CHECK(row.limit == Approx(5 * MM));
+            CHECK(row.layer == 0);
+        }
+        if (row.rule_name == "inner_pad") {
+            saw_inner = true;
+            CHECK_FALSE(row.found);
+            CHECK(row.required == Approx(7 * MM));
+            CHECK(row.limit == Approx(7 * MM));
+            CHECK(b.copper_layers[static_cast<std::size_t>(row.layer)] == "In1.Cu");
+        }
+    }
+    CHECK(saw_base);
+    CHECK(saw_inner);
+}
